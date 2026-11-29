@@ -1,5 +1,64 @@
 # Журнал изменений (Changelog)
 
+## 0.0.229
+- **Исправление записи микрофона на Wear OS (`wear_os_app`, `v1.0.2`) и OTA-сборка (`backend/device_manager.py`, `backend/firmware/porfiriy-watch.apk`)**:
+  - В `MicRecorder.kt` приоритет источника переключён с `VOICE_RECOGNITION` на `AudioSource.MIC` → `DEFAULT` → `VOICE_RECOGNITION`, подключён аппаратный `AutomaticGainControl` (если доступен), добавлен мягкий программный буст `2.5×` с мягким лимитером (`tanh` выше `24000`) и логарифмическая шкала уровня (`-58..-14 dBFS`).
+  - В `PorfiriyViewModel.kt` счётчик `speechChunksCount` переведён на потокобезопасный `AtomicInteger`, порог защиты от тишины снижен до `0.04f` (≈ `-56 dBFS`), чтобы тихая речь не отменялась локально надписью «Ничего не услышал».
+  - Собран подписанный релизным ключом APK `v1.0.2` (`versionCode = 3`) и обновлён `TARGET_WATCH_VERSION = "1.0.2"`.
+- Синхронизация версий до `0.0.229`.
+
+## 0.0.228
+- **Тонкая настройка VAD-пауз речи на Яндекс Станции и мягкие звуковые сигналы (`audio_utils.py`, `main.py`, `config.py`, `web_server.py`, `index.html`, `app.js`, `station_dist/`)**:
+  - В карточку Яндекс Станции добавлены слайдеры `silence_timeout_ms`, `max_utterance_s`, `listen_timeout_s` с живым применением через `set_config` (потолок `vad_silence_duration_ms` расширен до `3000` мс).
+  - Добавлены мягкие синтезируемые биперы окончания речи (`eos`: `google_done`, `apple_drop`, `soft_tuck`) и таймаута (`timeout`: `soft_fade`) с автоматическим отключением в тихом режиме.
+  - Демон Станции обновлён до `stationd-1.7`.
+- Синхронизация версий до `0.0.228`.
+
+## 0.0.227
+- **Гибридный нормализатор чисел, резервная Live-модель и полировка UI (`backend/text_formatter.py`, `plugin_registry.py`, `config.py`, `main.py`, `index.html`, `style.css`, `app.js`)**:
+  - Добавлен `text_formatter.py` (`normalize_numbers_enabled`): Python ITN + фолбэк `BigModelPool` для преобразования числительных прописью в цифры в ответах Telegram и Wear OS.
+  - Добавлена настройка резервной голосовой Live-модели (`gemini_fallback_model`, строго Live API) для Яндекс Станции, Telegram, часов и ESP32.
+  - Настройки во вкладке «Мозг & Вейкворд» переведены в сворачиваемые секции (`settings-accordion`), добавлен переключатель `ww_server_enabled`, убраны устаревшие поля; добавлены промпт-подсказки и отдельная Telegram-карточка Циан (`🏠 Подборка Циан`).
+- Синхронизация версий до `0.0.227`.
+
+## 0.0.226
+- **Исправление Telegram-уведомлений Яндекс Карт, фактчекинг `web_search` и миграция групп Telegram (`backend/plugins/yandex_maps.py`, `serper_search.py`, `tool_executor.py`, `prompt_builder.py`, `telegram_gateway.py`)**:
+  - Исправлено чтение `mac` из словаря устройства и проверка `tg_res["status"] == "ok"` в `YandexMapsPlugin`.
+  - В `web_search` (`serper_search.py` `num=8` + домены + `has_answer_box`) добавлен пост-фактчекинг через `BigModelPool` с опорой на текущую дату и универсальное правило `FACTUAL VERIFICATION & TEMPORAL ACCURACY` в `prompt_builder.py`.
+  - В `TelegramBotGateway` добавлена автообработка `migrate_to_chat_id` при конвертации группы в супергруппу и быстрый выход после отправки текстовой карточки (с сохранением голосовых ответов на голосовые запросы).
+- Синхронизация версий до `0.0.226`.
+
+## 0.0.224–0.0.225
+- **Встроенный плагин `builtin.yandex_maps` и универсальный 5-сек таймер раздумья (`backend/plugins/yandex_maps.py`, `phrase_manager.py`, `main.py`, `web_server.py`, `app.js`)**:
+  - Реализован `YandexMapsPlugin` (Geosuggest с явным percent-encoding `%2C`/`%20` в обход `yarl` + Geocoder) для выдачи проверенных ссылок/координат и авто-отправки карточек в Telegram.
+  - На Яндекс Станции и ESP32 добавлен единый 5-секундный таймер раздумья и 10 не повторяющихся фраз `thinking` (шаффл-бэг, синтез через Live API).
+- Синхронизация версий до `0.0.225`.
+
+## 0.0.220–0.0.223
+- **Нативный клиент Wear OS (Pixel Watch 2), единая история диалогов и умный тихий режим (`wear_os_app/`, `backend/main.py`, `backend/db.py`, `backend/telegram_gateway.py`, `backend/quiet_mode.py`)**:
+  - Запущено Wear OS приложение (`ru.porfiriy.watch`, к `v1.0.1` добавлены кнопка отмены, watchdog раздумья, WebSocket APK OTA и R8-сборка).
+  - Внедрена единая таблица `dialogue_messages`, Telegram Reply-треды глубиной до 16 сообщений, умный ночной тихий режим (`quiet_mode.py`, расписание + сущности HA + runtime-порог WW) и адаптивная громкость по говорящему.
+- Синхронизация версий до `0.0.223`.
+
+## 0.0.210–0.0.219
+- **MCP-интеграция маркетплейсов, `SchedulerEngine`, нативное меню Telegram и кэш `rich_results`**:
+  - Добавлен полноценный Streamable HTTP клиент `mcp_client.py` с синхронизацией инструментов, Context Gate и авто-отправкой Telegram HTML-карточек для `mcp.marketplaces`.
+  - Внедрён SQLite `SchedulerEngine` (`scheduler.py`) с HA-триггерами, пользовательскими трекерами и анти-галлюцинационными проверками; добавлено нативное меню Telegram (`/jobs`, `/menu`) и кэш `rich_results` на 72 часа с подмешиванием в промпт и коктейлями `edim.tv`.
+- Синхронизация версий до `0.0.219`.
+
+## 0.0.205–0.0.209
+- **Веб-поиск через `Serper.dev` и плагин `builtin.kinowatch` (`backend/serper_search.py`, `backend/plugins/kinowatch.py`)**:
+  - Добавлен быстрый веб-поиск `Serper.dev` с фолбэком на `BigModelPool` и гарантированной доступностью `web_search`.
+  - Добавлен плагин KinoWatch / KinoPub с авторизацией OAuth2 Device Flow и управлением закладками/папками.
+- Синхронизация версий до `0.0.209`.
+
+## 0.0.196–0.0.204
+- **Нативный WakeWord на Яндекс Станции 2, плагин Keenetic и расширенное мышление Live `3.8` (`backend/quasar_manager.py`, `backend/plugins/keenetic.py`, `backend/tg_approvals.py`, `backend/big_models.py`)**:
+  - Добавлены автодетект и запуск `LiveKit WakeWord v2` (stateful ONNX) на Яндекс Станции 2 и захват near-miss аудио вейкворда.
+  - Реализован `builtin.keenetic` для маршрутизации FQDN/IPv4/CIDR с inline-подтверждениями в Telegram (`tg_approvals.py`), полировка тёмной темы/мобильной вёрстки Web UI.
+  - Добавлена авто-поддержка `gemini-3.8-live-extended-thinking` (`ThinkingConfig` + `interaction_status`), выделена отдельная `web_search_model` и API `v1beta` для Google Search grounding в `BigModelPool`.
+- Синхронизация версий до `0.0.204`.
+
 ## 0.0.195
 - **Инструмент `web_search` через пул больших моделей (`backend/big_models.py`, `backend/gemini_client.py`, `backend/tool_executor.py`)**:
   - В `BigModelPool` добавлена поддержка `enable_google_search=True` (`GoogleSearch` grounding на текстовых моделях пула с ротацией ключей и приоритетами).

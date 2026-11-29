@@ -1,6 +1,6 @@
 # Porfiriy Voice Assistant - AI Memory & Project Conventions
 
-Этот файл содержит память проекта, основные вехи разработки и правила для агента. **Агент обязан учитывать этот файл при каждом новом сеансе работы.**
+Этот файл содержит память проекта, актуальные процессы разработки/деплоя и правила для агента. **Агент обязан учитывать этот файл при каждом новом сеансе работы.**
 
 ---
 
@@ -9,46 +9,79 @@
 ## 🚨 ПРАВИЛО №1: СКОМПИЛИРОВАТЬ И ПОЛОЖИТЬ ПРОШИВКУ ДЛЯ ESP32 ПЕРЕД PUSH!
 **ЕСЛИ ХОТЬ КАК-ТО МЕНЯЛСЯ КОД ПРОШИВКИ ESP32 ИЛИ ДОБАВЛЯЛИСЬ НОВЫЕ ФИЧИ/КОМАНДЫ ДЛЯ КОЛОНОК:**
 1. **ОБЯЗАТЕЛЬНО ПОДНЯТЬ ВЕРСИЮ В КОДЕ ПРОШИВКИ**: В файле `esp32_firmware/src/main.cpp` изменить `#define FIRMWARE_VERSION "X.X.XX"`.
-2. **СКОМПИЛИРОВАТЬ ПРОШИВКУ ЧЕРЕЗ PLATFORMIO**: 
-   Выполнить команду: `/Users/a111/.local/bin/pio run -d esp32_firmware`
+2. **СКОМПИЛИРОВАТЬ ПРОШИВКУ ЧЕРЕЗ PLATFORMIO**:
+   Выполнить: `pio run -d esp32_firmware`
 3. **ОБЯЗАТЕЛЬНО СКОПИРОВАТЬ СКОМПИЛИРОВАННЫЙ БИНАРНИК В АДДОН**:
-   Выполнить команду: `cp -fv esp32_firmware/.pio/build/esp32-s3-devkitc-1/firmware.bin backend/firmware/firmware.bin`
+   Скопировать `esp32_firmware/.pio/build/esp32-s3-devkitc-1/firmware.bin` в `backend/firmware/firmware.bin`.
 4. **СИНХРОНИЗИРОВАТЬ ЦЕЛЕВУЮ ВЕРСИЮ В БЭКЕНДЕ**: В файле `backend/device_manager.py` указать `TARGET_FIRMWARE_VERSION = "X.X.XX"`.
-> **ПОЧЕМУ ЭТО КРИТИЧНО:** Аддон раздает файл `backend/firmware/firmware.bin` колонкам по воздуху (WebSocket OTA). Если агент не скомпилирует бинарник и не положит его в `backend/firmware/firmware.bin`, пользователь нажмет кнопку «⚡ OTA», но колонка прошьет старый код!
+> **ПОЧЕМУ ЭТО КРИТИЧНО:** Аддон раздает файл `backend/firmware/firmware.bin` колонкам по воздуху (WebSocket OTA). Если агент не скомпилирует бинарник и не положит его в `backend/firmware/firmware.bin`, пользователь нажмет кнопку «⚡ OTA», но колонка прошьет старый код! Пользователь шьет плату на **другом компьютере** через веб-интерфейс, используя готовый `firmware.bin` — агент не запускает `pio run -t upload`.
 
-## 🚨 ПРАВИЛО №2: ВСЕГДА ПОДНИМАТЬ ВЕРСИЮ АДДОНА В CONFIG.YAML!
+## 🚨 ПРАВИЛО №1б: WEAR OS APK (PIXEL WATCH 2 OTA)
+**ЕСЛИ МЕНЯЛСЯ КОД ПРИЛОЖЕНИЯ `wear_os_app/` (`ru.porfiriy.watch`):**
+1. **ПОДНЯТЬ ВЕРСИЮ В `wear_os_app/app/build.gradle.kts`**: увеличить `versionCode` и обновить `versionName = "X.Y.Z"`.
+2. **СОБРАТЬ РЕЛИЗНЫЙ APK С ТЕМ ЖЕ KEYSTORE**:
+   В `wear_os_app/` с установленным `ANDROID_HOME` (JDK 17 + Android SDK) выполнить `./gradlew assembleRelease` (на Windows `.\gradlew.bat assembleRelease`). Приложение **обязательно** должно подписываться релизным ключом (`~/.android/porfiriy-watch.jks`, alias `porfiriy`), иначе Android отклонит OTA-обновление поверх установленной версии!
+3. **СКОПИРОВАТЬ APK В АДДОН**: скопировать `wear_os_app/app/build/outputs/apk/release/app-release.apk` в `backend/firmware/porfiriy-watch.apk`.
+4. **СИНХРОНИЗИРОВАТЬ ВЕРСИЮ В БЭКЕНДЕ**: В файле `backend/device_manager.py` обновить `TARGET_WATCH_VERSION = "X.Y.Z"`.
+
+## 🚨 ПРАВИЛО №2: ВСЕГДА ПОДНИМАТЬ ВЕРСИЮ АДДОНА В CONFIG.YAML И ОБНОВЛЯТЬ НАПРЯМУЮ НА HA!
 **ПЕРЕД КАЖДЫМ `git push` С ЛЮБЫМИ ИЗМЕНЕНИЯМИ ДЛЯ ПОЛЬЗОВАТЕЛЯ:**
 1. **УВЕЛИЧИТЬ ВЕРСИЮ** в `config.yaml` (`version: "0.0.XX"`).
-2. **ОБНОВИТЬ CACHE-BUSTER** в `backend/static/index.html` (`?v=0.0.XX` для css и js), чтобы браузер пользователя не брал старые скрипты из кэша.
-> **ПОЧЕМУ ЭТО КРИТИЧНО:** Home Assistant проверяет обновления ТОЛЬКО по номеру `version` в `config.yaml`. Без увеличения версии пользователь НЕ СМОЖЕТ нажать кнопку «Обновить» в интерфейсе Home Assistant!
+2. **ОБНОВИТЬ CACHE-BUSTER И ПОДПИСЬ В `backend/static/index.html`**: `style.css?v=0.0.XX`, `app.js?v=0.0.XX` и `<span id="app-version">v0.0.XX</span>`, чтобы браузер пользователя не брал старые скрипты из кэша. *(Для чисто документационных правок в `AGENTS.md`/`CHANGELOG.md` без изменений кода аддона поднимать версию и пересобирать аддон не требуется.)*
+> **ПОЧЕМУ ЭТО КРИТИЧНО:** Home Assistant проверяет обновления ТОЛЬКО по номеру `version` в `config.yaml`.
+
+### Прямой доступ и обновление на Home Assistant (после одобрения пользователя!)
+*   У агента настроен **беспарольный SSH-доступ к серверу Home Assistant (`BatchMode=yes`)**. Точный хост, порт, slug аддона, внутренний URL и все доступы к остальным серверам/API хранятся строго вне git в `/share/.porfiriy_infra_notes.json` на сервере HA.
+*   После `git push` в `main` агент **напрямую обновляет и проверяет аддон на HA** (когда пользователь просил сделать/обновить или утвердил план):
+    *   Обновление аддона: `ha store reload && ha apps update <addon_slug>` *(использовать `ha apps ...`, так как `ha addons` в HA 2026.11 помечена deprecated)*.
+    *   Проверка статуса и логов: `ha apps info <addon_slug>`, `ha apps logs <addon_slug> -n 200`.
+    *   HTTP API аддона внутри HA: `/api/devices`, `/api/providers`, `/api/watch/apk/info`, управление Станцией `/api/station/{mac}/stationd`, а также отправка уведомлений пользователю в Telegram от имени Порфирия через `POST /api/providers/builtin.telegram_bot/test` (`target="denis"`).
+*   **Технюансы работы по SSH с HAOS:**
+    *   Из Windows PowerShell передавать многострочные bash-скрипты на HA через пайп: `@' ... '@ | ssh -p <port> -o BatchMode=yes root@<host> "tr -d '\r' | bash -s"` (исключает проблемы с экранированием кавычек и CRLF).
+    *   На хосте HAOS нет `python3` — для парсинга и HTTP-запросов на хосте использовать `jq` и `curl`.
+    *   При деплое `stationd` через внутренний Docker URL аддона (`POST /api/station/{mac}/stationd` с `action: "deploy"`) **обязательно** передавать заголовок `-H "Host: <HA_LAN_IP>:8099"`, чтобы в `/data/opt/porfiriy_host` на Станции записался реальный LAN IP Home Assistant, а не внутренний адрес Docker-сети.
 
 ## 🚨 ПРАВИЛО №3: ВСЕГДА ПУШИТЬ В ВЕТКУ MAIN!
 **ДЛЯ ОТПРАВКИ ИЗМЕНЕНИЙ В GITHUB:**
-Выполнять: `/Users/a111/.local/bin/git push origin main`
+Выполнять: `git push origin main` (или `git push origin HEAD:main`, если локальная рабочая ветка отличается, например worktree).
 
-## 🚨 ПРАВИЛО №4: ВСЕГДА И СТРОГО ИСПОЛЬЗОВАТЬ ТОЛЬКО GEMINI LIVE API (WEBSOCKET)!
-**НИКОГДА НЕ ИСПОЛЬЗОВАТЬ ДЛЯ ОБЩЕНИЯ С СЕРВЕРОМ GOOGLE ЧТО-ТО КРОМЕ LIVE API:**
-1. **ЗАПРЕЩЕНО** использовать REST-вызовы `generate_content` или сторонние текстовые эндпоинты Google API.
-2. **ВСЕ ЗАПРОСЫ** (микрофон ESP32, PC streamer, OpenAI API Gateway для Яндекс Станции) обязаны идти **СТРОГО через WebSocket Gemini Live API (`bidiGenerateContent`)**!
-3. **СТРОГО ТА МОДЕЛЬ, ЧТО ВЫБРАНА В НАСТРОЙКАХ**: Использовать только ту модель, которую пользователь выбрал в `options["gemini_model"]` (например, `models/gemini-3.8-live`). НИКАКИХ скрытых замен, подмен или фолбэков на flash/текстовые модели!
-4. Live-модели Gemini (включая `gemini-3.8-live`) поддерживают исключительно модальность `response_modalities=["AUDIO"]` (модальность TEXT отклоняется сервером Google с ошибкой 1007). Для получения текстового ответа (режим `alice_tts`) в конфигурацию Live API включается `output_audio_transcription=types.AudioTranscriptionConfig()`, а текст ответа собирается в реальном времени из потока `server_content.output_transcription.text`.
-5. Отправка сообщений клиентом выполняется через `session.send_client_content(turns=[types.Content(...)], turn_complete=True)`, а ответы на вызовы инструментов (`tool_call`) — через `session.send_tool_response(function_responses=...)`.
+## 🚨 ПРАВИЛО №4: ВСЕГДА И СТРОГО ИСПОЛЬЗОВАТЬ ТОЛЬКО GEMINI LIVE API (WEBSOCKET) ДЛЯ ЖИВЫХ СЕССИЙ!
+**НИКОГДА НЕ ПЕРЕВОДИТЬ ЖИВЫЕ ГОЛОСОВЫЕ/ДИАЛОГОВЫЕ СЕССИИ НА ЧТО-ТО КРОМЕ LIVE API:**
+1. **ЗАПРЕЩЕНО** заменять основной диалог REST-вызовами `generate_content` или сторонними текстовыми эндпоинтами Google API.
+2. **ВСЕ ОСНОВНЫЕ ЗАПРОСЫ** (ESP32, Яндекс Станция 2, Wear OS, Telegram Gateway, PC Streamer) и синтез фраз (`phrase_manager.py`) обязаны идти **СТРОГО через WebSocket Gemini Live API (`bidiGenerateContent`)**.
+3. **СТРОГО ТА МОДЕЛЬ, ЧТО ВЫБРАНА В НАСТРОЙКАХ**: Основная модель берётся из `options["gemini_model"]` (например, `models/gemini-3.8-live`); при сбое/ошибке квоты допускается переключение на явно заданную пользователем резервную Live-модель `options["gemini_fallback_model"]` — тоже строго через Live API. НИКАКИХ скрытых фолбэков на не-Live модели!
+4. Live-модели Gemini поддерживают модальность `response_modalities=["AUDIO"]` (модальность TEXT отклоняется сервером Google с ошибкой `1007`). Для текстовых каналов (`alice_tts`, `wear_os`, Telegram-карточки/текст) включается `output_audio_transcription=types.AudioTranscriptionConfig()`, а текст собирается из потока `server_content.output_transcription.text`.
+5. Отправка клиентского контента выполняется через `session.send_client_content(...)`, а ответы на вызовы инструментов (`tool_call`) — через `session.send_tool_response(...)`.
+6. **`BigModelPool` (`backend/big_models.py`)** (отдельный пул с приоритетами, ротацией ключей и `GoogleSearch` grounding) используется **исключительно** как вспомогательный слой: `Context Gate` (сжатие больших ответов инструментов), явный `ask_big_model`, пост-фактчекинг `web_search` (через Serper) и LLM-фолбэк для сложной нормализации чисел (`text_formatter.py`). Он никогда не подменяет основную Live-модель.
 
 ---
 
-## Архитектура проекта
-*   **Backend (`backend/main.py` + общее ядро `config.py`, `audio_utils.py`, `net_utils.py`, `prompt_builder.py`, `tool_executor.py`)**: Работает как Home Assistant Add-on. Является мостом (WebSocket Server + OpenAI API Gateway + Ingress Web UI) между клиентами (ESP32, PC Streamer, Яндекс Станция) и Google Gemini Live API. Включает встроенный бинарник прошивки (`backend/firmware/firmware.bin`) для One-Click WebSocket OTA обновления колонок.
-*   **Station / Quasar (`backend/quasar_manager.py`, `backend/station_ducking.py`, `backend/station_dist/*`)**: Управление Яндекс Станциями по SSH (Quasar Bridge, Squeezelite, Station AirPlay, Alice Watcher, ALSA `Master` / `music_duck`).
-*   **Home Assistant API (`backend/ha_api.py`)**: Синглтон-клиент REST/WS Home Assistant и Music Assistant (exposed entities, `call_service`, `state_changed` listener).
-*   **Client (`client/streamer.py`, `client/debug_client.py`)**: Python-клиенты для ПК (16kHz PCM по WebSocket, воспроизведение ответов Gemini).
-*   **ESP32 Firmware (`esp32_firmware/src/main.cpp`)**: Нативная C++ прошивка для ESP32-S3 (PlatformIO). I2S захват/воспроизведение аудио, локальный детект вейкворда TFLite Micro (`model.h`), Captive Portal (`Porfiriy_Setup`).
+## Архитектура проекта (актуально на v0.0.229)
+*   **Backend (`backend/main.py` + ядро)**: Home Assistant Add-on — WebSocket-сервер, OpenAI API Gateway, Telegram Bot Gateway и Ingress Web UI (`backend/web_server.py`, `backend/static/`).
+    *   Ключевые модули: `config.py`, `db.py` (SQLite: `kv`, `dialogue_messages`, `scheduled_jobs`, FTS5-память, кэш `rich_results` 72ч), `device_manager.py`, `gemini_client.py`, `big_models.py`, `tool_executor.py`, `plugin_registry.py`, `prompt_builder.py`, `serper_search.py`, `text_formatter.py` (гибридный русский ITN чисел для Telegram и часов), `scheduler.py` (`SchedulerEngine` + HA-триггеры), `quiet_mode.py` (умный ночной тихий режим), `telegram_gateway.py` (reply-треды, пересланные голосовухи, команды), `tg_approvals.py`, `mcp_client.py` (Streamable HTTP), `phrase_manager.py` (кеш фраз + 10 не повторяющихся фраз раздумья `thinking`), `audio_utils.py` (вкл. мягкие `eos`/`timeout` биперы).
+*   **Встроенные плагины (`backend/plugins/`)**:
+    *   `telegram_bot.py` — отправка сообщений/HTML-карточек (с поддержкой авто-миграции супергрупп `migrate_to_chat_id`).
+    *   `telegram_userbot.py` — чтение/поиск чатов Telegram на базе Telethon (семейные аккаунты).
+    *   `memory.py` — долговременная память (SQLite FTS5) и списки покупок/дел.
+    *   `mail_imap.py` — read-only поиск и чтение писем по IMAP (включая Архив и `CHARSET UTF-8`).
+    *   `keenetic.py` — управление FQDN/IPv4 группами Keenetic через HA-интеграцию + подтверждения в Telegram.
+    *   `kinowatch.py` — KinoWatch / KinoPub (OAuth2 Device Flow + закладки).
+    *   `yandex_maps.py` — `builtin.yandex_maps` (Geosuggest с явным percent-encoding + Geocoder для проверенных адресов/ссылок с авто-отправкой в Telegram).
+*   **Внешний MCP (`mcp.marketplaces`)**: Streamable HTTP (`RuMarketplaceMCP`, конфиг и пути сервиса на Windows ПК описаны в `/share/.porfiriy_infra_notes.json`). Карточки товаров и недвижимости Циан (`🏠 Подборка Циан`) автоматически отправляются в Telegram через `PluginRegistry`.
+*   **Home Assistant API (`backend/ha_api.py`)**: Синглтон-клиент REST/WS HA и Music Assistant.
+    *   **Личная интеграция `moscow_transport`** (`https://github.com/d3890666/moscow_transport`): работает в энергосберегающем режиме. Доработана до универсального поиска остановки по `entity_id`, `stop_id` и `stop_name` (нормализация `ё`/`е`) в `get_arrivals` и `wake_up`; в живом `prompt_smart_home` на HA задано краткое универсальное правило (4 строки без привязки к конкретным UUID).
+*   **Station / Quasar (`backend/quasar_manager.py`, `backend/station_ducking.py`, `backend/station_dist/*`)**: Нативный демон `stationd-1.7` на Яндекс Станции 2 (`LiveKit WakeWord v2` / `openWakeWord`, динамические VAD-слайдеры паузы речи `silence_timeout_ms` / `max_utterance_s` / `listen_timeout_s`, мягкие `eos`/`timeout` биперы, универсальный 5-сек таймер фраз раздумья, ALSA `Master` / `music_duck`).
+*   **Wear OS (`wear_os_app/`, `ru.porfiriy.watch`, `v1.0.2`)**: Нативный Kotlin/Compose-клиент для Pixel Watch 2 (`MicRecorder.kt`, `PorfiriyViewModel.kt`, `PorfiriyWebSocketClient.kt`). В `v1.0.2` источник звука переключён на `AudioSource.MIC` + аппаратный `AutomaticGainControl` + мягкий программный буст `2.5×` с лимитером, а защита от тишины переведена на логарифмическую шкалу (`-56 dBFS`, `AtomicInteger`). Раздаётся по OTA из `backend/firmware/porfiriy-watch.apk`.
+*   **ESP32 Firmware (`esp32_firmware/src/main.cpp`)** и **PC Client (`client/streamer.py`, `client/debug_client.py`)**.
 
 ## Особые правила общения с пользователем и процессом разработки
 *   **Никаких самовольных правок и деплоя**: НИКОГДА не редактировать код, не устанавливать сервисы и не деплоить, пока пользователь явно не попросит или не утвердит план (на вопросы, идеи и обсуждения сначала отвечать текстом и предлагать план).
 *   **Маркетплейсы без непрошеных тестов**: НЕ запускать тестовые поисковые запросы в маркетплейсы без прямой просьбы пользователя.
-*   **Инфраструктура и доступы (строго вне git)**: Все IP-адреса, SSH-учётки, токены и заметки по домашним серверам хранятся на сервере Home Assistant в разделе `/share/.porfiriy_infra_notes.json` (чтение через SSH на HA: `cat /share/.porfiriy_infra_notes.json`, также примонтирован в контейнер Порфирия). **НИКОГДА не коммитить пароли, ключи и токены в `AGENTS.md` или репозиторий.**
-*   **Выбор модели**: НИКОГДА не предлагайте пользователю поменять модель Gemini на другую. Проблема всегда должна решаться в рамках текущей выбранной модели.
-*   **Прошивка ESP32**: Пользователь шьет плату на **другом компьютере** через веб-интерфейс, используя готовый файл `firmware.bin`. Агент просто компилирует файл и не запускает `pio run -t upload`.
+*   **Инфраструктура и доступы (строго вне git)**: Все IP-адреса, SSH-учётки, пароли, токены, API-ключи и заметки по домашним серверам хранятся на сервере Home Assistant в `/share/.porfiriy_infra_notes.json` (права `600`, примонтирован и в контейнер Порфирия). **НИКОГДА не коммитить пароли, ключи, токены и приватные IP/chat_id в `AGENTS.md` или репозиторий.**
+*   **Выбор модели**: НИКОГДА не предлагать пользователю поменять выбранную модель Gemini на другую. Проблема всегда должна решаться в рамках текущей выбранной модели.
+
+## Текущие открытые вопросы (контекст на конец сессии)
+*   **Мини-баны маркетплейсов по домашнему IP**: `mcp.marketplaces` (`RuMarketplaceMCP`) и телефон пользователя на домашнем Wi-Fi делят общий WAN IP. Массовые запросы в маркетплейсы иногда вызывают временный IP-лимит, и ссылки не открываются с телефона по Wi-Fi (при переключении на мобильную сеть всё открывается). Обсуждаются варианты решения (изоляция исходящего трафика `mcp.marketplaces` через отдельный РФ-прокси/туннель/4G-модем и/или гибридный поиск через Serper) — ждёт выбора пользователя, без правок до согласования.
 
 ## Аппаратная архитектура Яндекс Станции 2 (подтверждено SSH-разведкой)
 *   **CPU / ОС**: 64-битное ядро Linux 4.9.68 `aarch64` (4 ядра ARM Cortex-A53 с NEON/asimd), но **32-битный userspace (`armhf`, `/lib/ld-linux-armhf.so.3`, `glibc 2.30`, `libstdc++.so.6.0.28`, BusyBox 1.31.1 без Python)**. При наличии изолированного `arm64` загрузчика (`ld-linux-aarch64.so.1` + `lib64`) на 64-битном ядре свободно запускаются нативные 64-битные бинарники и `onnxruntime` (ARMv8 NEON).
@@ -64,23 +97,9 @@
 
 ## Последние ключевые релизы (полная история — в `CHANGELOG.md`)
 
-### Версия 0.0.150 (Non-blocking SSH Audio Queue & Long Response Timeout Fix)
-*   В `backend/openai_service.py` запись PCM в SSH `aplay` вынесена в неблокирующую очередь `asyncio.Queue` + фоновую задачу `_ssh_writer_loop` с динамическим таймаутом доигрывания, `keepalive_interval=5` и отменой активной речи при новом запросе/стопе; таймаут `_consume_live_session` увеличен до 60с. Устранён `TimeoutError` на `ssh_proc.stdin.drain()` при длинных ответах.
-
-### Версия 0.0.149 (Backend & Frontend Decomposition + HA Connection Pool)
-*   Вынесен `backend/fast_commands.py` из `openai_service.py`; в `ha_api.py` добавлен общий `aiohttp.ClientSession` и `_ws_authenticate`; в `quasar_manager.py` унифицированы установщики и контроллеры сервисов Станции.
-*   Вынесено 443 строки инлайн-CSS и дубль `CANONICAL_PROMPTS` из `index.html` в `style.css` (`index.html` 1496 ➔ 961 строка); в `app.js` убраны дубли переключателей паролей и дропдаунов плееров.
-
-### Версия 0.0.147 (Refactoring, Bugfixes & Repo Hygiene)
-*   Убран из git `scratch_venv/` (2 441 файл), удалён `esp32_ww_test/`, убран дубликат `porfiriy.onnx`, разгружен `AGENTS.md`.
-*   Выделено единое ядро бэкенда: `config.py`, `audio_utils.py`, `net_utils.py`, `prompt_builder.py`, `tool_executor.py`, синглтон `HomeAssistantAPI`.
-*   Исправлено 11+ реальных багов (`phrase_manager.regenerate`, `openai_service._extract_ip`, `nonlocal` и `await` в `handle_pc_streamer`, `mqtt_discovery` v2 `_on_disconnect`, `ha_api` `NoneType` state listener, `dlna_player` `import re`, `quasar_manager` двойной sync порта, `station_airplay_service.sh` проверка `music_duck`, хардкод IP `192.168.1.50`, `app.js` `renderDevicesGrid`, дубль `chk-ww-mode`).
-
-### Версия 0.0.146 (Fix Alice 1..10 Step Scale Mapping & Vendor Volume Sync)
-*   В `set_volume.sh` реализован маппинг шагов Алисы 1..10 ➔ 10%..100% ALSA `Master` и синхронизация `last_vendor_volume`. В `alice_watcher_service.sh` добавлена проверка `/data/opt/disable_ducking`.
-
-### Версия 0.0.145 (Unified ALSA Master Architecture & Anti-Clipping Voice Fix)
-*   Убран буст `1.8x` в `OpenAIService._stream_chunk`, выстроена единая иерархия ALSA (`dmix_spk_plug` ➔ `soft_volume` (`Master`) ➔ `pcm.!default` + `pcm.music_duck`). Дистрибутив Станции `v1.2.4-porfiriy.19`.
-
-### Версия 0.0.144 (Fix Squeezelite mmap_commit Error on Softvol Ducking)
-*   В `squeezelite_service.sh` добавлен флаг `-a :::0` (безопасный `snd_pcm_writei` без mmap).
+*   **`0.0.229`**: Wear OS `v1.0.2` (фикс тихого микрофона Pixel Watch 2: `AudioSource.MIC`, `AutomaticGainControl`, мягкий буст `2.5×`, порог тишины `-56 dBFS`, потокобезопасный `AtomicInteger`), подписанный релизный APK для OTA.
+*   **`0.0.228`**: Динамические слайдеры VAD-паузы речи для Яндекс Станции (`silence_timeout_ms`, `max_utterance_s`, `listen_timeout_s`), мягкие `eos` и `timeout` биперы с авто-mute в тихом режиме, демон `stationd-1.7`.
+*   **`0.0.227`**: Гибридный нормализатор русских чисел `text_formatter.py` для Telegram/часов, резервная Live-модель `gemini_fallback_model`, аккордеоны настроек во вкладке «Мозг», переключатель `ww_server_enabled`, подсказки и Telegram-карточка Циан (`🏠 Подборка Циан`).
+*   **`0.0.226`**: Фикс целевого `chat_id` в `builtin.yandex_maps`, умный пост-фактчекинг `web_search` против актуальной даты, авто-обработка `migrate_to_chat_id` в Telegram и быстрый выход после текстовой карточки.
+*   **`0.0.224–0.0.225`**: Встроенный плагин `builtin.yandex_maps` (Geosuggest с явным percent-encoding + Geocoder + авто-отправка в TG) и универсальный 5-сек таймер фраз раздумья с 10 не повторяющимися фразами.
+*   **`0.0.220–0.0.223`**: Запуск нативного клиента Wear OS (Pixel Watch 2) + OTA по WebSocket, единая БД диалогов `dialogue_messages`, Telegram Reply-треды (глубина 16), умный ночной тихий режим и адаптивная громкость.
