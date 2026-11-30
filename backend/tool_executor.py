@@ -184,6 +184,27 @@ class ToolExecutor:
                 if entity_id and "entity_id" not in service_data:
                     service_data["entity_id"] = entity_id
 
+                # Защита от вызовов без цели (HA отвечает 400, модель зря ретраит)
+                _target_keys = ("entity_id", "device_id", "area_id", "floor_id", "label_id")
+                _has_target = any(service_data.get(k) for k in _target_keys)
+                _needs_target = (
+                    domain in ("light", "switch", "cover", "fan", "climate", "lock", "vacuum", "media_player", "humidifier", "water_heater", "siren", "valve")
+                    or (domain in ("homeassistant", "mass", "music_assistant") and service in ("turn_on", "turn_off", "toggle", "play_media"))
+                )
+                if _needs_target and not _has_target and service_data.get("entity_id") != "all":
+                    if domain == "media_player" and target_default_player and service not in ("join", "unjoin"):
+                        service_data["entity_id"] = target_default_player
+                        tool_logger.info(f"[HA-GUARD] {domain}.{service} without target -> default player {target_default_player}")
+                    else:
+                        tool_logger.warning(f"[HA-GUARD] Rejected {domain}.{service}: no entity_id/device_id/area_id (service_data={service_data})")
+                        if on_feedback:
+                            await on_feedback("error", False)
+                        return {
+                            "status": "error",
+                            "error": f"{domain}.{service} requires a target. Specify entity_id (or area_id/device_id). "
+                                     f"If unsure which entity, look it up first (get_ha_state / entity list) instead of guessing.",
+                        }
+
                 tool_logger.info(f"Gemini Calling Tool: {domain}.{service} with service_data: {service_data}")
 
                 if turn_state is not None:

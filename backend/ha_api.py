@@ -389,6 +389,15 @@ class HomeAssistantAPI:
                     items = self._simplify_ma_results(retry_res, limit=limit, artist_hint=hint)
 
         logger.info(f"[MA SEARCH] Found {len(items)} items for name='{query}', artist='{artist or ''}', media_type={media_type}")
+        if items:
+            cache = getattr(self, "_ma_items_cache", None)
+            if cache is None:
+                cache = self._ma_items_cache = {}
+            for it in items:
+                if it.get("uri"):
+                    cache[it["uri"]] = it
+            while len(cache) > 80:
+                cache.pop(next(iter(cache)))
         if not items:
             return {
                 "status": "empty",
@@ -437,7 +446,32 @@ class HomeAssistantAPI:
                 service_data["radio_mode"] = True
 
         logger.info(f"[MA PLAY] Calling {domain}.play_media on {entity_id}: {service_data}")
-        play_task = asyncio.create_task(self.call_service(domain, "play_media", service_data))
+        async def _play_with_fallback():
+            res = await self.call_service(domain, "play_media", service_data)
+            if not (isinstance(res, dict) and "error" in res):
+                return res
+            # Автофолбэк: тот же по названию элемент из другого провайдера (library:// в приоритете)
+            cache = getattr(self, "_ma_items_cache", {}) or {}
+            orig = cache.get(uri_or_query)
+            if not orig:
+                return res
+            name_l = (orig.get("name") or "").strip().lower()
+            alts = [
+                it for u, it in cache.items()
+                if u != uri_or_query and (it.get("name") or "").strip().lower() == name_l
+                and it.get("type") == orig.get("type")
+            ]
+            alts.sort(key=lambda it: 0 if str(it.get("uri", "")).startswith("library://") else 1)
+            for alt in alts[:2]:
+                sd = dict(service_data)
+                sd["media_id" if domain != "media_player" else "media_content_id"] = alt["uri"]
+                logger.info(f"[MA PLAY] Fallback to {alt['uri']} after error on {uri_or_query}")
+                r2 = await self.call_service(domain, "play_media", sd)
+                if not (isinstance(r2, dict) and "error" in r2):
+                    return r2
+            return res
+
+        play_task = asyncio.create_task(_play_with_fallback())
 
         def _log_bg_error(t: asyncio.Task):
             try:
