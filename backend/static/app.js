@@ -240,6 +240,8 @@ function renderDevicesGrid() {
           const wwThr = cfg.ww_threshold !== undefined ? cfg.ww_threshold : 0.90;
           const wwCaptureOn = Boolean(cfg.ww_capture_enabled);
           const wwCapThr = cfg.ww_capture_threshold !== undefined ? cfg.ww_capture_threshold : 0.55;
+          const wwVadThr = cfg.ww_vad_threshold !== undefined ? cfg.ww_vad_threshold : 0.35;
+          const wwPatience = cfg.ww_patience !== undefined ? cfg.ww_patience : 2;
           const micGain = cfg.mic_gain !== undefined ? cfg.mic_gain : 4.0;
           const pdmGain = cfg.pdm_gain !== undefined ? cfg.pdm_gain : 40;
           const dcOn = cfg.dc_blocker_enabled !== false;
@@ -552,6 +554,29 @@ function renderDevicesGrid() {
                   <button type="button" class="btn btn-secondary btn-sm" onclick="saveStationWifi('${dev.mac}')" style="font-size: 11px; padding: 5px 10px; color: #38bdf8; border-color: rgba(56, 189, 248, 0.4);">
                     💾 Сохранить сеть на Станцию
                   </button>
+                </div>
+              </div>
+            </details>
+
+            <!-- Анти-ложняки вейкворда: VAD-гейт + patience (поток в WW не режется) -->
+            <details style="background: rgba(52, 211, 153, 0.04); border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; padding: 6px 10px;">
+              <summary style="cursor: pointer; font-size: 12px; font-weight: 600; color: #34d399;">🛡️ Защита от ложных срабатываний</summary>
+              <div style="margin-top: 8px; display: flex; flex-direction: column; gap: 8px; font-size: 12px;">
+                <div class="slider-row">
+                  <span>🗣️ Порог VAD (0 = выкл):</span>
+                  <input type="range" min="0" max="0.9" step="0.05" value="${wwVadThr}"
+                    oninput="this.nextElementSibling.innerText = parseFloat(this.value).toFixed(2)"
+                    onchange="updateSingleDeviceConfig('${dev.mac}', 'ww_vad_threshold', parseFloat(this.value))"
+                    title="Срабатывание засчитывается, только если за последние ~1 с Silero VAD видел речь с вероятностью не ниже порога. Выше 0.5 не поднимать — тихое «Порфирий» издалека начнёт отсекаться">
+                  <span style="min-width: 40px; font-family: monospace; font-size: 12px; font-weight: 600; color: #34d399;">${Number(wwVadThr).toFixed(2)}</span>
+                </div>
+                <div class="slider-row">
+                  <span>⏱️ Patience (чанков по 80 мс):</span>
+                  <input type="range" min="1" max="6" step="1" value="${wwPatience}"
+                    oninput="this.nextElementSibling.innerText = this.value"
+                    onchange="updateSingleDeviceConfig('${dev.mac}', 'ww_patience', parseInt(this.value))"
+                    title="Сколько чанков подряд скор должен быть выше порога WW. Одиночные щелчки и стуки отсекаются">
+                  <span style="min-width: 40px; font-family: monospace; font-size: 12px; font-weight: 600; color: #34d399;">${wwPatience}</span>
                 </div>
               </div>
             </details>

@@ -2302,6 +2302,10 @@ async def handle_watch_client(websocket, client_mac: str, reg_data: dict):
                         "volume_changed": False,
                         "simple_smarthome_executed": False,
                     }
+                    # Антидубль подтверждений («Исполнено.» несколько раз за одну команду)
+                    last_ack_ts = 0.0
+                    _ACK_WORDS = {"исполнено", "зафиксировано", "скорректировано", "замкнуто", "разомкнуто",
+                                  "стабилизировано", "откалибровано", "санкционировано", "штатно", "запланировано"}
 
                     while session_active:
                         async for response in session.receive():
@@ -2381,7 +2385,16 @@ async def handle_watch_client(websocket, client_mac: str, reg_data: dict):
                                 if utterance_chunks:
                                     device_manager.save_last_utterance(client_mac, b"".join(utterance_chunks))
                                     utterance_chunks.clear()
-                                last_reply_text = full_reply
+                                _now_ack = time.monotonic()
+                                _is_ack = full_reply.strip().rstrip(".!").strip().lower() in _ACK_WORDS
+                                _dup_ack = bool(_is_ack and not full_input and (_now_ack - last_ack_ts) < 8.0)
+                                if _is_ack:
+                                    last_ack_ts = _now_ack
+                                if _dup_ack:
+                                    logger.info(f"[WATCH-WS] Duplicate ack suppressed for {client_mac}: '{full_reply}'")
+                                    full_reply = ""
+                                else:
+                                    last_reply_text = full_reply
                                 if full_input or full_reply:
                                     conversation_history.append((full_input, full_reply))
                                     if len(conversation_history) > 6:
@@ -2413,7 +2426,8 @@ async def handle_watch_client(websocket, client_mac: str, reg_data: dict):
                                 for k in turn_state:
                                     turn_state[k] = False
                                 device_manager.set_device_state(client_mac, "idle")
-                                await _send_json({"type": "turn_complete", "text": full_reply})
+                                if not _dup_ack:
+                                    await _send_json({"type": "turn_complete", "text": full_reply})
                                 await _send_json({"type": "state", "state": "idle"})
                                 logger.info(f"[WATCH-WS] Turn complete for {client_mac}: '{full_reply[:80]}'")
 

@@ -52,6 +52,8 @@ PERSISTED_KEYS = (
     "ww_threshold",
     "ww_capture_enabled",
     "ww_capture_threshold",
+    "ww_vad_threshold",
+    "ww_patience",
     "pdm_gain",
     "mic_gain",
     "dc_blocker_enabled",
@@ -742,6 +744,11 @@ async def run_daemon():
         "ww_threshold": 0.90,
         "ww_capture_enabled": False,
         "ww_capture_threshold": 0.55,
+        "ww_vad_threshold": 0.35,   # VAD-гейт: пик speech_prob за окно >= порога (0 = выкл)
+        "ww_vad_window_s": 1.0,
+        "ww_patience": 2,           # чанков (по 80 мс) подряд скор >= порога
+        "ww_hits": 0,
+        "vad_hist": [],
         "capture_cooldown_until": 0.0,
         "nm_active": False,
         "nm_peak_score": 0.0,
@@ -771,6 +778,8 @@ async def run_daemon():
         "ww_threshold": 0.90,
         "ww_capture_enabled": False,
         "ww_capture_threshold": 0.55,
+        "ww_vad_threshold": 0.35,
+        "ww_patience": 2,
         "pdm_gain": 40,
         "mic_gain": 4.0,
         "dc_blocker_enabled": True,
@@ -790,6 +799,32 @@ async def run_daemon():
         "led_color_speak": "#00ff88",
     }
 
+    def ww_gate(score: float, vad_p: float, now: float):
+        """Подтверждение срабатывания: patience (N чанков подряд) + пик Silero VAD за окно.
+        Поток в openWakeWord НЕ режется — VAD работает параллельно и только подтверждает."""
+        hist = state["vad_hist"]
+        if vad_p >= 0.0:
+            hist.append((now, vad_p))
+        cutoff = now - state["ww_vad_window_s"]
+        while hist and hist[0][0] < cutoff:
+            hist.pop(0)
+        if score >= state["ww_threshold"]:
+            state["ww_hits"] += 1
+        else:
+            state["ww_hits"] = 0
+            return False, ""
+        if state["ww_hits"] < state["ww_patience"]:
+            return False, "patience"
+        vthr = state["ww_vad_threshold"]
+        if vad.ready and vthr > 0.0:
+            peak = max((p for _, p in hist), default=0.0)
+            if peak < vthr:
+                if state["ww_hits"] == state["ww_patience"]:
+                    print(f"[STATIOND] WW rejected by VAD gate: score={score:.3f} vad_peak={peak:.2f} < {vthr:.2f}", flush=True)
+                return False, "vad"
+        state["ww_hits"] = 0
+        return True, ""
+
     def apply_config(cfg: dict, persist: bool = True):
         if "ww_threshold" in cfg and cfg["ww_threshold"] is not None:
             state["ww_threshold"] = float(cfg["ww_threshold"])
@@ -803,6 +838,12 @@ async def run_daemon():
             cap_thr = max(0.05, min(0.99, float(cfg["ww_capture_threshold"])))
             state["ww_capture_threshold"] = cap_thr
             local_cfg["ww_capture_threshold"] = cap_thr
+        if "ww_vad_threshold" in cfg and cfg["ww_vad_threshold"] is not None:
+            state["ww_vad_threshold"] = max(0.0, min(0.9, float(cfg["ww_vad_threshold"])))
+            local_cfg["ww_vad_threshold"] = state["ww_vad_threshold"]
+        if "ww_patience" in cfg and cfg["ww_patience"] is not None:
+            state["ww_patience"] = max(1, min(6, int(cfg["ww_patience"])))
+            local_cfg["ww_patience"] = state["ww_patience"]
         if "dc_blocker_enabled" in cfg and cfg["dc_blocker_enabled"] is not None:
             dsp.dc_blocker_enabled = bool(cfg["dc_blocker_enabled"])
             local_cfg["dc_blocker_enabled"] = dsp.dc_blocker_enabled
@@ -902,7 +943,7 @@ async def run_daemon():
                     "ssid": cur_ssid,
                     "device_type": "yandex_station",
                     "name": "Яндекс Станция (Нативный Порфирий)",
-                    "firmware": "stationd-1.7",
+                    "firmware": "stationd-1.8",
                     "config": local_cfg,
                 }))
                 print("[STATIOND] Registered on Porfiriy server. Starting ALSA hw:0,2 capture...", flush=True)
@@ -1024,6 +1065,8 @@ async def run_daemon():
                             t0 = time.perf_counter()
                             score = await asyncio.to_thread(oww.predict, pcm_i16)
                             infer_ms = (time.perf_counter() - t0) * 1000.0
+                            vad_p = await asyncio.to_thread(vad.process_chunk, pcm_i16) if vad.ready else -1.0
+                            gate_ok, _gate_reason = ww_gate(score, vad_p, now)
 
                             # Адаптивно отслеживаем фоновый шум комнаты, когда вейкворд молчит
                             if score < 0.15:
@@ -1047,7 +1090,7 @@ async def run_daemon():
                                     "infer_ms": round(infer_ms, 1),
                                 }))
 
-                            if score >= state["ww_threshold"]:
+                            if gate_ok:
                                 state["nm_active"] = False
                                 _schedule_ww_capture("trigger", score, dbfs, "idle")
                                 print(
@@ -1099,6 +1142,8 @@ async def run_daemon():
                                 t0 = time.perf_counter()
                                 score = await asyncio.to_thread(oww.predict, pcm_i16)
                                 infer_ms = (time.perf_counter() - t0) * 1000.0
+                                vad_p = await asyncio.to_thread(vad.process_chunk, pcm_i16) if vad.ready else -1.0
+                                gate_ok, _gate_reason = ww_gate(score, vad_p, now)
                                 if score > state["peak_score"] or (now - state["peak_time"] > 3.0):
                                     state["peak_score"] = score
                                     state["peak_time"] = now
@@ -1111,7 +1156,7 @@ async def run_daemon():
                                         "rms_dbfs": dbfs,
                                         "infer_ms": round(infer_ms, 1),
                                     }))
-                                if score >= state["ww_threshold"]:
+                                if gate_ok:
                                     state["nm_active"] = False
                                     _schedule_ww_capture("barge_in", score, dbfs, "speaking")
                                     print(
