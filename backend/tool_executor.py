@@ -167,7 +167,56 @@ class ToolExecutor:
         где kind in ("success", "error").
         """
         args = dict(raw_args) if raw_args else {}
+        skip_vp_guard = bool(args.pop("_vp_approved", False))
         target_default_player = resolve_target_player(dev, options) or default_player_fallback
+
+        def _is_sensitive_tool(t_name: str, t_args: Dict[str, Any]) -> bool:
+            if t_name.startswith(("keenetic_", "mail_", "tg_userbot_")):
+                return True
+            if t_name == "schedule_manage" and str(t_args.get("operation") or "").lower() == "delete":
+                return True
+            if t_name == "call_ha_service" and str(t_args.get("domain") or "").lower() in ("lock", "alarm_control_panel"):
+                return True
+            return False
+
+        dev_type = (dev or {}).get("device_type", "")
+        dev_mac = (dev or {}).get("mac", "")
+        is_shared_voice = (dev_type in ("yandex_station", "esp32", "pc_streamer")) and not dev_mac.startswith("tg_")
+        if not skip_vp_guard and is_shared_voice and _is_sensitive_tool(name, args):
+            try:
+                from voiceprint import voiceprint_singleton
+                if voiceprint_singleton.has_enrolled_users() and voiceprint_singleton.is_model_ready():
+                    spk = (turn_state or {}).get("speaker") or {}
+                    if not spk.get("confident"):
+                        from tg_approvals import approval_manager
+
+                        approved_args = dict(args)
+                        approved_args["_vp_approved"] = True
+
+                        async def _run_approved() -> str:
+                            r = await self.execute(
+                                name,
+                                approved_args,
+                                options,
+                                dev=dev,
+                                turn_state=None,
+                                default_player_fallback=default_player_fallback,
+                                user_query=user_query,
+                            )
+                            return json.dumps(r, ensure_ascii=False)[:600]
+
+                        appr_res = await approval_manager.request_approval(
+                            title="🔐 Запрос с колонки (голос не подтверждён)",
+                            details_text=f"Инструмент: {name}\nПараметры: {json.dumps(args, ensure_ascii=False)[:400]}",
+                            on_approve=_run_approved,
+                        )
+                        tool_logger.warning(f"[VOICEPRINT] Blocked sensitive tool '{name}' for unrecognized speaker -> TG approval: {appr_res}")
+                        return {
+                            "status": "approval_required",
+                            "message": "Голос говорящего не подтверждён. Запрос на подтверждение отправлен владельцу в Telegram.",
+                        }
+            except Exception as e_vp_g:
+                tool_logger.debug(f"[VOICEPRINT] Guard check note: {e_vp_g}")
 
         try:
             if name == "call_ha_service":

@@ -622,13 +622,36 @@ class PorfiriyDB:
             finally:
                 conn.close()
 
-    def build_users_prompt_section(self) -> str:
+    def build_users_prompt_section(self, compact: bool = False) -> str:
         """Генерирует секцию промпта о жильцах дома для Gemini Live на основе таблицы users."""
         users = self.list_users(active_only=True)
         if not users:
             return ""
         family_ch = self.get_family_channels()
         gender_ru = {"male": "мужской", "female": "женский", "unknown": "не указан"}
+
+        if compact:
+            lines = ["RESIDENTS DIRECTORY:"]
+            for u in users:
+                g_label = gender_ru.get(u["gender"], "не указан")
+                details = [f"gender={g_label}"]
+                if u["persona_notes"]:
+                    details.append(f"notes='{u['persona_notes']}'")
+                if u["telegram_chat_id"]:
+                    details.append("telegram_chat=configured")
+                if u.get("ha_tracker_entity"):
+                    details.append(f"ha_tracker={u['ha_tracker_entity']}")
+                lines.append(f"- {u['name']} (user_id='{u['id']}'): {', '.join(details)}.")
+            if family_ch.get("telegram_chat"):
+                lines.append("- Family group Telegram chat (target='family'): configured.")
+            lines.append(
+                "\nSPEAKER ADAPTATION RULES:\n"
+                "1. If CURRENT SPEAKER is provided, address them naturally by name and match Russian grammatical gender. "
+                "If CURRENT SPEAKER is unknown/not recognized, reply politely and neutrally WITHOUT guessing a name or assuming gender.\n"
+                "2. When calling personal/memory/messaging tools with an owner/user_id parameter, pass the identified speaker's user_id unless they explicitly ask about another resident.\n"
+                "3. FAMILY SHARED ACCESS POLICY: Recognized residents share mutual access to household tools; for unrecognized speakers, sensitive actions require Telegram approval."
+            )
+            return "\n".join(lines)
 
         lines = [
             "RESIDENTS & REAL-TIME SPEAKER IDENTIFICATION:",

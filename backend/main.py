@@ -1305,6 +1305,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
             "volume_changed": False,
             "simple_smarthome_executed": False,
             "earcon_played": False,
+            "speaker": None,
         }
 
         def _persist_station_turn(u_txt: str, b_txt: str, is_eph: bool, suppressed: bool) -> None:
@@ -1463,6 +1464,40 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                                 speech_dbfs = measure_speech_dbfs(raw_turn_pcm, sample_rate=16000)
                                 dev_cfg_now = device_manager.get_device_config(client_mac)
                                 turn_voice_gain = compute_response_voice_gain(speech_dbfs, dev_cfg_now, options, quiet_active)
+
+                                try:
+                                    from voiceprint import voiceprint_singleton
+                                    if voiceprint_singleton.has_enrolled_users() and voiceprint_singleton.is_model_ready():
+                                        vp = await asyncio.to_thread(voiceprint_singleton.identify, raw_turn_pcm)
+                                        if vp.get("confident") and vp.get("user_id"):
+                                            u_obj = db_singleton.get_user(vp["user_id"])
+                                            if u_obj:
+                                                turn_state["speaker"] = {
+                                                    "user_id": u_obj["id"],
+                                                    "user_name": u_obj["name"],
+                                                    "gender": u_obj.get("gender", "unknown"),
+                                                    "score": vp.get("score", 0.0),
+                                                    "confident": True,
+                                                }
+                                                spk_msg = (
+                                                    f"[SYSTEM: CURRENT SPEAKER IDENTIFIED BY VOICEPRINT: {u_obj['name']} "
+                                                    f"(user_id='{u_obj['id']}', gender='{u_obj.get('gender', 'unknown')}'). "
+                                                    f"Address them naturally by name and matching Russian gender.]"
+                                                )
+                                            else:
+                                                turn_state["speaker"] = {"confident": False, "score": vp.get("score", 0.0)}
+                                                spk_msg = "[SYSTEM: CURRENT SPEAKER: unknown (voice not recognized). Answer neutrally without guessing a name or assuming gender.]"
+                                        else:
+                                            turn_state["speaker"] = {"confident": False, "score": vp.get("score", 0.0)}
+                                            spk_msg = "[SYSTEM: CURRENT SPEAKER: unknown/guest (voice not recognized). Answer neutrally without guessing a name or assuming gender.]"
+                                        logger.info(f"[VOICEPRINT] Station speaker for {client_mac}: {turn_state['speaker']}")
+                                        await session.send_client_content(
+                                            turns=[types.Content(role="user", parts=[types.Part.from_text(text=spk_msg)])],
+                                            turn_complete=False,
+                                        )
+                                except Exception as e_vp:
+                                    logger.debug(f"[VOICEPRINT] Station identify note: {e_vp}")
+
                                 await session.send_realtime_input(activity_end=types.ActivityEnd())
                                 eos_sent_event.set()
                                 _start_thinking_filler()
@@ -1514,9 +1549,35 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                             )
 
                             wav_turn = pcm16_to_wav(raw_turn_pcm, sample_rate=16000)
+                            cur_parts = [types.Part.from_bytes(data=wav_turn, mime_type="audio/wav")]
+                            try:
+                                from voiceprint import voiceprint_singleton
+                                if voiceprint_singleton.has_enrolled_users() and voiceprint_singleton.is_model_ready():
+                                    vp = await asyncio.to_thread(voiceprint_singleton.identify, raw_turn_pcm)
+                                    if vp.get("confident") and vp.get("user_id"):
+                                        u_obj = db_singleton.get_user(vp["user_id"])
+                                        if u_obj:
+                                            turn_state["speaker"] = {
+                                                "user_id": u_obj["id"],
+                                                "user_name": u_obj["name"],
+                                                "gender": u_obj.get("gender", "unknown"),
+                                                "score": vp.get("score", 0.0),
+                                                "confident": True,
+                                            }
+                                            cur_parts.insert(0, types.Part.from_text(
+                                                text=f"[SYSTEM: CURRENT SPEAKER IDENTIFIED BY VOICEPRINT: {u_obj['name']} (user_id='{u_obj['id']}', gender='{u_obj.get('gender', 'unknown')}'). Address them naturally by name and matching Russian gender.]"
+                                            ))
+                                    if not turn_state.get("speaker"):
+                                        turn_state["speaker"] = {"confident": False, "score": vp.get("score", 0.0)}
+                                        cur_parts.insert(0, types.Part.from_text(
+                                            text="[SYSTEM: CURRENT SPEAKER: unknown/guest (voice not recognized). Answer neutrally without guessing a name or assuming gender.]"
+                                        ))
+                                    logger.info(f"[VOICEPRINT] Station speaker (WAV) for {client_mac}: {turn_state['speaker']}")
+                            except Exception as e_vp:
+                                logger.debug(f"[VOICEPRINT] Station WAV identify note: {e_vp}")
                             cur_content = types.Content(
                                 role="user",
-                                parts=[types.Part.from_bytes(data=wav_turn, mime_type="audio/wav")],
+                                parts=cur_parts,
                             )
                             turns_payload = (
                                 build_live_history_turns(recent_voice_msgs, cur_content)
@@ -2780,6 +2841,12 @@ async def main():
     # 0. Запуск динамического обнаружения доступных моделей Gemini, умной очистки памяти, планировщика и шлюза Telegram
     asyncio.create_task(refresh_available_models())
     asyncio.create_task(_memory_cleanup_loop())
+    try:
+        from voiceprint import voiceprint_singleton
+        if voiceprint_singleton.has_enrolled_users() and not voiceprint_singleton.is_model_ready():
+            asyncio.create_task(voiceprint_singleton.ensure_model())
+    except Exception:
+        pass
     from scheduler import scheduler_singleton
     scheduler_singleton.configure(
         ha_api=ha_api_singleton,

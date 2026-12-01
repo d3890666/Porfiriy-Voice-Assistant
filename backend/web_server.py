@@ -176,6 +176,9 @@ class WebServer:
         self.app.router.add_post("/api/users/{user_id}/photos", self.handle_upload_user_photo)
         self.app.router.add_get("/api/users/{user_id}/photos/{filename}", self.handle_get_user_photo_file)
         self.app.router.add_delete("/api/users/{user_id}/photos/{filename}", self.handle_delete_user_photo)
+        self.app.router.add_get("/api/users/{user_id}/voice", self.handle_get_user_voice)
+        self.app.router.add_post("/api/users/{user_id}/voice", self.handle_upload_user_voice)
+        self.app.router.add_delete("/api/users/{user_id}/voice/{filename}", self.handle_delete_user_voice)
         self.app.router.add_post("/api/family/channels", self.handle_save_family_channels)
         self.app.router.add_get("/api/providers", self.handle_get_providers)
         self.app.router.add_post("/api/providers", self.handle_save_provider)
@@ -1384,11 +1387,14 @@ class WebServer:
     # ------------------------------------------------------------------
     async def handle_get_users(self, request):
         from media_utils import list_user_photos
+        from voiceprint import voiceprint_singleton
         users = db_singleton.list_users()
         for u in users:
             u["photos"] = list_user_photos(u.get("id", ""))
+            u["voice_samples"] = voiceprint_singleton.list_user_samples(u.get("id", ""))
         return web.json_response({
             "success": True,
+            "voiceprint_ready": voiceprint_singleton.is_model_ready(),
             "users": users,
             "family_channels": db_singleton.get_family_channels(),
         })
@@ -1475,6 +1481,55 @@ class WebServer:
         fn = request.match_info.get("filename", "").strip()
         ok = delete_user_photo(uid, fn)
         return web.json_response({"success": ok, "photos": list_user_photos(uid)})
+
+    async def handle_get_user_voice(self, request):
+        from voiceprint import voiceprint_singleton
+        uid = request.match_info.get("user_id", "").strip()
+        return web.json_response({
+            "success": True,
+            "user_id": uid,
+            "voiceprint_ready": voiceprint_singleton.is_model_ready(),
+            "samples": voiceprint_singleton.list_user_samples(uid),
+        })
+
+    async def handle_upload_user_voice(self, request):
+        from voiceprint import voiceprint_singleton
+        uid = request.match_info.get("user_id", "").strip()
+        try:
+            ctype = (request.content_type or "").lower()
+            if "multipart" in ctype:
+                raw_bytes = b""
+                reader = await request.multipart()
+                while True:
+                    part = await reader.next()
+                    if part is None:
+                        break
+                    if part.name in ("file", "audio", "voice"):
+                        raw_bytes = await part.read()
+                        break
+                if not raw_bytes:
+                    return web.json_response({"success": False, "error": "Аудиофайл не передан"}, status=400)
+                res = await voiceprint_singleton.enroll_audio_bytes(uid, raw_bytes)
+                return web.json_response(res, status=(200 if res.get("success") else 400))
+
+            data = await request.json()
+            from_mac = str(data.get("from_device_mac") or "").strip().lower()
+            if from_mac:
+                utt = self.device_manager.get_last_utterance_result(from_mac)
+                if not utt or not utt.get("wav"):
+                    return web.json_response({"success": False, "error": "Нет сохранённой фразы с этого устройства"}, status=400)
+                res = await voiceprint_singleton.enroll_audio_bytes(uid, utt["wav"])
+                return web.json_response(res, status=(200 if res.get("success") else 400))
+            return web.json_response({"success": False, "error": "Укажите аудиофайл или from_device_mac"}, status=400)
+        except Exception as e:
+            return web.json_response({"success": False, "error": str(e)}, status=400)
+
+    async def handle_delete_user_voice(self, request):
+        from voiceprint import voiceprint_singleton
+        uid = request.match_info.get("user_id", "").strip()
+        fn = request.match_info.get("filename", "").strip()
+        ok = voiceprint_singleton.delete_sample(uid, fn)
+        return web.json_response({"success": ok, "samples": voiceprint_singleton.list_user_samples(uid)})
 
     async def handle_save_family_channels(self, request):
         try:

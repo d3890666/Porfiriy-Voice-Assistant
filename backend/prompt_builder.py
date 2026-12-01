@@ -119,7 +119,14 @@ async def build_system_prompt(
     db_users = ""
     if db_singleton:
         try:
-            db_users = db_singleton.build_users_prompt_section()
+            use_compact = bool(extra_context and ("CURRENT SPEAKER" in extra_context or "CHANNEL CONTEXT (TELEGRAM)" in extra_context))
+            if not use_compact:
+                try:
+                    from voiceprint import voiceprint_singleton
+                    use_compact = voiceprint_singleton.has_enrolled_users() and voiceprint_singleton.is_model_ready()
+                except Exception:
+                    pass
+            db_users = db_singleton.build_users_prompt_section(compact=use_compact)
         except Exception as e:
             logger.warning(f"Failed to build users prompt from DB: {e}")
     users = db_users or options.get("prompt_users", "")

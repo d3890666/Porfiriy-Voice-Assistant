@@ -3452,6 +3452,21 @@ function renderUsersGrid() {
           </div>
         </div>
         ${photos.length ? `<div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin:6px 0 4px;">${thumbsHtml}</div>` : ''}
+        ${(() => {
+          const vs = Array.isArray(u.voice_samples) ? u.voice_samples : [];
+          const chips = vs.map(s => `<span class="p2-chip" style="font-size:11px;">🎙️ ${Number(s.duration_s || 0).toFixed(1)}с <button type="button" onclick="deleteUserVoice('${escapeHtml(u.id)}', '${escapeHtml(s.filename)}')" style="border:none;background:none;color:#fca5a5;cursor:pointer;padding:0 2px;">×</button></span>`).join('');
+          return `
+            <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin:6px 0 4px;">
+              <span class="p2-chip" style="font-size:11px;">🗣️ Голос: ${vs.length}/5</span>
+              <label class="btn btn-secondary btn-sm" style="cursor:pointer; margin:0; font-size:11px; padding:2px 7px;" title="Загрузить образец голоса (WAV/MP3/OGG, 2-5с)">
+                🎙️ Файл
+                <input type="file" accept="audio/*" style="display:none;" onchange="uploadUserVoice('${escapeHtml(u.id)}', this)">
+              </label>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="enrollVoiceFromStation('${escapeHtml(u.id)}')" style="font-size:11px; padding:2px 7px;" title="Взять последнюю фразу со Станции">⚡ Из фразы</button>
+              ${chips}
+            </div>
+          `;
+        })()}
         ${u.voice_notes ? `<div class="user-card-meta"><strong>🎙️ Голос:</strong> ${escapeHtml(u.voice_notes)}</div>` : ''}
         ${u.persona_notes ? `<div class="user-card-meta"><strong>📝 Заметки:</strong> ${escapeHtml(u.persona_notes)}</div>` : ''}
         <div class="user-card-chips">
@@ -3596,6 +3611,74 @@ async function deleteUserPhoto(userId, filename) {
   }
 }
 window.deleteUserPhoto = deleteUserPhoto;
+
+async function uploadUserVoice(userId, inputEl) {
+  const file = inputEl && inputEl.files && inputEl.files[0];
+  if (!file) return;
+  try {
+    showToast('Загружаю и обучаю голос…');
+    const fd = new FormData();
+    fd.append('file', file);
+    const res = await fetch(`${API_BASE}/api/users/${encodeURIComponent(userId)}/voice`, { method: 'POST', body: fd });
+    const data = await res.json();
+    if (data.success) {
+      showToast('Образец голоса добавлен');
+      fetchUsers();
+    } else {
+      showToast(`Ошибка: ${data.error || 'сбой'}`, true);
+    }
+  } catch (e) {
+    showToast(`Сетевая ошибка: ${e.message}`, true);
+  } finally {
+    if (inputEl) inputEl.value = '';
+  }
+}
+window.uploadUserVoice = uploadUserVoice;
+
+async function enrollVoiceFromStation(userId) {
+  try {
+    const devRes = await fetch(`${API_BASE}/api/devices`);
+    const devData = await devRes.json();
+    const devs = devData.devices || [];
+    const st = devs.find(d => d.device_type === 'yandex_station') || devs[0];
+    if (!st) {
+      showToast('Нет доступных устройств с записанной фразой', true);
+      return;
+    }
+    showToast('Сохраняю голос из последней фразы…');
+    const res = await fetch(`${API_BASE}/api/users/${encodeURIComponent(userId)}/voice`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from_device_mac: st.mac }),
+    });
+    const data = await res.json();
+    if (data.success) {
+      showToast('Голосовой профиль обновлён');
+      fetchUsers();
+    } else {
+      showToast(`Ошибка: ${data.error || 'сбой'}`, true);
+    }
+  } catch (e) {
+    showToast(`Сетевая ошибка: ${e.message}`, true);
+  }
+}
+window.enrollVoiceFromStation = enrollVoiceFromStation;
+
+async function deleteUserVoice(userId, filename) {
+  try {
+    const res = await fetch(`${API_BASE}/api/users/${encodeURIComponent(userId)}/voice/${encodeURIComponent(filename)}`, { method: 'DELETE' });
+    const data = await res.json();
+    if (data.success) {
+      showToast('Образец голоса удалён');
+      fetchUsers();
+    } else {
+      showToast(`Ошибка: ${data.error || 'сбой'}`, true);
+    }
+  } catch (e) {
+    showToast(`Сетевая ошибка: ${e.message}`, true);
+  }
+}
+window.deleteUserVoice = deleteUserVoice;
 
 // -------------------------------------------------------------------------
 // Plugins & MCP Providers
