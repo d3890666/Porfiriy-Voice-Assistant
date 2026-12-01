@@ -5,7 +5,7 @@ import json
 import logging
 import re as _re
 import time
-from typing import Any, Awaitable, Callable, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from audio_utils import get_earcon_pcm, is_simple_smarthome_action
 from net_utils import get_device_ip
@@ -159,6 +159,7 @@ class ToolExecutor:
         default_player_fallback: str = "media_player.living_room",
         user_query: str = "",
         on_progress: Optional[Callable[[str], Awaitable[None]]] = None,
+        on_media: Optional[Callable[[List[bytes], List[Tuple[str, bytes]]], Awaitable[bool]]] = None,
     ) -> Dict[str, Any]:
         """
         Выполняет инструмент и возвращает словарь ответа для Gemini FunctionResponse.
@@ -703,6 +704,130 @@ class ToolExecutor:
                 if big_res.get("success"):
                     return {"status": "ok", "model": big_res["model"], "answer": big_res["text"]}
                 return {"status": "error", "error": big_res.get("error") or "Big model pool failed"}
+
+            if name == "inspect_camera":
+                from media_utils import load_all_user_reference_photos, resize_image_jpeg
+                from db import db_singleton
+                from plugins.telegram_bot import TelegramBotPlugin
+
+                entity_id = str(args.get("entity_id") or "").strip()
+                question = str(args.get("question") or "").strip()
+                frames_n = min(5, max(1, int(args.get("frames") or 1)))
+                send_to_tg = bool(args.get("send_to_tg", False))
+                tg_target = str(args.get("tg_target") or "").strip()
+                identify_people = bool(args.get("identify_people", True))
+
+                if not entity_id:
+                    return {"status": "error", "error": "Не указан entity_id камеры"}
+
+                tool_logger.info(f"[CAMERA] inspect_camera entity={entity_id} frames={frames_n} send_to_tg={send_to_tg} q='{question[:80]}'")
+                raw_frames = await self.ha_api.get_camera_frames(entity_id, count=frames_n, interval_s=1.0)
+                if not raw_frames:
+                    return {"status": "error", "error": f"Не удалось получить кадр с камеры {entity_id}"}
+
+                live_frames: List[bytes] = []
+                for rf in raw_frames:
+                    live_frames.append(await resize_image_jpeg(rf, max_dim=768, quality=4))
+
+                ref_photos: List[Tuple[str, bytes]] = []
+                ref_names: List[str] = []
+                if identify_people and question:
+                    for uname, _uid, rbytes in load_all_user_reference_photos(db_singleton, max_per_user=1):
+                        ref_photos.append((f"Reference photo of resident {uname}", rbytes))
+                        if uname not in ref_names:
+                            ref_names.append(uname)
+
+                tg_sent = False
+                tg_info: Dict[str, Any] = {}
+                if send_to_tg:
+                    mac = (dev or {}).get("mac", "")
+                    target = tg_target or (mac[3:] if mac.startswith("tg_") and len(mac) > 3 else "")
+                    if not target and dev:
+                        target = str((dev.get("config") or {}).get("user_id") or "").strip()
+                    target = target or "family"
+                    prov = db_singleton.get_provider("builtin.telegram_bot", mask_secrets=False)
+                    tg_info = await TelegramBotPlugin.send_photo(
+                        db=db_singleton,
+                        provider=prov,
+                        ha_api=self.ha_api,
+                        target=target,
+                        photo_bytes=live_frames[-1],
+                        caption=f"📷 {entity_id}",
+                        filename=f"{entity_id.replace('.', '_')}.jpg",
+                    )
+                    tg_sent = (tg_info.get("status") == "ok")
+
+                if not question and send_to_tg:
+                    if turn_state is not None:
+                        turn_state["tool_executed"] = True
+                    if on_feedback:
+                        await on_feedback("success" if tg_sent else "error", False)
+                    return {
+                        "status": "success" if tg_sent else "error",
+                        "entity_id": entity_id,
+                        "tg_sent": tg_sent,
+                        "tg_result": tg_info,
+                    }
+
+                streamed = False
+                if on_media is not None:
+                    try:
+                        streamed = await on_media(live_frames, ref_photos)
+                    except Exception as e_om:
+                        tool_logger.warning(f"[CAMERA] on_media live stream failed, falling back to BigModelPool: {e_om}")
+                        streamed = False
+
+                if streamed:
+                    if turn_state is not None:
+                        turn_state["tool_executed"] = True
+                    if on_feedback:
+                        await on_feedback("success", True)
+                    return {
+                        "status": "success",
+                        "entity_id": entity_id,
+                        "frames_streamed_to_live": len(live_frames),
+                        "reference_people": ref_names,
+                        "tg_sent": tg_sent,
+                        "note": (
+                            "Camera frame(s) (and resident reference photos if any) have been streamed directly "
+                            "into your live visual input. Describe what you see and answer the user's question concisely in Russian."
+                        ),
+                    }
+
+                # Fallback на BigModelPool vision
+                try:
+                    from .big_models import big_model_pool_singleton
+                except ImportError:
+                    from big_models import big_model_pool_singleton
+
+                labeled_imgs: List[Tuple[str, bytes]] = list(ref_photos)
+                for i, lf in enumerate(live_frames):
+                    labeled_imgs.append((f"Camera {entity_id} frame {i + 1}/{len(live_frames)}", lf))
+
+                vision_prompt = (
+                    (question or "Опиши кратко, что происходит в кадре камеры.")
+                    + ("\nЕсли на камере человек, сравни с приложенными Reference photo и назови имя, если уверен." if ref_photos else "")
+                )
+                vres = await big_model_pool_singleton.run_vision_task(vision_prompt, labeled_imgs, options)
+                if vres.get("success"):
+                    if turn_state is not None:
+                        turn_state["tool_executed"] = True
+                    if on_feedback:
+                        await on_feedback("success", True)
+                    return {
+                        "status": "success",
+                        "entity_id": entity_id,
+                        "analysis": vres["text"],
+                        "vision_model": vres["model"],
+                        "tg_sent": tg_sent,
+                    }
+                if on_feedback:
+                    await on_feedback("error", False)
+                return {
+                    "status": "error",
+                    "error": vres.get("error") or "Не удалось проанализировать кадр с камеры",
+                    "tg_sent": tg_sent,
+                }
 
             if plugin_registry_singleton and plugin_registry_singleton.handles_tool(name):
                 res = await plugin_registry_singleton.execute_tool(

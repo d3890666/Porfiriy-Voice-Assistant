@@ -964,7 +964,30 @@ class TelegramBotGateway:
         voice_obj = msg.get("voice") or msg.get("audio")
         is_voice = isinstance(voice_obj, dict) and bool(voice_obj.get("file_id"))
 
-        if not text_in and not is_voice:
+        photo_list = msg.get("photo")
+        doc_obj = msg.get("document")
+        is_img_doc = (
+            isinstance(doc_obj, dict)
+            and bool(doc_obj.get("file_id"))
+            and str(doc_obj.get("mime_type") or "").lower().startswith("image/")
+        )
+        video_note_obj = msg.get("video_note")
+        video_obj = msg.get("video")
+        has_photo = (isinstance(photo_list, list) and len(photo_list) > 0) or is_img_doc
+        has_video_note = isinstance(video_note_obj, dict) and bool(video_note_obj.get("file_id"))
+        has_video = isinstance(video_obj, dict) and bool(video_obj.get("file_id")) and int(video_obj.get("file_size") or 0) <= 20 * 1024 * 1024
+
+        reply_obj = msg.get("reply_to_message")
+        reply_photo_fid = None
+        if not (has_photo or has_video_note or has_video) and isinstance(reply_obj, dict):
+            rp_list = reply_obj.get("photo")
+            rp_doc = reply_obj.get("document")
+            if isinstance(rp_list, list) and len(rp_list) > 0:
+                reply_photo_fid = rp_list[-1].get("file_id")
+            elif isinstance(rp_doc, dict) and str(rp_doc.get("mime_type") or "").lower().startswith("image/"):
+                reply_photo_fid = rp_doc.get("file_id")
+
+        if not text_in and not is_voice and not has_photo and not has_video_note and not has_video:
             return
 
         options = self.options_callback() if self.options_callback else {}
@@ -975,6 +998,45 @@ class TelegramBotGateway:
                 return
 
             wav_bytes: Optional[bytes] = None
+            image_frames: List[bytes] = []
+            media_kind = "voice" if is_voice else ("video" if (has_video_note or has_video) else ("photo" if (has_photo or reply_photo_fid) else "text"))
+
+            if has_photo or reply_photo_fid:
+                from media_utils import resize_image_jpeg
+                await self._send_chat_action(http_sess, bot_token, chat_id, "typing")
+                fid = (
+                    photo_list[-1].get("file_id")
+                    if (isinstance(photo_list, list) and len(photo_list) > 0)
+                    else (doc_obj.get("file_id") if is_img_doc else reply_photo_fid)
+                )
+                raw_img = await self._download_tg_file(http_sess, bot_token, fid) if fid else None
+                if raw_img:
+                    image_frames.append(await resize_image_jpeg(raw_img, max_dim=1024, quality=4))
+                    logger.info(f"[TG-GW] Prepared photo for chat_id={chat_id}: {len(image_frames[-1])} bytes JPEG")
+                elif not text_in:
+                    await self._send_tg_text(http_sess, bot_token, chat_id, "Не удалось скачать фото из Telegram.")
+                    return
+
+            if has_video_note or has_video:
+                from media_utils import extract_video_frames_and_audio
+                await self._send_chat_action(http_sess, bot_token, chat_id, "typing")
+                vfid = video_note_obj["file_id"] if has_video_note else video_obj["file_id"]
+                raw_vid = await self._download_tg_file(http_sess, bot_token, vfid)
+                if not raw_vid:
+                    await self._send_tg_text(http_sess, bot_token, chat_id, "Не удалось скачать видео из Telegram.")
+                    return
+                v_frames, v_wav = await extract_video_frames_and_audio(raw_vid, max_frames=8, max_dim=768)
+                image_frames.extend(v_frames)
+                if v_wav and not wav_bytes:
+                    wav_bytes = v_wav
+                logger.info(
+                    f"[TG-GW] Extracted video for chat_id={chat_id}: {len(v_frames)} frames, "
+                    f"audio={'yes' if v_wav else 'no'}"
+                )
+                if not image_frames and not wav_bytes:
+                    await self._send_tg_text(http_sess, bot_token, chat_id, "Не удалось разобрать видео (ffmpeg).")
+                    return
+
             if is_voice:
                 await self._send_chat_action(http_sess, bot_token, chat_id, "record_voice")
                 raw_audio = await self._download_tg_file(http_sess, bot_token, voice_obj["file_id"])
@@ -998,7 +1060,7 @@ class TelegramBotGateway:
                     logger.info(f"[TG-GW] Transcribing forwarded voice in chat_id={chat_id}")
                     await self._transcribe_forwarded_voice(http_sess, bot_token, chat_id, wav_bytes, msg, options, api_key)
                     return
-            else:
+            elif not (has_photo or has_video_note or has_video):
                 if text_in.startswith("/"):
                     cmd = text_in.split()[0].split("@")[0].lower()
                     if cmd in ("/start", "/menu"):
@@ -1020,12 +1082,11 @@ class TelegramBotGateway:
                 await self._send_chat_action(http_sess, bot_token, chat_id, "typing")
 
             logger.info(
-                f"[TG-GW] Incoming {'voice' if is_voice else 'text'} from {speaker_name} (chat_id={chat_id}): "
-                f"'{text_in[:100] if text_in else '<audio>'}'"
+                f"[TG-GW] Incoming {media_kind} from {speaker_name} (chat_id={chat_id}): "
+                f"'{text_in[:100] if text_in else f'<{media_kind}>'}'"
             )
 
             incoming_msg_id = msg.get("message_id")
-            reply_obj = msg.get("reply_to_message")
             reply_parent_id: Optional[int] = (
                 int(reply_obj["message_id"])
                 if isinstance(reply_obj, dict) and reply_obj.get("message_id") is not None
@@ -1109,13 +1170,17 @@ class TelegramBotGateway:
             fallback_model = str(options.get("gemini_fallback_model") or "").strip()
             voice_name = options.get("voice_name", "Charon")
 
-            if is_voice and wav_bytes:
-                user_parts = [types.Part.from_bytes(data=wav_bytes, mime_type="audio/wav")]
-                if text_in:
-                    user_parts.append(types.Part.from_text(text=text_in))
-                current_turn = types.Content(role="user", parts=user_parts)
-            else:
-                current_turn = types.Content(role="user", parts=[types.Part.from_text(text=text_in)])
+            user_parts: List[Any] = []
+            for img_b in image_frames:
+                user_parts.append(types.Part.from_bytes(data=img_b, mime_type="image/jpeg"))
+            if wav_bytes:
+                user_parts.append(types.Part.from_bytes(data=wav_bytes, mime_type="audio/wav"))
+            effective_text = text_in
+            if not effective_text and image_frames and not wav_bytes:
+                effective_text = "Опиши кратко, что на изображении или видео, и предложи, чем помочь."
+            if effective_text:
+                user_parts.append(types.Part.from_text(text=effective_text))
+            current_turn = types.Content(role="user", parts=user_parts)
 
             payload_turns = build_live_history_turns(
                 thread_msgs,
@@ -1159,6 +1224,26 @@ class TelegramBotGateway:
                 async with proxy.connect() as session:
                     await session.send_client_content(turns=turns_to_send, turn_complete=True)
 
+                    async def _tg_on_media(frames_list, ref_list):
+                        try:
+                            for _lbl, rbytes in (ref_list or []):
+                                if _lbl:
+                                    await session.send_client_content(
+                                        turns=[types.Content(role="user", parts=[types.Part.from_text(text=str(_lbl))])],
+                                        turn_complete=False,
+                                    )
+                                await session.send_realtime_input(
+                                    video=types.Blob(data=rbytes, mime_type="image/jpeg")
+                                )
+                            for img_b in (frames_list or []):
+                                await session.send_realtime_input(
+                                    video=types.Blob(data=img_b, mime_type="image/jpeg")
+                                )
+                            return True
+                        except Exception as e_om:
+                            logger.warning(f"[TG-GW] on_media error: {e_om}")
+                            return False
+
                     async def _consume():
                         nonlocal sent_to_same_chat
                         turn_done = False
@@ -1181,6 +1266,7 @@ class TelegramBotGateway:
                                             turn_state=turn_state,
                                             user_query=current_q,
                                             on_progress=_on_progress,
+                                            on_media=_tg_on_media,
                                         )
                                         if call.name == "send_to_telegram" and str(res.get("chat_id") or "") == chat_id:
                                             sent_to_same_chat = True
@@ -1260,6 +1346,21 @@ class TelegramBotGateway:
                     except Exception as e3:
                         e = e3
 
+                if not retried_ok and image_frames:
+                    try:
+                        from big_models import big_model_pool_singleton
+                        vres = await big_model_pool_singleton.run_vision_task(
+                            effective_text or "Опиши изображение.",
+                            image_frames,
+                            options,
+                            system_instruction=system_prompt,
+                        )
+                        if vres.get("success"):
+                            output_text_parts.append(vres["text"])
+                            retried_ok = True
+                    except Exception as e_vis:
+                        logger.warning(f"[TG-GW] Vision fallback failed: {e_vis}")
+
                 if not retried_ok:
                     await self._delete_tg_msg(http_sess, bot_token, chat_id, status_msg_id)
                     logger.error(f"[TG-GW] Gemini Live error for chat_id={chat_id}: {e}", exc_info=True)
@@ -1269,7 +1370,20 @@ class TelegramBotGateway:
             await self._delete_tg_msg(http_sess, bot_token, chat_id, status_msg_id)
 
             reply_text = "".join(output_text_parts).strip()
-            user_history_text = (text_in or "".join(input_transcript_parts).strip() or "[Голосовое сообщение]").strip()
+            if not reply_text and not turn_state["tool_executed"] and image_frames:
+                try:
+                    from big_models import big_model_pool_singleton
+                    vres = await big_model_pool_singleton.run_vision_task(
+                        effective_text or "Опиши изображение.",
+                        image_frames,
+                        options,
+                        system_instruction=system_prompt,
+                    )
+                    if vres.get("success"):
+                        reply_text = vres["text"]
+                except Exception:
+                    pass
+            user_history_text = (text_in or "".join(input_transcript_parts).strip() or ("[Изображение/Видео]" if image_frames else "[Голосовое сообщение]")).strip()
 
             db_singleton.save_dialogue_message(
                 channel="tg",

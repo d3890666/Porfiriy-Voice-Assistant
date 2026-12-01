@@ -172,6 +172,10 @@ class WebServer:
         self.app.router.add_get("/api/users", self.handle_get_users)
         self.app.router.add_post("/api/users", self.handle_save_user)
         self.app.router.add_delete("/api/users/{user_id}", self.handle_delete_user)
+        self.app.router.add_get("/api/users/{user_id}/photos", self.handle_get_user_photos)
+        self.app.router.add_post("/api/users/{user_id}/photos", self.handle_upload_user_photo)
+        self.app.router.add_get("/api/users/{user_id}/photos/{filename}", self.handle_get_user_photo_file)
+        self.app.router.add_delete("/api/users/{user_id}/photos/{filename}", self.handle_delete_user_photo)
         self.app.router.add_post("/api/family/channels", self.handle_save_family_channels)
         self.app.router.add_get("/api/providers", self.handle_get_providers)
         self.app.router.add_post("/api/providers", self.handle_save_provider)
@@ -1379,9 +1383,13 @@ class WebServer:
     # Porfiriy 2.0: Пользователи, семейные каналы, плагины/MCP, аудит
     # ------------------------------------------------------------------
     async def handle_get_users(self, request):
+        from media_utils import list_user_photos
+        users = db_singleton.list_users()
+        for u in users:
+            u["photos"] = list_user_photos(u.get("id", ""))
         return web.json_response({
             "success": True,
-            "users": db_singleton.list_users(),
+            "users": users,
             "family_channels": db_singleton.get_family_channels(),
         })
 
@@ -1416,6 +1424,57 @@ class WebServer:
             return web.json_response({"success": True})
         except Exception as e:
             return web.json_response({"success": False, "error": str(e)}, status=500)
+
+    async def handle_get_user_photos(self, request):
+        from media_utils import list_user_photos
+        uid = request.match_info.get("user_id", "").strip()
+        return web.json_response({"success": True, "user_id": uid, "photos": list_user_photos(uid)})
+
+    async def handle_upload_user_photo(self, request):
+        import base64
+        from media_utils import save_user_photo, list_user_photos
+        uid = request.match_info.get("user_id", "").strip()
+        try:
+            raw_bytes = b""
+            ctype = (request.content_type or "").lower()
+            if "multipart" in ctype:
+                reader = await request.multipart()
+                while True:
+                    part = await reader.next()
+                    if part is None:
+                        break
+                    if part.name in ("file", "photo", "image"):
+                        raw_bytes = await part.read()
+                        break
+            else:
+                data = await request.json()
+                b64 = str(data.get("image_b64") or "").strip()
+                if "," in b64:
+                    b64 = b64.split(",", 1)[1]
+                if b64:
+                    raw_bytes = base64.b64decode(b64)
+            if not raw_bytes:
+                return web.json_response({"success": False, "error": "Файл изображения не передан"}, status=400)
+            saved = await save_user_photo(uid, raw_bytes)
+            return web.json_response({"success": True, "photo": saved, "photos": list_user_photos(uid)})
+        except Exception as e:
+            return web.json_response({"success": False, "error": str(e)}, status=400)
+
+    async def handle_get_user_photo_file(self, request):
+        from media_utils import get_user_photo_path
+        uid = request.match_info.get("user_id", "").strip()
+        fn = request.match_info.get("filename", "").strip()
+        fp = get_user_photo_path(uid, fn)
+        if not fp:
+            return web.json_response({"success": False, "error": "Photo not found"}, status=404)
+        return web.FileResponse(fp, headers={"Content-Type": "image/jpeg", "Cache-Control": "no-store"})
+
+    async def handle_delete_user_photo(self, request):
+        from media_utils import delete_user_photo, list_user_photos
+        uid = request.match_info.get("user_id", "").strip()
+        fn = request.match_info.get("filename", "").strip()
+        ok = delete_user_photo(uid, fn)
+        return web.json_response({"success": ok, "photos": list_user_photos(uid)})
 
     async def handle_save_family_channels(self, request):
         try:

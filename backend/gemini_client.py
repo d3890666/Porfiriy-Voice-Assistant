@@ -378,6 +378,27 @@ class GeminiProxyClient:
             ha_tool, get_state_tool, search_music_tool, play_music_tool,
             schedule_create_tool, schedule_list_tool, schedule_manage_tool,
         ]
+        inspect_camera_tool = _make_decl(
+            name="inspect_camera",
+            description=(
+                "Capture 1 snapshot or a 1-FPS mini-stream (3-5 frames) from a Home Assistant camera (`camera.*`), "
+                "optionally recognize family members using resident reference photos, answer a visual question, "
+                "and/or send the photo to Telegram ('покажи камеру', 'кто у двери', 'пришли фото с балкона')."
+            ),
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "entity_id": types.Schema(type=types.Type.STRING, description="Home Assistant camera entity_id (e.g. 'camera.entrance')."),
+                    "question": types.Schema(type=types.Type.STRING, description="What to check or describe on the camera. Omit if user only wants the snapshot sent to Telegram."),
+                    "frames": types.Schema(type=types.Type.INTEGER, description="Number of frames at 1 FPS: 1 for single snapshot (default), 3-5 to check movement/activity."),
+                    "send_to_tg": types.Schema(type=types.Type.BOOLEAN, description="Set true to send the captured camera snapshot to Telegram."),
+                    "tg_target": types.Schema(type=types.Type.STRING, description="Optional Telegram recipient ('denis', 'sveta', 'family')."),
+                    "identify_people": types.Schema(type=types.Type.BOOLEAN, description="Include resident reference photos to recognize family members (default true)."),
+                },
+                required=["entity_id"],
+            ),
+        )
+        base_decls.append(inspect_camera_tool)
         declared_names = {d.name for d in base_decls}
 
         # Явный инструмент делегирования в пул больших моделей и/или быстрый веб-поиск

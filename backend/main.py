@@ -1579,6 +1579,26 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                                 await _send_json({"type": "state", "state": "thinking"})
                                 function_responses = []
 
+                                async def _station_on_media(frames_list, ref_list):
+                                    try:
+                                        for _lbl, rbytes in (ref_list or []):
+                                            if _lbl:
+                                                await session.send_client_content(
+                                                    turns=[types.Content(role="user", parts=[types.Part.from_text(text=str(_lbl))])],
+                                                    turn_complete=False,
+                                                )
+                                            await session.send_realtime_input(
+                                                video=types.Blob(data=rbytes, mime_type="image/jpeg")
+                                            )
+                                        for img_b in (frames_list or []):
+                                            await session.send_realtime_input(
+                                                video=types.Blob(data=img_b, mime_type="image/jpeg")
+                                            )
+                                        return True
+                                    except Exception as e_om:
+                                        logger.warning(f"[YANDEX-WS] on_media error: {e_om}")
+                                        return False
+
                                 for fc in response.tool_call.function_calls:
                                     tool_res = await tool_executor.execute(
                                         fc.name,
@@ -1587,6 +1607,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                                         dev=device_manager.get_device(client_mac),
                                         turn_state=turn_state,
                                         on_progress=None,
+                                        on_media=_station_on_media,
                                     )
                                     function_responses.append(types.FunctionResponse(
                                         name=fc.name,
@@ -2428,6 +2449,27 @@ async def handle_watch_client(websocket, client_mac: str, reg_data: dict):
                                     if msg:
                                         await _send_json({"type": "tool_call", "name": "progress", "label": msg})
 
+                                async def _watch_on_media(frames_list, ref_list):
+                                    try:
+                                        async with gemini_send_lock:
+                                            for _lbl, rbytes in (ref_list or []):
+                                                if _lbl:
+                                                    await session.send_client_content(
+                                                        turns=[types.Content(role="user", parts=[types.Part.from_text(text=str(_lbl))])],
+                                                        turn_complete=False,
+                                                    )
+                                                await session.send_realtime_input(
+                                                    video=types.Blob(data=rbytes, mime_type="image/jpeg")
+                                                )
+                                            for img_b in (frames_list or []):
+                                                await session.send_realtime_input(
+                                                    video=types.Blob(data=img_b, mime_type="image/jpeg")
+                                                )
+                                        return True
+                                    except Exception as e_om:
+                                        logger.warning(f"[WATCH-WS] on_media error: {e_om}")
+                                        return False
+
                                 for fc in response.tool_call.function_calls:
                                     await _send_json({"type": "tool_call", "name": fc.name})
                                     tool_res = await tool_executor.execute(
@@ -2437,6 +2479,7 @@ async def handle_watch_client(websocket, client_mac: str, reg_data: dict):
                                         dev=device_manager.get_device(client_mac),
                                         turn_state=turn_state,
                                         on_progress=_watch_progress,
+                                        on_media=_watch_on_media,
                                     )
                                     function_responses.append(types.FunctionResponse(
                                         name=fc.name,

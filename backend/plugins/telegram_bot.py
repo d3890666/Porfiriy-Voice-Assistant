@@ -256,6 +256,86 @@ class TelegramBotPlugin(PorfiriyPlugin):
                 return _record_sent_msg(direct_res)
         return ha_res
 
+    @classmethod
+    async def send_photo(
+        cls,
+        *,
+        db: Any,
+        provider: Optional[Dict[str, Any]],
+        ha_api: Any,
+        target: str,
+        photo_bytes: bytes,
+        caption: str = "",
+        filename: str = "snapshot.jpg",
+    ) -> Dict[str, Any]:
+        """Отправка фото (JPEG) в Telegram через Bot API sendPhoto (с поддержкой авто-миграции супергрупп)."""
+        if not provider:
+            return {"status": "error", "error": "Провайдер builtin.telegram_bot не найден в БД"}
+        if not photo_bytes:
+            return {"status": "error", "error": "Пустое изображение"}
+
+        chat_id, display_name = cls._resolve_chat_id(db, target)
+        if not chat_id:
+            return {
+                "status": "error",
+                "error": f"Не найден Telegram chat_id для получателя '{target}'.",
+            }
+        cfg = provider.get("config") or {}
+        bot_token = (cfg.get("bot_token") or "").strip()
+        if not bot_token:
+            return {"status": "error", "error": "Bot Token не задан в настройках плагина builtin.telegram_bot"}
+
+        url = f"https://api.telegram.org/bot{bot_token}/sendPhoto"
+        clean_cap = (caption or "").strip()[:1020]
+
+        async def _post_photo(cid: str) -> Dict[str, Any]:
+            form = aiohttp.FormData()
+            form.add_field("chat_id", str(cid))
+            form.add_field("photo", photo_bytes, filename=filename, content_type="image/jpeg")
+            if clean_cap:
+                form.add_field("caption", clean_cap)
+            async with aiohttp.ClientSession() as session:
+                async with session.post(url, data=form, timeout=aiohttp.ClientTimeout(total=25)) as resp:
+                    body = await resp.json(content_type=None)
+                    if resp.status == 200 and isinstance(body, dict) and body.get("ok"):
+                        msg_id = (body.get("result") or {}).get("message_id")
+                        return {
+                            "status": "ok",
+                            "mode": "direct_bot_photo",
+                            "target": display_name,
+                            "chat_id": str(cid),
+                            "message_id": msg_id,
+                        }
+                    mig_id = (body.get("parameters") or {}).get("migrate_to_chat_id") if isinstance(body, dict) else None
+                    if mig_id:
+                        return {"status": "migrate", "migrate_to_chat_id": str(mig_id)}
+                    desc = body.get("description") if isinstance(body, dict) else str(body)
+                    return {"status": "error", "error": f"Telegram API HTTP {resp.status}: {desc}"}
+
+        res = await _post_photo(str(chat_id))
+        if res.get("status") == "migrate":
+            new_cid = res["migrate_to_chat_id"]
+            if db and str(target or "").strip().lower() in ("family", "семья", "общий", "дом"):
+                try:
+                    db.set_family_channels(telegram_chat=new_cid)
+                except Exception:
+                    pass
+            res = await _post_photo(new_cid)
+
+        if res.get("status") == "ok" and db and res.get("message_id") is not None:
+            try:
+                db.save_dialogue_message(
+                    channel="tg",
+                    scope_id=str(res["chat_id"]),
+                    external_msg_id=int(res["message_id"]),
+                    role="model",
+                    sender_name="Порфирий",
+                    text=(clean_cap or "[Фото]"),
+                )
+            except Exception:
+                pass
+        return res
+
     async def execute_tool(self, tool_name: str, args: Dict[str, Any], ctx: Dict[str, Any]) -> Dict[str, Any]:
         if tool_name != "send_to_telegram":
             return {"status": "error", "error": f"Unknown tool: {tool_name}"}

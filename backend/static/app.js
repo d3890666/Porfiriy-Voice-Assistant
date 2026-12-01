@@ -3427,6 +3427,14 @@ function renderUsersGrid() {
     const tgText = u.telegram_chat_id
       ? `<span class="p2-chip p2-chip-ok">✈️ TG: <code>${escapeHtml(u.telegram_chat_id)}</code></span>`
       : `<span class="p2-chip p2-chip-muted">✈️ TG не задан</span>`;
+    const photos = Array.isArray(u.photos) ? u.photos : [];
+    const thumbsHtml = photos.map(p => `
+      <div style="position:relative; width:42px; height:42px; border-radius:8px; overflow:hidden; border:1px solid rgba(255,255,255,0.16);">
+        <img src="${API_BASE}/api/users/${encodeURIComponent(u.id)}/photos/${encodeURIComponent(p.filename)}?t=${p.mtime || 0}" style="width:100%; height:100%; object-fit:cover; display:block;" alt="">
+        <button type="button" onclick="deleteUserPhoto('${escapeHtml(u.id)}', '${escapeHtml(p.filename)}')" title="Удалить фото"
+          style="position:absolute; top:1px; right:1px; width:15px; height:15px; border-radius:50%; border:none; background:rgba(0,0,0,0.72); color:#fca5a5; font-size:10px; line-height:14px; cursor:pointer; padding:0;">×</button>
+      </div>
+    `).join('');
     return `
       <div class="card user-card">
         <div class="user-card-head">
@@ -3435,10 +3443,15 @@ function renderUsersGrid() {
             <span class="gender-badge ${g.cls}">${g.label}</span>
           </div>
           <div style="display:flex; gap:6px;">
+            <label class="btn btn-secondary btn-sm" style="cursor:pointer; margin:0;" title="Загрузить эталонное фото для распознавания на камерах (до 3 шт.)">
+              📷
+              <input type="file" accept="image/*" style="display:none;" onchange="uploadUserPhoto('${escapeHtml(u.id)}', this)">
+            </label>
             <button type="button" class="btn btn-secondary btn-sm" onclick="openUserModal('${escapeHtml(u.id)}')" title="Редактировать">✏️</button>
             <button type="button" class="btn btn-secondary btn-sm" onclick="deleteUser('${escapeHtml(u.id)}', '${escapeHtml(u.name).replace(/'/g, "\\'")}')" style="color:#f87171; border-color:rgba(248,113,113,0.35);" title="Удалить">🗑️</button>
           </div>
         </div>
+        ${photos.length ? `<div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin:6px 0 4px;">${thumbsHtml}</div>` : ''}
         ${u.voice_notes ? `<div class="user-card-meta"><strong>🎙️ Голос:</strong> ${escapeHtml(u.voice_notes)}</div>` : ''}
         ${u.persona_notes ? `<div class="user-card-meta"><strong>📝 Заметки:</strong> ${escapeHtml(u.persona_notes)}</div>` : ''}
         <div class="user-card-chips">
@@ -3540,6 +3553,49 @@ async function deleteUser(userId, userName) {
   }
 }
 window.deleteUser = deleteUser;
+
+async function uploadUserPhoto(userId, inputEl) {
+  const file = inputEl && inputEl.files && inputEl.files[0];
+  if (!file) return;
+  try {
+    const fd = new FormData();
+    fd.append('file', file);
+    const res = await fetch(`${API_BASE}/api/users/${encodeURIComponent(userId)}/photos`, {
+      method: 'POST',
+      body: fd,
+    });
+    const data = await res.json();
+    if (data.success) {
+      showToast('Эталонное фото сохранено');
+      fetchUsers();
+    } else {
+      showToast(`Ошибка: ${data.error || 'не удалось загрузить'}`, true);
+    }
+  } catch (e) {
+    showToast(`Сетевая ошибка: ${e.message}`, true);
+  } finally {
+    if (inputEl) inputEl.value = '';
+  }
+}
+window.uploadUserPhoto = uploadUserPhoto;
+
+async function deleteUserPhoto(userId, filename) {
+  try {
+    const res = await fetch(`${API_BASE}/api/users/${encodeURIComponent(userId)}/photos/${encodeURIComponent(filename)}`, {
+      method: 'DELETE',
+    });
+    const data = await res.json();
+    if (data.success) {
+      showToast('Фото удалено');
+      fetchUsers();
+    } else {
+      showToast(`Ошибка: ${data.error || 'не удалось удалить'}`, true);
+    }
+  } catch (e) {
+    showToast(`Сетевая ошибка: ${e.message}`, true);
+  }
+}
+window.deleteUserPhoto = deleteUserPhoto;
 
 // -------------------------------------------------------------------------
 // Plugins & MCP Providers

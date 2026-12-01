@@ -348,5 +348,91 @@ class BigModelPool:
             "error": f"Все большие модели из пула не ответили ({last_err})",
         }
 
+    async def run_vision_task(
+        self,
+        prompt: str,
+        images: List[tuple],
+        options: Dict[str, Any],
+        *,
+        system_instruction: str = "",
+        timeout_s: float = 45.0,
+    ) -> Dict[str, Any]:
+        """Анализ изображений (в т.ч. с эталонными фото пользователей) через не-Live модели BigModelPool."""
+        if genai is None or types is None:
+            return {"success": False, "error": "google-genai SDK is not available"}
+
+        pool_raw = options.get("big_models_pool") or []
+        candidates = [
+            item
+            for item in pool_raw
+            if isinstance(item, dict)
+            and item.get("enabled", True)
+            and str(item.get("model") or "").strip()
+            and not _is_live_model(str(item.get("model") or ""))
+        ]
+        candidates.sort(key=lambda x: int(x.get("priority", 10)))
+        if not candidates:
+            return {"success": False, "error": "В пуле больших моделей нет активных не-Live vision-моделей"}
+
+        keys = self.get_api_keys(options.get("gemini_api_key", ""))
+        if not keys:
+            return {"success": False, "error": "Не задан Gemini API Key"}
+
+        parts: List[Any] = []
+        for item_img in images:
+            if isinstance(item_img, tuple) and len(item_img) == 2:
+                label, img_bytes = item_img
+                if label:
+                    parts.append(types.Part.from_text(text=str(label)))
+                if img_bytes:
+                    parts.append(types.Part.from_bytes(data=img_bytes, mime_type="image/jpeg"))
+            elif isinstance(item_img, (bytes, bytearray)) and item_img:
+                parts.append(types.Part.from_bytes(data=bytes(item_img), mime_type="image/jpeg"))
+        parts.append(types.Part.from_text(text=(prompt or "Опиши, что на изображении.")))
+
+        now_mono = time.monotonic()
+        alive = [it for it in candidates if now_mono >= self._dead_until.get(str(it["model"]).strip(), 0.0)]
+        if not alive:
+            alive = candidates
+
+        last_err = ""
+        for item in alive:
+            mid = str(item["model"]).strip()
+            t0 = time.monotonic()
+            for k_idx, key in enumerate(keys):
+                try:
+                    client = genai.Client(api_key=key, http_options={"api_version": "v1beta"})
+                    cfg = (
+                        types.GenerateContentConfig(system_instruction=system_instruction)
+                        if system_instruction
+                        else None
+                    )
+                    resp = await asyncio.wait_for(
+                        client.aio.models.generate_content(model=mid, contents=parts, config=cfg),
+                        timeout=timeout_s,
+                    )
+                    text = getattr(resp, "text", None) or ""
+                    clean = text.strip()
+                    if not clean:
+                        raise RuntimeError(f"Vision model '{mid}' returned an empty response")
+                    dur = int((time.monotonic() - t0) * 1000)
+                    self._dead_until.pop(mid, None)
+                    self._record_health(mid, True, dur, "")
+                    logger.info(f"[BIG-POOL] Vision success via '{mid}' ({dur}ms, {len(clean)} chars)")
+                    return {"success": True, "text": clean, "model": mid, "latency_ms": dur}
+                except Exception as e:
+                    last_err = f"{mid}: {e}"
+                    dur = int((time.monotonic() - t0) * 1000)
+                    logger.warning(f"[BIG-POOL] Vision attempt failed on '{mid}' (key #{k_idx + 1}/{len(keys)}): {e}")
+                    self._record_health(mid, False, dur, str(e))
+                    if _is_model_not_found_error(str(e)):
+                        self._dead_until[mid] = time.monotonic() + 86400.0
+                        break
+                    if _is_quota_or_rate_error(str(e)) and k_idx + 1 < len(keys):
+                        continue
+                    break
+
+        return {"success": False, "error": f"Vision-модели пула не ответили ({last_err})"}
+
 
 big_model_pool_singleton = BigModelPool()

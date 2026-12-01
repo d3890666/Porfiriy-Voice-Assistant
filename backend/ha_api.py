@@ -581,7 +581,7 @@ class HomeAssistantAPI:
         Фильтрует по нужным доменам и проверяет, выставлен ли доступ к Assist.
         """
         if not allowed_domains:
-            allowed_domains = ["light", "switch", "cover", "script", "scene", "media_player", "climate", "vacuum", "fan", "sensor"]
+            allowed_domains = ["light", "switch", "cover", "script", "scene", "media_player", "climate", "vacuum", "fan", "sensor", "camera"]
             
         states = await self.get_states()
         exposed_metadata = await self.get_exposed_entities_metadata()
@@ -850,5 +850,37 @@ class HomeAssistantAPI:
             except Exception as e:
                 logger.debug(f"[HA WS] Listener disconnected ({e}), reconnecting in 5s...")
                 await asyncio.sleep(5)
+
+    async def get_camera_snapshot(self, entity_id: str, timeout_s: float = 10.0) -> Optional[bytes]:
+        """Скачивает свежий JPEG-кадр с камеры Home Assistant через /camera_proxy/{entity_id}."""
+        eid = (entity_id or "").strip()
+        if not eid:
+            return None
+        url = f"{self.base_url}/camera_proxy/{eid}"
+        session = self._get_session()
+        try:
+            async with session.get(url, timeout=aiohttp.ClientTimeout(total=timeout_s)) as resp:
+                if resp.status == 200:
+                    data = await resp.read()
+                    if data and len(data) > 200:
+                        return data
+                else:
+                    txt = await resp.text()
+                    logger.warning(f"[HA-CAM] Snapshot failed for {eid}: HTTP {resp.status} {txt[:200]}")
+        except Exception as e:
+            logger.warning(f"[HA-CAM] Snapshot error for {eid}: {e}")
+        return None
+
+    async def get_camera_frames(self, entity_id: str, count: int = 1, interval_s: float = 1.0) -> List[bytes]:
+        """Снимает 1..5 последовательных кадров с камеры (по умолчанию 1 FPS)."""
+        n = min(5, max(1, int(count or 1)))
+        frames: List[bytes] = []
+        for idx in range(n):
+            snap = await self.get_camera_snapshot(entity_id)
+            if snap:
+                frames.append(snap)
+            if idx + 1 < n:
+                await asyncio.sleep(max(0.2, float(interval_s)))
+        return frames
 
 
