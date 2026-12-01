@@ -762,6 +762,7 @@ async def run_daemon():
         "listen_timeout_s": 7.0,
         "cooldown_until": 0.0,
         "listen_start": 0.0,
+        "speech_start": 0.0,
         "last_speech": 0.0,
         "user_spoke": False,
         "speech_frames": 0,
@@ -917,6 +918,7 @@ async def run_daemon():
             state["listen_start"] = now_f
             state["last_speech"] = now_f
             state["user_spoke"] = False
+            state["speech_start"] = 0.0
             state["speech_frames"] = 0
             led.set_state("listening")
             print(f"[STATIOND] Follow-up listening window opened ({timeout_s:.1f}s)", flush=True)
@@ -943,7 +945,7 @@ async def run_daemon():
                     "ssid": cur_ssid,
                     "device_type": "yandex_station",
                     "name": "Яндекс Станция (Нативный Порфирий)",
-                    "firmware": "stationd-1.8",
+                    "firmware": "stationd-1.9",
                     "config": local_cfg,
                 }))
                 print("[STATIOND] Registered on Porfiriy server. Starting ALSA hw:0,2 capture...", flush=True)
@@ -1040,6 +1042,7 @@ async def run_daemon():
                                         state["listen_start"] = time.monotonic()
                                         state["last_speech"] = time.monotonic()
                                         state["user_spoke"] = False
+                                        state["speech_start"] = 0.0
                                         state["speech_frames"] = 0
                                         led.set_state("listening")
                                         await ws.send(json.dumps({"type": "wake_word_detected", "score": 1.0, "infer_ms": 0.0}))
@@ -1105,6 +1108,7 @@ async def run_daemon():
                                 state["listen_start"] = now
                                 state["last_speech"] = now
                                 state["user_spoke"] = False
+                                state["speech_start"] = 0.0
                                 state["speech_frames"] = 0
                                 led.set_state("listening")
                                 await ws.send(json.dumps({
@@ -1173,6 +1177,7 @@ async def run_daemon():
                                     state["listen_start"] = now
                                     state["last_speech"] = now
                                     state["user_spoke"] = False
+                                    state["speech_start"] = 0.0
                                     state["speech_frames"] = 0
                                     led.set_state("listening")
                                     await ws.send(json.dumps({
@@ -1220,6 +1225,7 @@ async def run_daemon():
                                             state["speech_frames"] += 1
                                             if state["speech_frames"] >= 2:
                                                 state["user_spoke"] = True
+                                                state["speech_start"] = now
                                                 state["last_speech"] = now
                                         else:
                                             state["speech_frames"] = 0
@@ -1227,10 +1233,18 @@ async def run_daemon():
                                         if speech_prob >= 0.35:
                                             state["last_speech"] = now
 
-                                if state["user_spoke"] and ((now - state["last_speech"] >= sil_s) or (listen_elapsed > max_utt_s)):
+                                speech_dur = max(0.0, state["last_speech"] - state["speech_start"]) if state["speech_start"] > 0.0 else 0.0
+                                if speech_dur < 1.8:
+                                    eff_sil_s = max(0.38, min(sil_s, sil_s * 0.60))
+                                elif speech_dur < 3.0:
+                                    eff_sil_s = max(0.50, min(sil_s, sil_s * 0.85))
+                                else:
+                                    eff_sil_s = sil_s
+
+                                if state["user_spoke"] and ((now - state["last_speech"] >= eff_sil_s) or (listen_elapsed > max_utt_s)):
                                     print(
                                         f"[STATIOND] End of speech [Silero VAD] (elapsed={listen_elapsed:.2f}s, "
-                                        f"prob={speech_prob:.2f}, followup={state['is_follow_up']}). Switching to thinking.",
+                                        f"speech={speech_dur:.2f}s, sil={eff_sil_s:.2f}s, prob={speech_prob:.2f}, followup={state['is_follow_up']}). Switching to thinking.",
                                         flush=True,
                                     )
                                     state["mode"] = "thinking"
@@ -1255,13 +1269,18 @@ async def run_daemon():
                                     if rms >= speech_thresh:
                                         state["speech_frames"] += 1
                                         if state["speech_frames"] >= 2:
+                                            if not state["user_spoke"]:
+                                                state["speech_start"] = now
                                             state["user_spoke"] = True
                                             state["last_speech"] = now
                                     else:
                                         if not state["user_spoke"]:
                                             state["speech_frames"] = 0
 
-                                if state["user_spoke"] and ((now - state["last_speech"] > sil_s) or (listen_elapsed > max_utt_s)):
+                                speech_dur = max(0.0, state["last_speech"] - state["speech_start"]) if state["speech_start"] > 0.0 else 0.0
+                                eff_sil_s = max(0.38, min(sil_s, sil_s * 0.60)) if speech_dur < 1.8 else (max(0.50, min(sil_s, sil_s * 0.85)) if speech_dur < 3.0 else sil_s)
+
+                                if state["user_spoke"] and ((now - state["last_speech"] > eff_sil_s) or (listen_elapsed > max_utt_s)):
                                     print(
                                         f"[STATIOND] End of speech [RMS] (elapsed={listen_elapsed:.2f}s, "
                                         f"thresh={speech_thresh:.0f}). Switching to thinking.",

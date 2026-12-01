@@ -1399,8 +1399,9 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
             nonlocal gemini_is_speaking, gemini_responded, utterance_saved, turn_voice_gain, turn_discarded_silent, thinking_filler_started
             attempt_responded = False
 
+            use_streaming = (replay_chunks is None and not quiet_active)
             eff_prompt = full_prompt
-            if not use_native_turns and recent_voice_msgs:
+            if (use_streaming or not use_native_turns) and recent_voice_msgs:
                 fb_hist = format_dialogue_context_block(
                     recent_voice_msgs,
                     header="### RECENT VOICE CONVERSATION (last 5 min):",
@@ -1435,7 +1436,42 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                     async def _stream_turn_audio():
                         nonlocal turn_voice_gain, turn_discarded_silent
                         turn_pcm_parts: list[bytes] = []
+                        activity_started = False
                         try:
+                            if use_streaming:
+                                while session_active:
+                                    chunk = await audio_queue.get()
+                                    if chunk is None:
+                                        return
+                                    if chunk == "__ACTIVITY_END__":
+                                        break
+                                    if gemini_is_speaking or not chunk:
+                                        continue
+                                    turn_pcm_parts.append(chunk)
+                                    if not activity_started:
+                                        await session.send_realtime_input(activity_start=types.ActivityStart())
+                                        activity_started = True
+                                    await session.send_realtime_input(
+                                        audio=types.Blob(data=chunk, mime_type="audio/pcm;rate=16000")
+                                    )
+
+                                if not turn_pcm_parts or not activity_started:
+                                    return
+
+                                raw_turn_pcm = b"".join(turn_pcm_parts)
+                                dur_s = len(raw_turn_pcm) / 32000.0
+                                speech_dbfs = measure_speech_dbfs(raw_turn_pcm, sample_rate=16000)
+                                dev_cfg_now = device_manager.get_device_config(client_mac)
+                                turn_voice_gain = compute_response_voice_gain(speech_dbfs, dev_cfg_now, options, quiet_active)
+                                await session.send_realtime_input(activity_end=types.ActivityEnd())
+                                eos_sent_event.set()
+                                _start_thinking_filler()
+                                logger.info(
+                                    f"[YANDEX-WS] Sent ActivityEnd (streaming, turn={turn_idx + 1}, "
+                                    f"chunks={len(turn_pcm_parts)}, {dur_s:.2f}s, speech={speech_dbfs:.1f}dBFS, gain={turn_voice_gain:.2f}) ({client_mac})"
+                                )
+                                return
+
                             if replay_chunks is not None and turn_idx == 0:
                                 turn_pcm_parts = [c for c in replay_chunks if c]
                             else:
@@ -1746,7 +1782,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
 
                     async def _stall_guard():
                         await eos_sent_event.wait()
-                        await asyncio.sleep(3.5 if (replay_chunks is None and turn_idx == 0) else 8.0)
+                        await asyncio.sleep(3.0 if (replay_chunks is None and turn_idx == 0) else 8.0)
                         if not turn_responded and not recv_task.done():
                             logger.warning(f"[YANDEX-WS] {tag}Gemini stalled after ActivityEnd (T{turn_idx + 1}) for {client_mac}; aborting attempt.")
                             recv_task.cancel()
