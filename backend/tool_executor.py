@@ -257,7 +257,7 @@ class ToolExecutor:
 
                 if domain == "media_player" and service in ("volume_up", "volume_down") and service_data.get("entity_id"):
                     try:
-                        st = await self.ha_api.get_state(str(service_data["entity_id"]))
+                        st = await self.ha_api.get_entity_state(str(service_data["entity_id"]))
                         cur_vol = (st or {}).get("attributes", {}).get("volume_level") if isinstance(st, dict) else None
                         if cur_vol is not None:
                             delta = 0.12 if service == "volume_up" else -0.12

@@ -25,14 +25,37 @@ resolve_porfiriy_port() {
     printf '%s' "$p"
 }
 
+http_post_json() {
+    url="$1"
+    body="$2"
+    if command -v curl >/dev/null 2>&1; then
+        curl -s -m 2 -X POST "$url" -H "Content-Type: application/json" -d "$body" >/dev/null 2>&1 &
+    elif [ -x /data/opt/porfiriy-stationd/python/bin/python3.11 ]; then
+        /data/opt/porfiriy-stationd/lib64/ld-linux-aarch64.so.1 \
+            --library-path /data/opt/porfiriy-stationd/lib64:/data/opt/porfiriy-stationd/python/lib \
+            /data/opt/porfiriy-stationd/python/bin/python3.11 -c \
+            'import sys,urllib.request; req=urllib.request.Request(sys.argv[1], data=sys.argv[2].encode(), headers={"Content-Type":"application/json"}, method="POST"); urllib.request.urlopen(req, timeout=2).read()' \
+            "$url" "$body" >/dev/null 2>&1 &
+    fi
+}
+
+get_station_ip() {
+    ip=$(cat /data/opt/porfiriy_my_ip 2>/dev/null | tr -d ' \r\n' || echo "")
+    if [ -z "$ip" ]; then
+        ip=$(ip -4 addr show wlan0 2>/dev/null | awk '/inet /{print $2}' | cut -d/ -f1 | head -n 1 || echo "")
+    fi
+    if [ -z "$ip" ]; then
+        ip=$(ip route get 1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}' || echo "")
+    fi
+    printf '%s' "$ip"
+}
+
 send_state() {
     st="$1"
     host=$(resolve_porfiriy_host)
     [ -z "$host" ] && return 0
     port=$(resolve_porfiriy_port)
-    curl -s -m 1 -X POST "http://${host}:${port}/api/station/alice_state" \
-        -H "Content-Type: application/json" \
-        -d "{\"state\": \"$st\"}" >/dev/null 2>&1 &
+    http_post_json "http://${host}:${port}/api/station/alice_state" "{\"state\": \"$st\"}"
 }
 
 send_airplay_state() {
@@ -40,10 +63,8 @@ send_airplay_state() {
     host=$(resolve_porfiriy_host)
     [ -z "$host" ] && return 0
     port=$(resolve_porfiriy_port)
-    my_ip=$(cat /data/opt/porfiriy_my_ip 2>/dev/null || ip route get 1 2>/dev/null | awk '{print $NF;exit}' || echo "")
-    curl -s -m 2 -X POST "http://${host}:${port}/api/station/airplay_state" \
-        -H "Content-Type: application/json" \
-        -d "{\"state\": \"$st\", \"ip\": \"$my_ip\"}" >/dev/null 2>&1 &
+    my_ip=$(get_station_ip)
+    http_post_json "http://${host}:${port}/api/station/airplay_state" "{\"state\": \"$st\", \"ip\": \"$my_ip\"}"
 }
 
 running() {
@@ -102,20 +123,37 @@ run_watcher() {
         watchdog_pid=$!
     }
 
-    # Фоновый сторож взаимного исключения: если Squeezelite начинает играть при активном AirPlay, останавливаем AirPlay
+    # Фоновый сторож взаимного исключения: останавливает AirPlay ТОЛЬКО при новом старте Squeezelite (0 -> 1)
+    # и не мешает AirPlay во время 6-секундного окна постановки Squeezelite на паузу.
     (
+        sq_prev=0
         while true; do
             sleep 1
+            sq_now=0
             sq_pid=$(cat /data/opt/squeezelite/squeezelite.pid 2>/dev/null || true)
             if [ -n "$sq_pid" ] && [ -d "/proc/$sq_pid/fd" ]; then
                 if ls -la "/proc/$sq_pid/fd" 2>/dev/null | grep -q 'pcmC0D0p'; then
-                    if ps | grep -v grep | grep -q 'station-pcm'; then
-                        echo "$(date '+%Y/%m/%d %H:%M:%S') [WATCHER] Squeezelite playing detected while AirPlay active -> Stopping AirPlay" >> "$logfile"
+                    sq_now=1
+                fi
+            fi
+            if [ "$sq_prev" -eq 0 ] && [ "$sq_now" -eq 1 ]; then
+                if ps | grep -v grep | grep -q 'station-pcm'; then
+                    grace_ok=1
+                    if [ -f /tmp/airplay_priority_ts ]; then
+                        ap_ts=$(cat /tmp/airplay_priority_ts 2>/dev/null || echo 0)
+                        now_ts=$(date +%s 2>/dev/null || echo 0)
+                        case "$ap_ts" in *[!0-9]*|"") ap_ts=0 ;; esac
+                        case "$now_ts" in *[!0-9]*|"") now_ts=0 ;; esac
+                        [ $((now_ts - ap_ts)) -lt 6 ] && grace_ok=0
+                    fi
+                    if [ "$grace_ok" -eq 1 ]; then
+                        echo "$(date '+%Y/%m/%d %H:%M:%S') [WATCHER] Squeezelite started playing while AirPlay active -> Stopping AirPlay" >> "$logfile"
                         sh /data/opt/station-airplay/service restart >/dev/null 2>&1 || true
                         sleep 1
                     fi
                 fi
             fi
+            sq_prev=$sq_now
         done
     ) &
     echo $! > "$base/mutex.pid"
@@ -123,6 +161,7 @@ run_watcher() {
     tail -n 0 -F "$airplay_log" 2>/dev/null | while IFS= read -r line; do
         case "$line" in
             *alice_airplay_state*playing=true*|*RTSP*RECORD*)
+                date +%s > /tmp/airplay_priority_ts 2>/dev/null || true
                 send_airplay_state "playing"
                 echo "$(date '+%Y/%m/%d %H:%M:%S') [WATCHER] AirPlay started playing -> notified Porfiriy to pause Squeezelite" >> "$logfile"
                 ;;
