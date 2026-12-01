@@ -856,20 +856,27 @@ class HomeAssistantAPI:
         eid = (entity_id or "").strip()
         if not eid:
             return None
-        url = f"{self.base_url}/camera_proxy/{eid}"
         session = self._get_session()
-        try:
-            async with session.get(url, timeout=aiohttp.ClientTimeout(total=timeout_s)) as resp:
-                if resp.status == 200:
-                    data = await resp.read()
-                    if data and len(data) > 200:
-                        return data
-                    logger.warning(f"[HA-CAM] Snapshot too small for {eid}: {len(data) if data else 0} bytes")
-                else:
-                    txt = await resp.text()
-                    logger.warning(f"[HA-CAM] Snapshot failed for {eid}: HTTP {resp.status} {txt[:200]}")
-        except Exception as e:
-            logger.warning(f"[HA-CAM] Snapshot error for {eid}: {e}")
+        last_info = ""
+        for attempt in range(3):
+            url = f"{self.base_url}/camera_proxy/{eid}?time={int(time.time() * 1000)}"
+            try:
+                async with session.get(url, timeout=aiohttp.ClientTimeout(total=timeout_s)) as resp:
+                    ctype = resp.headers.get("Content-Type", "")
+                    if resp.status == 200:
+                        data = await resp.read()
+                        if data and len(data) > 500:
+                            return data
+                        preview = (data or b"")[:120].decode("utf-8", errors="replace")
+                        last_info = f"HTTP 200 size={len(data) if data else 0} ctype={ctype} body={preview!r}"
+                    else:
+                        txt = await resp.text()
+                        last_info = f"HTTP {resp.status} ctype={ctype} {txt[:200]}"
+            except Exception as e:
+                last_info = f"exc={e}"
+            if attempt < 2:
+                await asyncio.sleep(0.8)
+        logger.warning(f"[HA-CAM] Snapshot failed for {eid} after 3 attempts: {last_info}")
         return None
 
     async def get_camera_frames(self, entity_id: str, count: int = 1, interval_s: float = 1.0) -> List[bytes]:
