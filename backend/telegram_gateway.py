@@ -5,6 +5,7 @@ import datetime
 import html as _html
 import json
 import logging
+import socket
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -118,6 +119,7 @@ class TelegramBotGateway:
         self._running = True
         logger.info("[TG-GW] Telegram Bot Gateway task started.")
         logged_active = False
+        backoff_s = 2.0
 
         while self._running:
             try:
@@ -128,6 +130,7 @@ class TelegramBotGateway:
 
                 if not prov or not prov.get("enabled") or not bot_token or not polling_enabled:
                     logged_active = False
+                    backoff_s = 2.0
                     await asyncio.sleep(5)
                     continue
 
@@ -142,7 +145,8 @@ class TelegramBotGateway:
                     "offset": self._offset,
                     "allowed_updates": json.dumps(["message", "callback_query"]),
                 }
-                async with aiohttp.ClientSession() as session:
+                connector = aiohttp.TCPConnector(family=socket.AF_INET)
+                async with aiohttp.ClientSession(connector=connector) as session:
                     async with session.get(url, params=params, timeout=aiohttp.ClientTimeout(total=35)) as resp:
                         if resp.status == 409:
                             if not self._warned_conflict:
@@ -156,9 +160,16 @@ class TelegramBotGateway:
                         body = await resp.json(content_type=None)
                         if resp.status != 200 or not isinstance(body, dict) or not body.get("ok"):
                             logger.warning(f"[TG-GW] getUpdates failed ({resp.status}): {body}")
-                            await asyncio.sleep(5)
+                            if resp.status == 429 and isinstance(body, dict):
+                                retry_after = (body.get("parameters") or {}).get("retry_after")
+                                wait_s = min(60.0, float(retry_after or backoff_s))
+                            else:
+                                wait_s = backoff_s
+                            backoff_s = min(60.0, backoff_s * 2.0)
+                            await asyncio.sleep(wait_s)
                             continue
 
+                        backoff_s = 2.0
                         updates = body.get("result") or []
                         for upd in updates:
                             uid = int(upd.get("update_id") or 0)
@@ -178,8 +189,9 @@ class TelegramBotGateway:
             except asyncio.CancelledError:
                 break
             except Exception as e:
-                logger.warning(f"[TG-GW] Polling error: {e}")
-                await asyncio.sleep(5)
+                logger.warning(f"[TG-GW] Polling error ({type(e).__name__}): {e}")
+                await asyncio.sleep(backoff_s)
+                backoff_s = min(60.0, backoff_s * 2.0)
 
     async def _dispatch_message(self, bot_token: str, cfg: Dict[str, Any], msg: Dict[str, Any]) -> None:
         # Игнорируем слишком старые сообщения из бэклога (> 5 мин)

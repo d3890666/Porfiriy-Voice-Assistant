@@ -4802,7 +4802,7 @@ function renderBigModelsPool() {
       optsHtml += `<option value="${escapeHtml(mid)}" selected>${escapeHtml(mid)}</option>`;
     }
     if (!optsHtml) {
-      optsHtml = `<option value="models/gemini-2.5-pro" ${mid === 'models/gemini-2.5-pro' ? 'selected' : ''}>models/gemini-2.5-pro</option><option value="models/gemini-2.5-flash" ${mid === 'models/gemini-2.5-flash' ? 'selected' : ''}>models/gemini-2.5-flash</option>`;
+      optsHtml = `<option value="models/gemini-2.5-pro" ${mid === 'models/gemini-2.5-pro' ? 'selected' : ''}>models/gemini-2.5-pro</option><option value="models/gemini-3.5-flash-lite" ${mid === 'models/gemini-3.5-flash-lite' ? 'selected' : ''}>models/gemini-3.5-flash-lite</option>`;
     }
 
     return `

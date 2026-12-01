@@ -208,6 +208,8 @@ class WebServer:
         # Умный ночной тихий режим
         self.app.router.add_get("/api/quiet_mode/candidates", self.handle_get_quiet_candidates)
         self.app.router.add_get("/api/quiet_mode/status", self.handle_get_quiet_status)
+        self.app.router.add_get("/api/logs", self.handle_get_logs)
+        self.app.router.add_get("/api/logs/download", self.handle_download_logs)
 
     def _on_device_event(self, event_type: str, device: Dict[str, Any]):
         """Рассылка SSE события всем открытым вкладкам веб-интерфейса."""
@@ -1913,6 +1915,84 @@ class WebServer:
     async def handle_get_quiet_status(self, request):
         try:
             return web.json_response({"success": True, "status": quiet_mode_singleton.get_status()})
+        except Exception as e:
+            return web.json_response({"success": False, "error": str(e)}, status=500)
+
+    @staticmethod
+    def _get_log_dir() -> str:
+        return "/data/logs" if os.path.exists("/data") else os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
+
+    async def handle_get_logs(self, request):
+        try:
+            log_dir = self._get_log_dir()
+            os.makedirs(log_dir, exist_ok=True)
+            files = []
+            for fn in os.listdir(log_dir):
+                fp = os.path.join(log_dir, fn)
+                if os.path.isfile(fp):
+                    st = os.stat(fp)
+                    files.append({"name": fn, "size": st.st_size, "mtime": int(st.st_mtime)})
+            files.sort(key=lambda x: x["mtime"], reverse=True)
+
+            req_file = os.path.basename((request.query.get("file") or "porfiriy.log").strip()) or "porfiriy.log"
+            try:
+                lines_n = max(1, min(5000, int(request.query.get("lines") or 200)))
+            except (ValueError, TypeError):
+                lines_n = 200
+            target_path = os.path.join(log_dir, req_file)
+            tail_lines: List[str] = []
+            if os.path.isfile(target_path):
+                with open(target_path, "r", encoding="utf-8", errors="replace") as lf:
+                    all_lines = lf.readlines()
+                    tail_lines = [ln.rstrip("\r\n") for ln in all_lines[-lines_n:]]
+
+            if request.query.get("format") == "text":
+                return web.Response(text="\n".join(tail_lines), content_type="text/plain", charset="utf-8")
+            return web.json_response({
+                "success": True,
+                "log_dir": log_dir,
+                "file": req_file,
+                "files": files,
+                "tail": tail_lines,
+            })
+        except Exception as e:
+            return web.json_response({"success": False, "error": str(e)}, status=500)
+
+    async def handle_download_logs(self, request):
+        import io
+        import zipfile
+        from datetime import datetime
+        try:
+            log_dir = self._get_log_dir()
+            if request.query.get("all") in ("1", "true", "yes"):
+                buf = io.BytesIO()
+                with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                    if os.path.isdir(log_dir):
+                        for fn in sorted(os.listdir(log_dir)):
+                            fp = os.path.join(log_dir, fn)
+                            if os.path.isfile(fp):
+                                zf.write(fp, arcname=fn)
+                ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+                fname = f"porfiriy_logs_{ts}.zip"
+                return web.Response(
+                    body=buf.getvalue(),
+                    headers={
+                        "Content-Type": "application/zip",
+                        "Content-Disposition": f'attachment; filename="{fname}"',
+                        "Cache-Control": "no-store",
+                    },
+                )
+            req_file = os.path.basename((request.query.get("file") or "porfiriy.log").strip()) or "porfiriy.log"
+            target_path = os.path.join(log_dir, req_file)
+            if not os.path.isfile(target_path):
+                return web.json_response({"success": False, "error": "Log file not found"}, status=404)
+            return web.FileResponse(
+                target_path,
+                headers={
+                    "Content-Disposition": f'attachment; filename="{req_file}"',
+                    "Cache-Control": "no-store",
+                },
+            )
         except Exception as e:
             return web.json_response({"success": False, "error": str(e)}, status=500)
 

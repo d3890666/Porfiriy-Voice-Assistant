@@ -28,6 +28,11 @@ def _is_quota_or_rate_error(err_text: str) -> bool:
     )
 
 
+def _is_model_not_found_error(err_text: str) -> bool:
+    low = (err_text or "").lower()
+    return any(tok in low for tok in ("404", "not_found", "no longer available", "is not found"))
+
+
 def _is_live_model(model_id: str) -> bool:
     low = (model_id or "").lower()
     return ("live" in low) or ("native-audio" in low)
@@ -41,6 +46,7 @@ class BigModelPool:
 
     def __init__(self) -> None:
         self._health: Dict[str, Dict[str, Any]] = {}
+        self._dead_until: Dict[str, float] = {}
         self._key_offset: int = 0
 
     def get_health_map(self) -> Dict[str, Dict[str, Any]]:
@@ -223,6 +229,7 @@ class BigModelPool:
                     timeout_s=test_timeout,
                 )
                 dur = int((time.monotonic() - t0) * 1000)
+                self._dead_until.pop(mid, None)
                 self._record_health(mid, True, dur, "")
                 return {
                     "success": True,
@@ -290,8 +297,16 @@ class BigModelPool:
         if not keys:
             return {"success": False, "error": "Не задан Gemini API Key"}
 
+        now_mono = time.monotonic()
+        alive_candidates = [
+            it for it in candidates
+            if now_mono >= self._dead_until.get(str(it["model"]).strip(), 0.0)
+        ]
+        if not alive_candidates:
+            alive_candidates = candidates
+
         last_err = ""
-        for item in candidates:
+        for item in alive_candidates:
             mid = str(item["model"]).strip()
             t0 = time.monotonic()
             for k_idx, key in enumerate(keys):
@@ -305,6 +320,7 @@ class BigModelPool:
                         timeout_s=timeout_s,
                     )
                     dur = int((time.monotonic() - t0) * 1000)
+                    self._dead_until.pop(mid, None)
                     self._record_health(mid, True, dur, "")
                     logger.info(f"[BIG-POOL] Success via '{mid}' (prio={item.get('priority')}, {dur}ms, {len(txt)} chars)")
                     return {
@@ -318,9 +334,13 @@ class BigModelPool:
                     dur = int((time.monotonic() - t0) * 1000)
                     logger.warning(f"[BIG-POOL] Attempt failed on '{mid}' (key #{k_idx + 1}/{len(keys)}): {e}")
                     self._record_health(mid, False, dur, str(e))
+                    if _is_model_not_found_error(str(e)):
+                        self._dead_until[mid] = time.monotonic() + 86400.0
+                        logger.warning(f"[BIG-POOL] Model '{mid}' returned 404/NOT_FOUND — skipping for 24h")
+                        break
                     if _is_quota_or_rate_error(str(e)) and k_idx + 1 < len(keys):
                         continue
-                    # При фатальной ошибке модели (404, 400, timeout, или все ключи в 429) переходим к следующей модели по приоритету
+                    # При фатальной ошибке модели (400, timeout, или все ключи в 429) переходим к следующей модели по приоритету
                     break
 
         return {

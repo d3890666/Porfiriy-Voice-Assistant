@@ -208,7 +208,6 @@ class ToolExecutor:
                 tool_logger.info(f"Gemini Calling Tool: {domain}.{service} with service_data: {service_data}")
 
                 if turn_state is not None:
-                    turn_state["tool_executed"] = True
                     if domain in ("media_player", "music_assistant", "mass"):
                         turn_state["playback_changed"] = True
                     if domain == "media_player" and service == "volume_set" and self.ducking_manager and dev:
@@ -233,6 +232,7 @@ class ToolExecutor:
                     await on_feedback("success", has_data)
 
                 if turn_state is not None:
+                    turn_state["tool_executed"] = True
                     if domain == "media_player" and service in ("volume_set", "volume_up", "volume_down"):
                         turn_state["volume_changed"] = True
                     elif not has_data and is_simple_smarthome_action(domain, service):
@@ -286,10 +286,6 @@ class ToolExecutor:
                 radio_mode = bool(args.get("radio_mode", False))
                 target_player = args.get("player") or target_default_player
 
-                if turn_state is not None:
-                    turn_state["tool_executed"] = True
-                    turn_state["playback_changed"] = True
-
                 if self.quasar_manager and dev:
                     speaker_ip = get_device_ip(dev)
                     if speaker_ip:
@@ -304,9 +300,13 @@ class ToolExecutor:
                 )
                 tool_logger.info(f"MA Play Result: {res}")
 
+                is_ma_err = isinstance(res, dict) and res.get("status") == "error"
+                if turn_state is not None and not is_ma_err:
+                    turn_state["tool_executed"] = True
+                    turn_state["playback_changed"] = True
+
                 if on_feedback:
-                    status = "error" if (isinstance(res, dict) and res.get("status") == "error") else "success"
-                    await on_feedback(status, False)
+                    await on_feedback("error" if is_ma_err else "success", False)
                 return res if isinstance(res, dict) else {"result": res}
 
             if name == "schedule_create":
