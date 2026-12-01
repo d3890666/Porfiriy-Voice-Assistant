@@ -289,15 +289,14 @@ class PorfiriyWebSocketClient(
 
     fun sendAudioChunk(pcm: ByteArray) {
         val ws = activeSocket
-        if (isOpen && ws != null) {
-            ws.send(pcm.toByteString())
-        } else {
-            synchronized(preRollLock) {
-                if (preRollQueue.size >= maxPreRollChunks) {
-                    preRollQueue.removeFirst()
-                }
-                preRollQueue.addLast(pcm)
+        if (isOpen && ws != null && ws.send(pcm.toByteString())) {
+            return
+        }
+        synchronized(preRollLock) {
+            if (preRollQueue.size >= maxPreRollChunks) {
+                preRollQueue.removeFirst()
             }
+            preRollQueue.addLast(pcm)
         }
     }
 

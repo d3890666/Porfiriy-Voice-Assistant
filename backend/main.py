@@ -4,6 +4,7 @@ import contextlib
 import json
 import os
 import logging
+import re
 import math
 import time
 from typing import Optional
@@ -2188,7 +2189,21 @@ async def handle_watch_client(websocket, client_mac: str, reg_data: dict):
     utterance_chunks: list[bytes] = []
     active_session_ref: list = [None]
     active_send_lock_ref: list = [None]
-    watch_turn_meta = {"responding": False}
+    _WATCH_CTRL_TAG_RE = re.compile(r"(?:<[^>]{1,40}>|\{[^}]{1,40}\})")
+    watch_turn_meta = {
+        "responding": False,
+        "first_chunk_ts": 0.0,
+        "last_chunk_ts": 0.0,
+        "chunks": 0,
+        "had_raw_output": False,
+    }
+
+    def _reset_watch_turn_meta():
+        watch_turn_meta["responding"] = False
+        watch_turn_meta["first_chunk_ts"] = 0.0
+        watch_turn_meta["last_chunk_ts"] = 0.0
+        watch_turn_meta["chunks"] = 0
+        watch_turn_meta["had_raw_output"] = False
 
     def _cancel_thinking_watchdog():
         nonlocal thinking_watchdog_task
@@ -2412,15 +2427,18 @@ async def handle_watch_client(websocket, client_mac: str, reg_data: dict):
                                     await _send_json({"type": "state", "state": "thinking"})
 
                             if getattr(sc, "output_transcription", None) and getattr(sc.output_transcription, "text", None):
-                                _cancel_thinking_watchdog()
                                 out_txt = sc.output_transcription.text
-                                if not responding_sent:
-                                    responding_sent = True
-                                    watch_turn_meta["responding"] = True
-                                    device_manager.set_device_state(client_mac, "speaking")
-                                    await _send_json({"type": "state", "state": "responding"})
-                                output_parts.append(out_txt)
-                                await _send_json({"type": "text_delta", "text": out_txt})
+                                watch_turn_meta["had_raw_output"] = True
+                                clean_delta = _WATCH_CTRL_TAG_RE.sub("", out_txt)
+                                if clean_delta.strip() or (responding_sent and clean_delta):
+                                    _cancel_thinking_watchdog()
+                                    if not responding_sent:
+                                        responding_sent = True
+                                        watch_turn_meta["responding"] = True
+                                        device_manager.set_device_state(client_mac, "speaking")
+                                        await _send_json({"type": "state", "state": "responding"})
+                                    output_parts.append(clean_delta)
+                                    await _send_json({"type": "text_delta", "text": clean_delta})
 
                             if sc.model_turn and not responding_sent:
                                 # Аудио-байты намеренно не отправляем на часы, но обновляем статус
@@ -2434,9 +2452,21 @@ async def handle_watch_client(websocket, client_mac: str, reg_data: dict):
                             in_progress = "IN_PROGRESS" in str(getattr(sc, "interaction_status", "") or "").upper()
                             is_turn_done = bool(getattr(sc, "turn_complete", False) and not in_progress)
                             if is_turn_done:
-                                full_reply = "".join(output_parts).strip()
-                                full_input = "".join(input_parts).strip()
+                                full_reply = _WATCH_CTRL_TAG_RE.sub("", "".join(output_parts)).strip()
+                                full_input = _WATCH_CTRL_TAG_RE.sub("", "".join(input_parts)).strip()
                                 if not full_reply and not full_input and not turn_state.get("tool_executed"):
+                                    if watch_turn_meta.get("had_raw_output"):
+                                        _cancel_thinking_watchdog()
+                                        logger.info(f"[WATCH-WS] Suppressed control-only reply for {client_mac}")
+                                        turn_active = False
+                                        responding_sent = False
+                                        _reset_watch_turn_meta()
+                                        input_parts.clear()
+                                        output_parts.clear()
+                                        device_manager.set_device_state(client_mac, "idle")
+                                        await _send_json({"type": "error", "message": "Не расслышал, попробуй ещё раз"})
+                                        await _send_json({"type": "state", "state": "idle"})
+                                        continue
                                     responding_sent = False
                                     watch_turn_meta["responding"] = False
                                     output_parts.clear()
@@ -2485,7 +2515,7 @@ async def handle_watch_client(websocket, client_mac: str, reg_data: dict):
                                 })
                                 turn_active = False
                                 responding_sent = False
-                                watch_turn_meta["responding"] = False
+                                _reset_watch_turn_meta()
                                 input_parts.clear()
                                 output_parts.clear()
                                 for k in turn_state:
@@ -2510,6 +2540,10 @@ async def handle_watch_client(websocket, client_mac: str, reg_data: dict):
             try:
                 await _connect_watch_session(watch_primary_model)
             except Exception as e_watch_pri:
+                is_idle_close = (not turn_active) or ("inactivity" in str(e_watch_pri).lower())
+                if is_idle_close:
+                    logger.info(f"[WATCH-WS] Idle Gemini session closed for {client_mac}: {e_watch_pri}")
+                    return
                 if watch_fallback_model and watch_fallback_model != watch_primary_model:
                     logger.warning(f"[WATCH-WS] [LIVE-FALLBACK] Switching to {watch_fallback_model}: {e_watch_pri}")
                     await _connect_watch_session(watch_fallback_model)
@@ -2531,6 +2565,11 @@ async def handle_watch_client(websocket, client_mac: str, reg_data: dict):
         async for message in websocket:
             if isinstance(message, bytes):
                 if turn_active:
+                    now_ch = time.monotonic()
+                    if watch_turn_meta["first_chunk_ts"] == 0.0:
+                        watch_turn_meta["first_chunk_ts"] = now_ch
+                    watch_turn_meta["last_chunk_ts"] = now_ch
+                    watch_turn_meta["chunks"] += 1
                     if len(utterance_chunks) < 300:
                         utterance_chunks.append(message)
                     audio_queue.put_nowait(message)
@@ -2545,10 +2584,19 @@ async def handle_watch_client(websocket, client_mac: str, reg_data: dict):
                 if mtype == "end_of_speech":
                     if turn_active:
                         eos_pcm = b"".join(utterance_chunks)
-                        logger.info(f"[WATCH-WS] Manual end_of_speech from {client_mac} (chunks={len(utterance_chunks)}, bytes={len(eos_pcm)})")
+                        now_eos = time.monotonic()
+                        t0_ch = watch_turn_meta["first_chunk_ts"]
+                        t1_ch = watch_turn_meta["last_chunk_ts"]
+                        span_s = (t1_ch - t0_ch) if (t0_ch > 0.0 and t1_ch >= t0_ch) else 0.0
+                        tail_s = (now_eos - t1_ch) if t1_ch > 0.0 else -1.0
+                        logger.info(
+                            f"[WATCH-WS] Manual end_of_speech from {client_mac} "
+                            f"(chunks={watch_turn_meta['chunks']}, bytes={len(eos_pcm)}, span={span_s:.2f}s, tail={tail_s:.2f}s)"
+                        )
                         if eos_pcm:
                             device_manager.save_last_utterance(client_mac, eos_pcm)
                         watch_turn_meta["responding"] = False
+                        watch_turn_meta["had_raw_output"] = False
                         device_manager.set_device_state(client_mac, "thinking")
                         await _send_json({"type": "state", "state": "thinking"})
                         audio_queue.put_nowait("__EOS__")
@@ -2558,7 +2606,7 @@ async def handle_watch_client(websocket, client_mac: str, reg_data: dict):
                     _cancel_thinking_watchdog()
                     turn_active = False
                     is_tool_pending = False
-                    watch_turn_meta["responding"] = False
+                    _reset_watch_turn_meta()
                     utterance_chunks.clear()
                     while not audio_queue.empty():
                         try:
@@ -2573,7 +2621,7 @@ async def handle_watch_client(websocket, client_mac: str, reg_data: dict):
                     utterance_chunks.clear()
                     turn_active = True
                     is_tool_pending = False
-                    watch_turn_meta["responding"] = False
+                    _reset_watch_turn_meta()
                     while not audio_queue.empty():
                         try:
                             audio_queue.get_nowait()

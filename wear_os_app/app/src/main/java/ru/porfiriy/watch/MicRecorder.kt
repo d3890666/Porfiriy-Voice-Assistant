@@ -10,6 +10,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.abs
 import kotlin.math.log10
 import kotlin.math.sqrt
@@ -72,9 +74,11 @@ class MicRecorder {
         recordJob = scope.launch(Dispatchers.IO) {
             val buffer = ByteArray(1024) // 512 samples = 32 ms @ 16kHz
             var smoothedRms = 0f
+            var activeRecord: AudioRecord = record
+            var usedFallbackSource = false
             try {
                 while (isActive && isRecording) {
-                    val read = record.read(buffer, 0, buffer.size)
+                    val read = activeRecord.read(buffer, 0, buffer.size)
                     if (read > 0) {
                         val copy = buffer.copyOf(read)
                         val rmsNorm = applySoftBoostAndNormalize(copy, read)
@@ -85,10 +89,59 @@ class MicRecorder {
                         }
                         onChunk(copy, smoothedRms)
                     } else if (read < 0) {
+                        if (!usedFallbackSource && isActive && isRecording) {
+                            usedFallbackSource = true
+                            try { agc?.release() } catch (_: Exception) {}
+                            agc = null
+                            try {
+                                if (activeRecord.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                                    activeRecord.stop()
+                                }
+                            } catch (_: Exception) {}
+                            try { activeRecord.release() } catch (_: Exception) {}
+                            recorder = null
+
+                            val fb = createAudioRecord(
+                                sampleRate,
+                                channelConfig,
+                                audioFormat,
+                                minBuf * 2,
+                                preferredSources = listOf(
+                                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                                    MediaRecorder.AudioSource.DEFAULT,
+                                ),
+                            )
+                            if (fb != null && fb.state == AudioRecord.STATE_INITIALIZED) {
+                                try {
+                                    fb.startRecording()
+                                    recorder = fb
+                                    activeRecord = fb
+                                    continue
+                                } catch (_: Exception) {
+                                    try { fb.release() } catch (_: Exception) {}
+                                }
+                            } else {
+                                fb?.release()
+                            }
+                        }
+                        if (isActive && isRecording) {
+                            isRecording = false
+                            withContext(Dispatchers.Main) {
+                                onError("Микрофон остановлен (код $read)")
+                            }
+                        }
                         break
                     }
                 }
-            } catch (_: Exception) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (isActive && isRecording) {
+                    isRecording = false
+                    withContext(Dispatchers.Main) {
+                        onError("Ошибка микрофона: ${e.message ?: "неизвестно"}")
+                    }
+                }
             }
         }
     }
@@ -124,13 +177,13 @@ class MicRecorder {
         channelConfig: Int,
         audioFormat: Int,
         bufferSize: Int,
-    ): AudioRecord? {
-        val sources = listOf(
+        preferredSources: List<Int> = listOf(
             MediaRecorder.AudioSource.MIC,
             MediaRecorder.AudioSource.DEFAULT,
             MediaRecorder.AudioSource.VOICE_RECOGNITION,
-        )
-        for (src in sources) {
+        ),
+    ): AudioRecord? {
+        for (src in preferredSources) {
             try {
                 val ar = AudioRecord(src, sampleRate, channelConfig, audioFormat, bufferSize)
                 if (ar.state == AudioRecord.STATE_INITIALIZED) {
