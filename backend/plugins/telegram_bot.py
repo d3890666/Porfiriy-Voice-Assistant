@@ -289,12 +289,14 @@ class TelegramBotPlugin(PorfiriyPlugin):
         clean_cap = (caption or "").strip()[:1020]
 
         async def _post_photo(cid: str) -> Dict[str, Any]:
+            import socket
             form = aiohttp.FormData()
             form.add_field("chat_id", str(cid))
             form.add_field("photo", photo_bytes, filename=filename, content_type="image/jpeg")
             if clean_cap:
                 form.add_field("caption", clean_cap)
-            async with aiohttp.ClientSession() as session:
+            connector = aiohttp.TCPConnector(family=socket.AF_INET)
+            async with aiohttp.ClientSession(connector=connector) as session:
                 async with session.post(url, data=form, timeout=aiohttp.ClientTimeout(total=25)) as resp:
                     body = await resp.json(content_type=None)
                     if resp.status == 200 and isinstance(body, dict) and body.get("ok"):

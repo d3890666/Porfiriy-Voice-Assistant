@@ -1270,6 +1270,9 @@ class TelegramBotGateway:
                                         )
                                         if call.name == "send_to_telegram" and str(res.get("chat_id") or "") == chat_id:
                                             sent_to_same_chat = True
+                                        if call.name == "inspect_camera" and isinstance(res, dict) and res.get("tg_sent") and not call_args.get("question"):
+                                            sent_to_same_chat = True
+                                            fast_card_done = True
                                         if (
                                             not is_voice
                                             and len(calls) == 1

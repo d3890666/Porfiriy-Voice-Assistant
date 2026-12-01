@@ -864,6 +864,7 @@ class HomeAssistantAPI:
                     data = await resp.read()
                     if data and len(data) > 200:
                         return data
+                    logger.warning(f"[HA-CAM] Snapshot too small for {eid}: {len(data) if data else 0} bytes")
                 else:
                     txt = await resp.text()
                     logger.warning(f"[HA-CAM] Snapshot failed for {eid}: HTTP {resp.status} {txt[:200]}")

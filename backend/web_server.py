@@ -217,6 +217,7 @@ class WebServer:
         self.app.router.add_get("/api/quiet_mode/status", self.handle_get_quiet_status)
         self.app.router.add_get("/api/logs", self.handle_get_logs)
         self.app.router.add_get("/api/logs/download", self.handle_download_logs)
+        self.app.router.add_get("/api/camera/snapshot/{entity_id}", self.handle_camera_snapshot)
 
     def _on_device_event(self, event_type: str, device: Dict[str, Any]):
         """Рассылка SSE события всем открытым вкладкам веб-интерфейса."""
@@ -2109,6 +2110,15 @@ class WebServer:
             )
         except Exception as e:
             return web.json_response({"success": False, "error": str(e)}, status=500)
+
+    async def handle_camera_snapshot(self, request):
+        eid = request.match_info.get("entity_id", "").strip()
+        if not eid:
+            return web.json_response({"success": False, "error": "Missing entity_id"}, status=400)
+        snap = await self.ha_api.get_camera_snapshot(eid)
+        if not snap:
+            return web.json_response({"success": False, "error": f"Failed to capture {eid}"}, status=502)
+        return web.Response(body=snap, headers={"Content-Type": "image/jpeg", "Cache-Control": "no-store"})
 
 
 

@@ -805,6 +805,8 @@ class ToolExecutor:
                         filename=f"{entity_id.replace('.', '_')}.jpg",
                     )
                     tg_sent = (tg_info.get("status") == "ok")
+                    if not tg_sent:
+                        tool_logger.warning(f"[CAMERA] send_photo failed for {entity_id} (target={target}): {tg_info}")
 
                 if not question and send_to_tg:
                     if turn_state is not None:
