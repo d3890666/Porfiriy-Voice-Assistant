@@ -36,22 +36,25 @@ class MemoryPlugin(PorfiriyPlugin):
             {
                 "name": "remember_info",
                 "description": (
-                    "Save a persistent fact, user preference, note, or task into long-term memory "
-                    "(e.g. 'запомни код от домофона 1234', 'запомни, что у Светы аллергия на орехи', 'запиши заметку...')."
+                    "Save or update a persistent playbook (device/scenario instruction), user note/idea, fact, or preference in unified memory "
+                    "(e.g. playbook: 'запомни инструкцию для домашней камеры...', 'дополни инструкцию...', "
+                    "note: 'добавь в заметки доработку Порфирия...', "
+                    "fact: 'запомни код от домофона 1234')."
                 ),
                 "parameters": {
                     "type": "OBJECT",
                     "properties": {
-                        "content": {"type": "STRING", "description": "What to remember in clear Russian."},
+                        "content": {"type": "STRING", "description": "What to remember in clear Russian (step-by-step rule for playbooks, or text for notes/facts)."},
                         "kind": {
                             "type": "STRING",
-                            "description": "Type: 'fact' (permanent/long-term fact), 'preference' (taste/habit), or 'note' (temporary note).",
+                            "description": "Type: 'playbook' (reusable device/scenario instructions & rules, e.g. camera presets, complex workflows), 'note' (permanent user notes/ideas), 'fact' (permanent facts/codes), or 'preference' (taste/habit).",
                         },
-                        "title": {"type": "STRING", "description": "Optional short key/title for updating/deduplicating facts (e.g. 'Код от домофона')."},
+                        "title": {"type": "STRING", "description": "Short key/title for updating, appending, or indexing (REQUIRED for playbooks, e.g. 'Домашняя камера'; helpful for notes/facts)."},
                         "owner": {"type": "STRING", "description": "Owner user_id/name (e.g. 'denis', 'sveta') or 'family' for shared household info."},
-                        "tags": {"type": "STRING", "description": "Optional comma-separated keywords/tags."},
-                        "is_pinned": {"type": "BOOLEAN", "description": "Set true for critical permanent facts (codes, allergies, Wi-Fi, addresses) that must never expire."},
-                        "ttl_days": {"type": "INTEGER", "description": "Optional auto-expiration in days for temporary notes/reminders (0 = use default decay)."},
+                        "tags": {"type": "STRING", "description": "Comma-separated keywords/triggers (e.g. 'камера, гостиная, спальня, кормушка, tapo, пресет')."},
+                        "append": {"type": "BOOLEAN", "description": "Set true to append new lines to an existing playbook/note with the same title instead of overwriting it."},
+                        "is_pinned": {"type": "BOOLEAN", "description": "Set true for critical permanent facts (codes, allergies, Wi-Fi, addresses) that should stay in system prompt. Keep false for playbooks."},
+                        "ttl_days": {"type": "INTEGER", "description": "Optional auto-expiration in days for temporary reminders only (0 = permanent)."},
                     },
                     "required": ["content"],
                 },
@@ -59,14 +62,15 @@ class MemoryPlugin(PorfiriyPlugin):
             {
                 "name": "recall_memory",
                 "description": (
-                    "Search and retrieve saved facts, preferences, notes, or list items from long-term memory "
-                    "(e.g. 'какой код от домофона?', 'что я просил запомнить вчера?')."
+                    "Search and retrieve saved playbooks/instructions, notes, facts, preferences, or list items from unified memory. "
+                    "IMPORTANT: call BEFORE acting if the user's request matches any Playbook topic in the prompt, "
+                    "or when asked about notes ('было ли что-то в заметках про...'), codes, or saved facts."
                 ),
                 "parameters": {
                     "type": "OBJECT",
                     "properties": {
-                        "query": {"type": "STRING", "description": "Search keywords (Russian or Latin). Leave empty to list recent active memories."},
-                        "kind": {"type": "STRING", "description": "Optional filter: 'fact', 'preference', 'note', 'list_item'."},
+                        "query": {"type": "STRING", "description": "Search keywords (Russian or Latin). Leave empty to list recent active memories of the given kind."},
+                        "kind": {"type": "STRING", "description": "Optional filter: 'playbook', 'note', 'fact', 'preference', 'list_item'."},
                         "list_name": {"type": "STRING", "description": "Optional list name filter."},
                         "owner": {"type": "STRING", "description": "Optional user_id/name filter."},
                         "limit": {"type": "INTEGER", "description": "Max results (default 15)."},
@@ -115,16 +119,31 @@ class MemoryPlugin(PorfiriyPlugin):
     def get_prompt_snippet(self, db: Any, provider: Dict[str, Any], options: Dict[str, Any]) -> str:
         lists = db.list_memory_lists()
         active_lists = [f"'{l['list_name']}' ({l['active_count']})" for l in lists if l.get("active_count", 0) > 0]
-        pinned_items = db.search_memory(query="", status="active", limit=12, touch_access=False)
-        pinned_only = [m for m in pinned_items if m.get("is_pinned")][:8]
+        playbooks = db.search_memory(query="", kind="playbook", status="active", limit=30, touch_access=False)
+        pinned_items = db.search_memory(query="", status="active", limit=16, touch_access=False)
+        pinned_only = [m for m in pinned_items if m.get("is_pinned") and m.get("kind") != "playbook"][:8]
 
         lines = [
-            "### PLUGIN: LONG-TERM MEMORY & LISTS (builtin.memory)",
+            "### PLUGIN: LONG-TERM MEMORY, NOTES, PLAYBOOKS & LISTS (builtin.memory)",
             "- Use `manage_list` for shopping/to-do/packing lists ('добавь молоко в покупки', 'что купить?', 'мы купили молоко').",
-            "- Use `remember_info` for facts, codes, preferences, and notes ('запомни...', 'запиши...'); set `is_pinned=true` for permanent codes/preferences.",
-            "- Use `recall_memory` BEFORE answering when the user asks about previously saved personal/household information, codes, or past notes.",
+            "- Use `remember_info` to save or update:",
+            "  * `kind='playbook'` (with `title`, `tags`, `append=true` if extending) for reusable device instructions, camera presets, and workflows ('запомни инструкцию...', 'дополни инструкцию...');",
+            "  * `kind='note'` for permanent notes & ideas ('добавь в заметки...');",
+            "  * `kind='fact'` / `'preference'` (`is_pinned=true` for codes/allergies/addresses).",
+            "- Use `recall_memory` BEFORE answering/acting when asked about saved notes ('было ли что-то в заметках про...'), codes, or when a request matches a Playbook topic.",
             "- Use `forget_memory` when asked to delete/forget stored information.",
         ]
+        if playbooks:
+            pb_parts = []
+            for p in playbooks:
+                pb_title = p.get("title") or f"#{p.get('id')}"
+                pb_tags = f": {p['tags']}" if p.get("tags") else ""
+                pb_parts.append(f"[{pb_title}{pb_tags}]")
+            pb_topics = "; ".join(pb_parts)
+            lines.append(
+                "- Playbooks / Device Instructions (IMPORTANT: call `recall_memory(query=..., kind='playbook')` BEFORE acting whenever the request matches a topic below):"
+            )
+            lines.append(f"  Topics: {pb_topics}")
         if active_lists:
             lines.append(f"- Active household lists: {', '.join(active_lists)}.")
         if pinned_only:
@@ -146,14 +165,17 @@ class MemoryPlugin(PorfiriyPlugin):
             if kind == "list_item":
                 kind = "note"
             ttl = args.get("ttl_days")
+            default_pin = (kind in ("fact", "preference") and bool(args.get("title")))
+            pin_flag = False if kind == "playbook" else bool(args.get("is_pinned", default_pin))
             item = db.add_memory_item(
                 kind=kind,
                 content=str(args.get("content") or ""),
                 owner_user_id=owner_id,
                 title=str(args.get("title") or ""),
                 tags=str(args.get("tags") or ""),
-                is_pinned=bool(args.get("is_pinned", kind in ("fact", "preference") and bool(args.get("title")))),
+                is_pinned=pin_flag,
                 ttl_days=int(ttl) if ttl else None,
+                append=bool(args.get("append", False)),
             )
             return {"status": "ok", "item": item}
 

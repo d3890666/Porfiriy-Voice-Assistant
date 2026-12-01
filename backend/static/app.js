@@ -4650,6 +4650,62 @@ function debounceFetchMemory() {
 }
 window.debounceFetchMemory = debounceFetchMemory;
 
+let _memEditingId = null;
+let _memLastItems = [];
+
+function onMemoryKindChange() {
+  const kind = document.getElementById('mem-add-kind')?.value || 'playbook';
+  const listEl = document.getElementById('mem-add-list');
+  const titleEl = document.getElementById('mem-add-title');
+  const tagsEl = document.getElementById('mem-add-tags');
+  if (listEl) listEl.style.display = kind === 'list_item' ? 'block' : 'none';
+  if (titleEl) titleEl.style.display = kind === 'list_item' ? 'none' : 'block';
+  if (tagsEl) tagsEl.style.display = kind === 'list_item' ? 'none' : 'block';
+}
+window.onMemoryKindChange = onMemoryKindChange;
+
+function startEditMemory(id) {
+  const it = (_memLastItems || []).find(x => Number(x.id) === Number(id));
+  if (!it) return;
+  _memEditingId = Number(id);
+  const kindEl = document.getElementById('mem-add-kind');
+  const titleEl = document.getElementById('mem-add-title');
+  const tagsEl = document.getElementById('mem-add-tags');
+  const listEl = document.getElementById('mem-add-list');
+  const ownerEl = document.getElementById('mem-add-owner');
+  const contentEl = document.getElementById('mem-add-content');
+  const saveBtn = document.getElementById('mem-save-btn');
+  const cancelBtn = document.getElementById('mem-cancel-edit-btn');
+  if (kindEl) kindEl.value = it.kind || 'note';
+  onMemoryKindChange();
+  if (titleEl) titleEl.value = it.title || '';
+  if (tagsEl) tagsEl.value = it.tags || '';
+  if (listEl) listEl.value = it.list_name || 'покупки';
+  if (ownerEl) ownerEl.value = it.owner_user_id || '';
+  if (contentEl) {
+    contentEl.value = it.content || '';
+    contentEl.focus();
+  }
+  if (saveBtn) saveBtn.textContent = '💾 Сохранить';
+  if (cancelBtn) cancelBtn.style.display = 'inline-block';
+}
+window.startEditMemory = startEditMemory;
+
+function cancelEditMemory() {
+  _memEditingId = null;
+  const titleEl = document.getElementById('mem-add-title');
+  const tagsEl = document.getElementById('mem-add-tags');
+  const contentEl = document.getElementById('mem-add-content');
+  const saveBtn = document.getElementById('mem-save-btn');
+  const cancelBtn = document.getElementById('mem-cancel-edit-btn');
+  if (titleEl) titleEl.value = '';
+  if (tagsEl) tagsEl.value = '';
+  if (contentEl) contentEl.value = '';
+  if (saveBtn) saveBtn.textContent = '+ Добавить';
+  if (cancelBtn) cancelBtn.style.display = 'none';
+}
+window.cancelEditMemory = cancelEditMemory;
+
 function openMemoryModal() {
   const modal = document.getElementById('modal-memory-manager');
   if (!modal) return;
@@ -4659,12 +4715,15 @@ function openMemoryModal() {
       `<option value="${escapeHtml(u.id)}">👤 ${escapeHtml(u.name)}</option>`
     ).join('');
   }
+  cancelEditMemory();
+  onMemoryKindChange();
   modal.style.display = 'flex';
   fetchMemoryItems();
 }
 window.openMemoryModal = openMemoryModal;
 
 function closeMemoryModal() {
+  cancelEditMemory();
   const modal = document.getElementById('modal-memory-manager');
   if (modal) modal.style.display = 'none';
 }
@@ -4691,30 +4750,34 @@ async function fetchMemoryItems() {
       `;
     }
     const items = data.items || [];
+    _memLastItems = items;
     if (!items.length) {
       listEl.innerHTML = '<div style="font-size:12px; color:#8b949e; padding:12px; text-align:center;">Записей не найдено.</div>';
       return;
     }
-    const kindEmoji = { fact: '📌', preference: '⭐', note: '📝', list_item: '🛒' };
+    const kindEmoji = { playbook: '📘', fact: '📌', preference: '⭐', note: '📝', list_item: '🛒' };
     listEl.innerHTML = items.map(it => {
       const ownerBadge = it.owner_user_id
         ? `<span class="owner-badge owner-personal">👤 ${escapeHtml(it.owner_user_name)}</span>`
         : `<span class="owner-badge owner-home">🏠 Дом</span>`;
       const listTag = it.list_name ? `<span class="p2-chip">${escapeHtml(it.list_name)}</span>` : '';
+      const tagsBadge = it.tags ? `<span style="font-size:11px; color:#8b949e;">🏷️ ${escapeHtml(it.tags)}</span>` : '';
       const nextStatus = it.status === 'active' ? 'done' : 'active';
       return `
-        <div class="account-row">
-          <div style="display:flex; flex-direction:column; gap:4px; min-width:0;">
+        <div class="account-row" style="align-items:flex-start;">
+          <div style="display:flex; flex-direction:column; gap:4px; min-width:0; flex:1;">
             <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
               <span>${kindEmoji[it.kind] || '•'}</span>
-              ${it.title ? `<strong>${escapeHtml(it.title)}:</strong>` : ''}
-              <span style="${it.status === 'done' ? 'text-decoration:line-through; color:#8b949e;' : ''}">${escapeHtml(it.content)}</span>
+              ${it.title ? `<strong>${escapeHtml(it.title)}</strong>` : ''}
               ${listTag}
               ${ownerBadge}
               ${it.is_pinned ? '<span class="p2-chip p2-chip-ok">Закреплено</span>' : ''}
+              ${tagsBadge}
             </div>
+            <div style="white-space:pre-wrap; word-break:break-word; font-size:13px; color:#c9d1d9; ${it.status === 'done' ? 'text-decoration:line-through; color:#8b949e;' : ''}">${escapeHtml(it.content)}</div>
           </div>
           <div style="display:flex; gap:6px; flex-shrink:0;">
+            <button type="button" class="btn btn-secondary btn-sm" onclick="startEditMemory(${it.id})" title="Редактировать">✏️</button>
             <button type="button" class="btn btn-secondary btn-sm" onclick="toggleMemoryPin(${it.id}, ${!it.is_pinned})" title="${it.is_pinned ? 'Открепить' : 'Закрепить навечно'}">${it.is_pinned ? '📍' : '📌'}</button>
             <button type="button" class="btn btn-secondary btn-sm" onclick="toggleMemoryStatus(${it.id}, '${nextStatus}')" title="Переключить статус">${it.status === 'active' ? '✅' : '↩️'}</button>
             <button type="button" class="btn btn-secondary btn-sm" onclick="deleteMemoryItem(${it.id})" style="color:#f87171; border-color:rgba(248,113,113,0.35);" title="Удалить">🗑️</button>
@@ -4729,7 +4792,9 @@ async function fetchMemoryItems() {
 window.fetchMemoryItems = fetchMemoryItems;
 
 async function addMemoryManual() {
-  const kind = document.getElementById('mem-add-kind')?.value || 'fact';
+  const kind = document.getElementById('mem-add-kind')?.value || 'playbook';
+  const title = (document.getElementById('mem-add-title')?.value || '').trim();
+  const tags = (document.getElementById('mem-add-tags')?.value || '').trim();
   const content = (document.getElementById('mem-add-content')?.value || '').trim();
   const list_name = (document.getElementById('mem-add-list')?.value || '').trim();
   const owner_user_id = (document.getElementById('mem-add-owner')?.value || '').trim() || null;
@@ -4737,16 +4802,30 @@ async function addMemoryManual() {
     showToast('Введите текст записи', true);
     return;
   }
+  if (kind === 'playbook' && !title) {
+    showToast('Для инструкции укажите заголовок (тему)', true);
+    return;
+  }
   try {
-    const res = await fetch(`${API_BASE}/api/memory`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ kind, content, list_name, owner_user_id, is_pinned: kind === 'fact' })
-    });
+    let res;
+    if (_memEditingId) {
+      res = await fetch(`${API_BASE}/api/memory/${_memEditingId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind, title, tags, content, list_name, owner_user_id })
+      });
+    } else {
+      res = await fetch(`${API_BASE}/api/memory`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind, title, tags, content, list_name, owner_user_id, is_pinned: kind === 'fact' })
+      });
+    }
     const data = await res.json();
     if (data.success) {
-      document.getElementById('mem-add-content').value = '';
-      showToast('Запись добавлена');
+      const wasEdit = Boolean(_memEditingId);
+      cancelEditMemory();
+      showToast(wasEdit ? 'Запись обновлена' : 'Запись добавлена');
       fetchMemoryItems();
       fetchUsers();
     } else {

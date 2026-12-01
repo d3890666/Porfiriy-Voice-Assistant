@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Порфирий — Управление парком колонок</title>
-  <link rel="stylesheet" href="static/style.css?v=0.0.240">
+  <link rel="stylesheet" href="static/style.css?v=0.0.241">
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -20,7 +20,7 @@
         </div>
         <div>
           <h1 class="brand-title">ПОРФИРИЙ</h1>
-          <p class="brand-subtitle">Голосовой алгоритмический следователь • <span id="app-version">v0.0.240</span></p>
+          <p class="brand-subtitle">Голосовой алгоритмический следователь • <span id="app-version">v0.0.241</span></p>
         </div>
       </div>
       
@@ -1314,13 +1314,14 @@
       <div class="p2-modal-body">
         <div id="mem-stats-bar" style="font-size:12px; color:#8b949e; display:flex; gap:12px; flex-wrap:wrap;"></div>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
-          <input type="text" id="mem-search-input" placeholder="Поиск по памяти и спискам..." style="flex:1; min-width:180px;" oninput="debounceFetchMemory()">
+          <input type="text" id="mem-search-input" placeholder="Поиск по инструкциям, заметкам и спискам..." style="flex:1; min-width:180px;" oninput="debounceFetchMemory()">
           <select id="mem-filter-kind" onchange="fetchMemoryItems()">
             <option value="">Все типы</option>
-            <option value="list_item">🛒 Списки</option>
+            <option value="playbook">📘 Инструкции (Playbooks)</option>
+            <option value="note">📝 Заметки</option>
             <option value="fact">📌 Факты</option>
             <option value="preference">⭐ Предпочтения</option>
-            <option value="note">📝 Заметки</option>
+            <option value="list_item">🛒 Списки</option>
           </select>
           <select id="mem-filter-status" onchange="fetchMemoryItems()">
             <option value="active">Активные</option>
@@ -1331,18 +1332,27 @@
           <button type="button" class="btn btn-secondary btn-sm" onclick="runMemoryCleanup(true)">🧹 Очистить</button>
         </div>
 
-        <div class="plugin-config-box" style="display:grid; grid-template-columns: 110px 1fr 120px 120px auto; gap:8px; align-items:center;">
-          <select id="mem-add-kind" onchange="document.getElementById('mem-add-list').style.display = this.value === 'list_item' ? 'block' : 'none'">
-            <option value="fact">📌 Факт</option>
-            <option value="list_item">🛒 Список</option>
-            <option value="note">📝 Заметка</option>
-          </select>
-          <input type="text" id="mem-add-content" placeholder="Например: Код домофона 1234 или Молоко">
-          <input type="text" id="mem-add-list" placeholder="покупки" value="покупки" style="display:none;">
-          <select id="mem-add-owner">
-            <option value="">🏠 Общий (Дом)</option>
-          </select>
-          <button type="button" class="btn btn-primary btn-sm" onclick="addMemoryManual()">+ Добавить</button>
+        <div class="plugin-config-box" style="display:flex; flex-direction:column; gap:8px;">
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            <select id="mem-add-kind" onchange="onMemoryKindChange()">
+              <option value="playbook">📘 Инструкция (Playbook)</option>
+              <option value="note">📝 Заметка</option>
+              <option value="fact">📌 Факт</option>
+              <option value="preference">⭐ Предпочтение</option>
+              <option value="list_item">🛒 Список</option>
+            </select>
+            <input type="text" id="mem-add-title" placeholder="Заголовок (напр.: Домашняя камера)" style="flex:1; min-width:160px;">
+            <input type="text" id="mem-add-tags" placeholder="Теги / триггеры через запятую (камера, спальня...)" style="flex:1; min-width:180px;">
+            <input type="text" id="mem-add-list" placeholder="покупки" value="покупки" style="display:none; width:120px;">
+            <select id="mem-add-owner">
+              <option value="">🏠 Общий (Дом)</option>
+            </select>
+          </div>
+          <div style="display:flex; gap:8px; align-items:flex-end;">
+            <textarea id="mem-add-content" rows="2" placeholder="Текст инструкции, заметки или факта..." style="flex:1; resize:vertical; min-height:48px;"></textarea>
+            <button type="button" id="mem-save-btn" class="btn btn-primary btn-sm" onclick="addMemoryManual()">+ Добавить</button>
+            <button type="button" id="mem-cancel-edit-btn" class="btn btn-secondary btn-sm" onclick="cancelEditMemory()" style="display:none;">Отмена</button>
+          </div>
         </div>
 
         <div id="mem-items-list" class="accounts-list" style="max-height: 360px; overflow-y: auto;"></div>
@@ -1384,6 +1394,6 @@
 
   <div id="toast" class="toast">Успешно обновлено</div>
 
-  <script src="static/app.js?v=0.0.240"></script>
+  <script src="static/app.js?v=0.0.241"></script>
 </body>
 </html>

@@ -596,7 +596,10 @@ class HomeAssistantAPI:
         Фильтрует по нужным доменам и проверяет, выставлен ли доступ к Assist.
         """
         if not allowed_domains:
-            allowed_domains = ["light", "switch", "cover", "script", "scene", "media_player", "climate", "vacuum", "fan", "sensor", "camera"]
+            allowed_domains = [
+                "light", "switch", "cover", "script", "scene", "media_player",
+                "climate", "vacuum", "fan", "sensor", "camera", "select", "button", "input_select",
+            ]
             
         states = await self.get_states()
         exposed_metadata = await self.get_exposed_entities_metadata()
@@ -632,6 +635,13 @@ class HomeAssistantAPI:
                     current_val = state.get("state")
                     if current_val and current_val not in ("unavailable", "unknown"):
                         parts.append(f"[Статус: {current_val}]")
+                elif domain in ("select", "input_select"):
+                    options_list = state.get("attributes", {}).get("options") or []
+                    if options_list:
+                        parts.append(f"[Опции: {', '.join(str(o) for o in options_list[:20])}]")
+                    current_val = state.get("state")
+                    if current_val and current_val not in ("unavailable", "unknown"):
+                        parts.append(f"[Текущая: {current_val}]")
                     
                 entities_text.append(" ".join(parts))
                 

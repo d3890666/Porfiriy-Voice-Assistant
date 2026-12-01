@@ -238,7 +238,7 @@ class ToolExecutor:
                 _target_keys = ("entity_id", "device_id", "area_id", "floor_id", "label_id")
                 _has_target = any(service_data.get(k) for k in _target_keys)
                 _needs_target = (
-                    domain in ("light", "switch", "cover", "fan", "climate", "lock", "vacuum", "media_player", "humidifier", "water_heater", "siren", "valve")
+                    domain in ("light", "switch", "cover", "fan", "climate", "lock", "vacuum", "media_player", "humidifier", "water_heater", "siren", "valve", "select", "input_select", "button")
                     or (domain in ("homeassistant", "mass", "music_assistant") and service in ("turn_on", "turn_off", "toggle", "play_media"))
                 )
                 if _needs_target and not _has_target and service_data.get("entity_id") != "all":
@@ -762,14 +762,24 @@ class ToolExecutor:
                 entity_id = str(args.get("entity_id") or "").strip()
                 question = str(args.get("question") or "").strip()
                 frames_n = min(5, max(1, int(args.get("frames") or 1)))
+                try:
+                    delay_s = max(0.0, min(10.0, float(args.get("delay_seconds") or 0)))
+                except (TypeError, ValueError):
+                    delay_s = 0.0
                 send_to_tg = bool(args.get("send_to_tg", False))
                 tg_target = str(args.get("tg_target") or "").strip()
+                caption = str(args.get("caption") or "").strip()
                 identify_people = bool(args.get("identify_people", True))
 
                 if not entity_id:
                     return {"status": "error", "error": "Не указан entity_id камеры"}
 
-                tool_logger.info(f"[CAMERA] inspect_camera entity={entity_id} frames={frames_n} send_to_tg={send_to_tg} q='{question[:80]}'")
+                tool_logger.info(
+                    f"[CAMERA] inspect_camera entity={entity_id} frames={frames_n} delay={delay_s}s "
+                    f"send_to_tg={send_to_tg} q='{question[:80]}'"
+                )
+                if delay_s > 0:
+                    await asyncio.sleep(delay_s)
                 raw_frames = await self.ha_api.get_camera_frames(entity_id, count=frames_n, interval_s=1.0)
                 if not raw_frames:
                     return {"status": "error", "error": f"Не удалось получить кадр с камеры {entity_id}"}
@@ -801,7 +811,7 @@ class ToolExecutor:
                         ha_api=self.ha_api,
                         target=target,
                         photo_bytes=live_frames[-1],
-                        caption=f"📷 {entity_id}",
+                        caption=caption or f"📷 {entity_id}",
                         filename=f"{entity_id.replace('.', '_')}.jpg",
                     )
                     tg_sent = (tg_info.get("status") == "ok")

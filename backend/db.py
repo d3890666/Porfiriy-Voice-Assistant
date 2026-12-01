@@ -1159,9 +1159,10 @@ class PorfiriyDB:
         is_pinned: bool = False,
         ttl_days: Optional[int] = None,
         expires_at: Optional[str] = None,
+        append: bool = False,
     ) -> Dict[str, Any]:
         clean_kind = (kind or "fact").strip().lower()
-        if clean_kind not in ("fact", "note", "list_item", "preference"):
+        if clean_kind not in ("fact", "note", "list_item", "preference", "playbook"):
             raise ValueError(f"Unsupported memory kind: {clean_kind}")
         clean_content = (content or "").strip()
         if not clean_content:
@@ -1219,11 +1220,11 @@ class PorfiriyDB:
                         res["deduplicated"] = True
                         return res
 
-                # Обновление факта/предпочтения с тем же title у того же владельца
-                if clean_kind in ("fact", "preference") and clean_title:
+                # Обновление или дополнение записи с тем же title у того же владельца
+                if clean_kind in ("fact", "preference", "playbook", "note") and clean_title:
                     existing = conn.execute(
                         """
-                        SELECT id FROM memory_items
+                        SELECT id, content, tags, is_pinned FROM memory_items
                         WHERE kind = ? AND status = 'active'
                           AND COALESCE(owner_user_id, '') = COALESCE(?, '')
                           AND py_lower(trim(title)) = ?
@@ -1232,6 +1233,20 @@ class PorfiriyDB:
                         (clean_kind, owner, clean_title.lower()),
                     ).fetchone()
                     if existing:
+                        final_content = (
+                            f"{(existing['content'] or '').strip()}\n{clean_content}".strip()
+                            if append
+                            else clean_content
+                        )
+                        old_tags_list = [t.strip() for t in (existing["tags"] or "").split(",") if t.strip()]
+                        new_tags_list = [t.strip() for t in clean_tags.split(",") if t.strip()]
+                        if append:
+                            seen_t = {t.lower() for t in old_tags_list}
+                            merged_tags = list(old_tags_list) + [t for t in new_tags_list if t.lower() not in seen_t]
+                            final_tags = ", ".join(merged_tags)
+                        else:
+                            final_tags = clean_tags if clean_tags else (existing["tags"] or "")
+                        final_pinned = int(bool(is_pinned)) if clean_kind != "playbook" else 0
                         conn.execute(
                             """
                             UPDATE memory_items
@@ -1239,10 +1254,10 @@ class PorfiriyDB:
                             WHERE id = ?
                             """,
                             (
-                                clean_content,
-                                clean_tags,
+                                final_content,
+                                final_tags,
                                 int(priority or 1),
-                                int(bool(is_pinned)),
+                                final_pinned,
                                 calc_expires,
                                 now,
                                 existing["id"],
@@ -1259,8 +1274,11 @@ class PorfiriyDB:
                         ).fetchone()
                         res = self._row_to_memory(row)
                         res["updated"] = True
+                        if append:
+                            res["appended"] = True
                         return res
 
+                final_insert_pinned = int(bool(is_pinned)) if clean_kind != "playbook" else 0
                 cur = conn.execute(
                     """
                     INSERT INTO memory_items(
@@ -1276,7 +1294,7 @@ class PorfiriyDB:
                         clean_content,
                         clean_tags,
                         int(priority or 1),
-                        int(bool(is_pinned)),
+                        final_insert_pinned,
                         calc_expires,
                         now,
                         now,
@@ -1298,13 +1316,32 @@ class PorfiriyDB:
                 conn.close()
 
     @staticmethod
-    def _build_fts_query(raw_query: str) -> str:
+    def _russian_stem_prefix(word: str) -> str:
+        w = (word or "").strip().lower().replace("ё", "е")
+        if not w or not re.search(r"[а-я]", w):
+            return w
+        if len(w) >= 7:
+            return w[:-2]
+        if len(w) >= 5:
+            return w[:-1]
+        return w
+
+    @classmethod
+    def _build_fts_query(cls, raw_query: str) -> str:
         tokens = re.findall(r"[0-9A-Za-zА-Яа-яЁё_]+", raw_query or "")
-        parts = []
+        parts: List[str] = []
+        seen = set()
         for tok in tokens:
-            t = tok.strip()
-            if len(t) >= 2:
+            t = tok.strip().lower().replace("ё", "е")
+            if len(t) < 2:
+                continue
+            if t not in seen:
                 parts.append(f'"{t}"*')
+                seen.add(t)
+            stem = cls._russian_stem_prefix(t)
+            if len(stem) >= 3 and stem != t and stem not in seen:
+                parts.append(f'"{stem}"*')
+                seen.add(stem)
         return " OR ".join(parts)
 
     def search_memory(
@@ -1366,8 +1403,27 @@ class PorfiriyDB:
                             rows = []
 
                     if not rows:
-                        like_val = f"%{clean_query.lower()}%"
-                        like_cond = "(py_lower(m.title) LIKE ? OR py_lower(m.content) LIKE ? OR py_lower(m.tags) LIKE ? OR py_lower(m.list_name) LIKE ?)"
+                        tokens = re.findall(r"[0-9A-Za-zА-Яа-яЁё_]+", clean_query.lower().replace("ё", "е"))
+                        terms: List[str] = [clean_query.lower()]
+                        for tok in tokens:
+                            if len(tok) >= 2:
+                                stem = self._russian_stem_prefix(tok)
+                                if stem not in terms:
+                                    terms.append(stem)
+                                if tok not in terms:
+                                    terms.append(tok)
+                        like_ors: List[str] = []
+                        like_params: List[str] = []
+                        for term in terms[:10]:
+                            lv = f"%{term}%"
+                            like_ors.append(
+                                "(py_lower(replace(m.title, 'ё', 'е')) LIKE ? "
+                                "OR py_lower(replace(m.content, 'ё', 'е')) LIKE ? "
+                                "OR py_lower(replace(m.tags, 'ё', 'е')) LIKE ? "
+                                "OR py_lower(replace(m.list_name, 'ё', 'е')) LIKE ?)"
+                            )
+                            like_params.extend([lv, lv, lv, lv])
+                        like_cond = "(" + " OR ".join(like_ors) + ")"
                         all_conds = [like_cond] + where_clauses
                         sql = f"""
                             SELECT m.*, u.name AS owner_user_name
@@ -1377,7 +1433,7 @@ class PorfiriyDB:
                             ORDER BY m.is_pinned DESC, m.priority DESC, m.updated_at DESC
                             LIMIT ?
                         """
-                        rows = conn.execute(sql, [like_val, like_val, like_val, like_val, *params, safe_limit]).fetchall()
+                        rows = conn.execute(sql, [*like_params, *params, safe_limit]).fetchall()
                 else:
                     sql = f"""
                         SELECT m.*, u.name AS owner_user_name
@@ -1432,13 +1488,17 @@ class PorfiriyDB:
                 conn.close()
 
     def update_memory_item(self, item_id: int, **fields: Any) -> Optional[Dict[str, Any]]:
-        allowed = {"status", "is_pinned", "content", "title", "list_name", "owner_user_id", "priority", "tags", "expires_at"}
+        allowed = {"kind", "status", "is_pinned", "content", "title", "list_name", "owner_user_id", "priority", "tags", "expires_at"}
         updates: List[str] = []
         params: List[Any] = []
         for k, v in fields.items():
             if k not in allowed:
                 continue
-            if k == "is_pinned":
+            if k == "kind":
+                v = str(v or "").strip().lower()
+                if v not in ("fact", "note", "list_item", "preference", "playbook"):
+                    continue
+            elif k == "is_pinned":
                 v = int(bool(v))
             elif k == "owner_user_id":
                 v = (str(v).strip().lower() if v else None)
@@ -1576,23 +1636,23 @@ class PorfiriyDB:
                     (done_cutoff,),
                 ).rowcount
 
-                # 3. Затухание старых неиспользуемых заметок/списков
+                # 3. Затухание старых неиспользуемых элементов списков (заметки и инструкции бессрочны)
                 c_decay = conn.execute(
                     """
                     UPDATE memory_items
                     SET status = 'archived', updated_at = ?
                     WHERE status = 'active' AND is_pinned = 0 AND priority <= 1
-                      AND kind IN ('note', 'list_item')
+                      AND kind = 'list_item'
                       AND COALESCE(last_accessed_at, updated_at) <= ?
                     """,
                     (now, decay_cutoff),
                 ).rowcount
 
-                # 4. Ограничение общего количества незакреплённых активных записей
+                # 4. Ограничение общего количества незакреплённых активных записей (инструкции не вытесняются)
                 over_rows = conn.execute(
                     """
                     SELECT id FROM memory_items
-                    WHERE status = 'active' AND is_pinned = 0
+                    WHERE status = 'active' AND is_pinned = 0 AND kind != 'playbook'
                     ORDER BY priority DESC, COALESCE(last_accessed_at, updated_at) DESC
                     LIMIT -1 OFFSET ?
                     """,
