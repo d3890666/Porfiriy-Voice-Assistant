@@ -642,6 +642,21 @@ class HomeAssistantAPI:
                     current_val = state.get("state")
                     if current_val and current_val not in ("unavailable", "unknown"):
                         parts.append(f"[Текущая: {current_val}]")
+                elif domain == "media_player":
+                    current_val = state.get("state")
+                    vol = state.get("attributes", {}).get("volume_level")
+                    if current_val in ("playing", "paused", "buffering"):
+                        parts.append(f"[Статус: {current_val}]")
+                        if vol is not None:
+                            try:
+                                parts.append(f"[Громкость: {int(round(float(vol) * 100))}%]")
+                            except (TypeError, ValueError):
+                                pass
+                    elif vol is not None and current_val not in ("unavailable", "unknown"):
+                        try:
+                            parts.append(f"[Громкость: {int(round(float(vol) * 100))}%]")
+                        except (TypeError, ValueError):
+                            pass
                     
                 entities_text.append(" ".join(parts))
                 

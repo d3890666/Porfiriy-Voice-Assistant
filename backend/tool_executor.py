@@ -255,6 +255,31 @@ class ToolExecutor:
                                      f"If unsure which entity, look it up first (get_ha_state / entity list) instead of guessing.",
                         }
 
+                if domain == "media_player" and service in ("volume_up", "volume_down") and service_data.get("entity_id"):
+                    try:
+                        st = await self.ha_api.get_state(str(service_data["entity_id"]))
+                        cur_vol = (st or {}).get("attributes", {}).get("volume_level") if isinstance(st, dict) else None
+                        if cur_vol is not None:
+                            delta = 0.12 if service == "volume_up" else -0.12
+                            new_vol = round(min(1.0, max(0.05, float(cur_vol) + delta)), 2)
+                            tool_logger.info(
+                                f"[HA-VOL] Converted {service} -> volume_set on {service_data['entity_id']} ({float(cur_vol):.2f} -> {new_vol:.2f})"
+                            )
+                            service = "volume_set"
+                            service_data["volume_level"] = new_vol
+                    except Exception as e_vol:
+                        tool_logger.debug(f"[HA-VOL] Step conversion skipped: {e_vol}")
+
+                if domain == "media_player" and service == "volume_set" and service_data.get("volume_level") is not None:
+                    try:
+                        v = float(service_data["volume_level"])
+                        if v > 1.0:
+                            service_data["volume_level"] = round(min(100.0, max(0.0, v)) / 100.0, 2)
+                        else:
+                            service_data["volume_level"] = round(min(1.0, max(0.0, v)), 2)
+                    except (TypeError, ValueError):
+                        pass
+
                 tool_logger.info(f"Gemini Calling Tool: {domain}.{service} with service_data: {service_data}")
 
                 if turn_state is not None:
