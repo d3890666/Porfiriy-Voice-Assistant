@@ -437,12 +437,13 @@ def list_earcon_presets() -> Dict[str, Dict[str, str]]:
 
 _SIMPLE_SMARTHOME_DOMAINS = {
     "light", "switch", "cover", "fan", "scene", "script",
-    "input_boolean", "lock", "humidifier", "valve", "siren",
+    "input_boolean", "lock", "humidifier", "valve", "siren", "media_player",
 }
 _SIMPLE_SMARTHOME_SERVICES = {
     "turn_on", "turn_off", "toggle",
     "open_cover", "close_cover", "stop_cover", "set_cover_position",
     "set_percentage", "lock", "unlock", "open", "close",
+    "media_play", "media_pause", "media_stop", "media_next_track", "media_previous_track",
 }
 
 
