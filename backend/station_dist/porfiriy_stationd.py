@@ -26,6 +26,7 @@ import json
 import math
 import os
 import queue
+import re
 import signal
 import struct
 import subprocess
@@ -45,7 +46,11 @@ BYTES_PER_BLOCK_48K = CHUNK_FRAMES_48K * NUM_CHANNELS_HW * 2  # 122880 bytes
 
 STATIOND_BASE = "/data/opt/porfiriy-stationd"
 LOCAL_CONFIG_PATH = os.path.join(STATIOND_BASE, "config.json")
+LOCAL_CONFIG_BAK_PATH = LOCAL_CONFIG_PATH + ".bak"
 WIFI_SERVERS_PATH = os.path.join(STATIOND_BASE, "wifi_servers.json")
+
+_SYSTEM_ONNX_FILES = {"melspectrogram.onnx", "embedding_model.onnx", "silero_vad.onnx", "porfiriy.onnx"}
+_TS_RE = re.compile(r"(20\d{6}_\d{6})")
 
 PERSISTED_KEYS = (
     "ww_model",
@@ -74,26 +79,86 @@ PERSISTED_KEYS = (
 )
 
 
-def load_local_config() -> dict:
+def _atomic_write_json(path: str, payload: dict) -> None:
+    tmp_path = path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2, ensure_ascii=False)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp_path, path)
+
+
+def _fsync_dir(dir_path: str) -> None:
     try:
-        if os.path.exists(LOCAL_CONFIG_PATH):
-            with open(LOCAL_CONFIG_PATH, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                if isinstance(data, dict):
-                    return data
+        dfd = os.open(dir_path, os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except Exception:
+        pass
+
+
+def pick_latest_ww_model(models_dir: str, fallback: str = "porfiriy.onnx") -> str:
+    """Выбирает самую свежую кастомную .onnx модель по timestamp в имени файла (и mtime как запасной критерий)."""
+    try:
+        if not os.path.isdir(models_dir):
+            return fallback
+        candidates = []
+        for fname in os.listdir(models_dir):
+            low = fname.lower()
+            if not low.endswith(".onnx") or low in _SYSTEM_ONNX_FILES:
+                continue
+            fpath = os.path.join(models_dir, fname)
+            if not (os.path.isfile(fpath) and os.path.getsize(fpath) > 0):
+                continue
+            m = _TS_RE.search(fname)
+            ts_key = m.group(1) if m else ""
+            is_custom = 1 if low.startswith("custom_") else 0
+            try:
+                mtime = os.path.getmtime(fpath)
+            except Exception:
+                mtime = 0.0
+            candidates.append((is_custom, ts_key, mtime, fname))
+        if candidates:
+            candidates.sort(reverse=True)
+            return candidates[0][3]
     except Exception as e:
-        print(f"[STATIOND] Failed to read local config.json: {e}", flush=True)
+        print(f"[STATIOND] Failed to scan models dir: {e}", flush=True)
+    return fallback
+
+
+def load_local_config() -> dict:
+    for path in (LOCAL_CONFIG_PATH, LOCAL_CONFIG_BAK_PATH):
+        try:
+            if os.path.exists(path) and os.path.getsize(path) > 0:
+                with open(path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict) and data:
+                    if path == LOCAL_CONFIG_BAK_PATH:
+                        print("[STATIOND] Recovered local config from config.json.bak!", flush=True)
+                        save_local_config(data, force=True)
+                    return data
+        except Exception as e:
+            print(f"[STATIOND] Failed to read {os.path.basename(path)}: {e}", flush=True)
     return {}
 
 
-def save_local_config(cfg: dict) -> None:
+def save_local_config(cfg: dict, force: bool = False) -> None:
     try:
         clean = {k: cfg[k] for k in PERSISTED_KEYS if k in cfg and cfg[k] is not None}
+        if not force and os.path.exists(LOCAL_CONFIG_PATH) and os.path.getsize(LOCAL_CONFIG_PATH) > 0:
+            try:
+                with open(LOCAL_CONFIG_PATH, "r", encoding="utf-8") as f:
+                    existing = json.load(f)
+                if isinstance(existing, dict) and existing == clean and os.path.exists(LOCAL_CONFIG_BAK_PATH) and os.path.getsize(LOCAL_CONFIG_BAK_PATH) > 0:
+                    return
+            except Exception:
+                pass
         os.makedirs(STATIOND_BASE, exist_ok=True)
-        tmp_path = LOCAL_CONFIG_PATH + ".tmp"
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(clean, f, indent=2, ensure_ascii=False)
-        os.replace(tmp_path, LOCAL_CONFIG_PATH)
+        _atomic_write_json(LOCAL_CONFIG_PATH, clean)
+        _atomic_write_json(LOCAL_CONFIG_BAK_PATH, clean)
+        _fsync_dir(STATIOND_BASE)
     except Exception as e:
         print(f"[STATIOND] Failed to save local config.json: {e}", flush=True)
 
@@ -723,13 +788,20 @@ async def run_daemon():
         fallback_host = open("/data/opt/porfiriy_host").read().strip()
     fallback_port = int(os.environ.get("PORFIRIY_WS_PORT", "8765"))
     models_dir = os.environ.get("PORFIRIY_MODELS_DIR", "/data/opt/porfiriy-stationd/models")
-    default_ww_model = os.environ.get("PORFIRIY_WW_MODEL", "porfiriy.onnx")
+    default_ww_model = os.environ.get("PORFIRIY_WW_MODEL", "").strip()
     saved = load_local_config()
-    chosen_ww_model = str(saved.get("ww_model") or default_ww_model).strip() or default_ww_model
-    chosen_ww_path = chosen_ww_model if os.path.isabs(chosen_ww_model) else os.path.join(models_dir, chosen_ww_model)
-    if not (os.path.exists(chosen_ww_path) and os.path.getsize(chosen_ww_path) > 0):
-        print(f"[STATIOND] Configured ww_model '{chosen_ww_model}' missing/empty, falling back to {default_ww_model}", flush=True)
-        chosen_ww_model = default_ww_model
+    chosen_ww_model = str(saved.get("ww_model") or default_ww_model or "").strip()
+    chosen_ww_path = (
+        chosen_ww_model if (chosen_ww_model and os.path.isabs(chosen_ww_model))
+        else (os.path.join(models_dir, chosen_ww_model) if chosen_ww_model else "")
+    )
+    if not (chosen_ww_model and os.path.exists(chosen_ww_path) and os.path.getsize(chosen_ww_path) > 0):
+        latest_ww = pick_latest_ww_model(models_dir, fallback="porfiriy.onnx")
+        if chosen_ww_model:
+            print(f"[STATIOND] Configured ww_model '{chosen_ww_model}' missing/empty, using latest available: {latest_ww}", flush=True)
+        else:
+            print(f"[STATIOND] No ww_model in local config, selected latest model: {latest_ww}", flush=True)
+        chosen_ww_model = latest_ww
     print(f"[STATIOND] Using wake word model: {chosen_ww_model}", flush=True)
 
     mac = get_station_mac()
@@ -827,6 +899,19 @@ async def run_daemon():
         return True, ""
 
     def apply_config(cfg: dict, persist: bool = True):
+        nonlocal oww, chosen_ww_model
+        req_model = str(cfg.get("ww_model") or "").strip()
+        if req_model and req_model != chosen_ww_model:
+            req_path = req_model if os.path.isabs(req_model) else os.path.join(models_dir, req_model)
+            if os.path.exists(req_path) and os.path.getsize(req_path) > 0:
+                try:
+                    new_oww = LocalOWW(models_dir, ww_model=req_model, threads=1)
+                    oww = new_oww
+                    chosen_ww_model = req_model
+                    local_cfg["ww_model"] = req_model
+                    print(f"[STATIOND] Switched wake word model via config -> {req_model}", flush=True)
+                except Exception as e_sw:
+                    print(f"[STATIOND] Failed to switch ww_model to '{req_model}': {e_sw}", flush=True)
         if "ww_threshold" in cfg and cfg["ww_threshold"] is not None:
             state["ww_threshold"] = float(cfg["ww_threshold"])
             local_cfg["ww_threshold"] = state["ww_threshold"]
@@ -945,7 +1030,7 @@ async def run_daemon():
                     "ssid": cur_ssid,
                     "device_type": "yandex_station",
                     "name": "Яндекс Станция (Нативный Порфирий)",
-                    "firmware": "stationd-1.9",
+                    "firmware": "stationd-1.10",
                     "config": local_cfg,
                 }))
                 print("[STATIOND] Registered on Porfiriy server. Starting ALSA hw:0,2 capture...", flush=True)
