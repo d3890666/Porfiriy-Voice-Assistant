@@ -517,35 +517,50 @@ class HomeAssistantAPI:
             return {"success": False, "error": {"message": str(e)}}
 
     async def get_exposed_entities_metadata(self) -> Dict[str, Dict[str, Any]]:
-        """Получает метаданные (синонимы, комнаты) для сущностей, доступных Assist."""
+        """Получает метаданные (синонимы, комнаты) для сущностей, доступных Assist (с наследованием комнаты от устройства)."""
         try:
             async with websockets.connect(self.ws_url, max_size=16*1024*1024) as ws:
                 await self._ws_authenticate(ws)
                 
-                # Запрашиваем устройства
+                # Запрашиваем сущности, комнаты и устройства (для наследования area_id от родительского устройства)
                 await ws.send(json.dumps({"id": 1, "type": "config/entity_registry/list"}))
-                # Запрашиваем комнаты (area)
                 await ws.send(json.dumps({"id": 2, "type": "config/area_registry/list"}))
+                await ws.send(json.dumps({"id": 3, "type": "config/device_registry/list"}))
                 
                 entities_resp = None
                 areas_resp = None
+                devices_resp = None
                 
-                # Ждем оба ответа
-                while not entities_resp or not areas_resp:
+                while not (entities_resp and areas_resp and devices_resp):
                     resp = json.loads(await ws.recv())
-                    if resp.get("id") == 1 and resp.get("type") == "result":
+                    if resp.get("type") != "result":
+                        continue
+                    rid = resp.get("id")
+                    if rid == 1:
                         entities_resp = resp
-                    elif resp.get("id") == 2 and resp.get("type") == "result":
+                    elif rid == 2:
                         areas_resp = resp
+                    elif rid == 3:
+                        devices_resp = resp
                         
                 area_mapping = {}
                 if areas_resp and areas_resp.get("success"):
                     for area in areas_resp["result"]:
                         area_mapping[area.get("area_id")] = area.get("name")
+
+                device_area_mapping = {}
+                if devices_resp and devices_resp.get("success"):
+                    for dev_item in devices_resp["result"]:
+                        did = dev_item.get("id")
+                        daid = dev_item.get("area_id")
+                        if did and daid:
+                            device_area_mapping[did] = daid
                         
                 exposed_entities = {}
                 if entities_resp and entities_resp.get("success"):
                     for entity in entities_resp["result"]:
+                        if entity.get("disabled_by"):
+                            continue
                         options = entity.get("options", {})
                         if options.get("conversation", {}).get("should_expose"):
                             eid = entity["entity_id"]
@@ -561,8 +576,8 @@ class HomeAssistantAPI:
                             combined_aliases = list(set(aliases + aliases_v2))
                             combined_aliases = [a for a in combined_aliases if a]
                             
-                            # Извлекаем комнату
-                            area_id = entity.get("area_id")
+                            # Извлекаем комнату (собственную или от родительского устройства)
+                            area_id = entity.get("area_id") or device_area_mapping.get(entity.get("device_id"))
                             room_name = area_mapping.get(area_id) if area_id else None
                             
                             exposed_entities[eid] = {
