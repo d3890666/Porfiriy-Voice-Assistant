@@ -43,6 +43,7 @@ from google.genai import types
 from phrase_manager import PhraseManager
 from device_manager import DeviceManager
 from mqtt_discovery import MQTTDiscoveryManager
+from presence_proxy import presence_proxy_singleton
 from web_server import WebServer
 from wakeword_engine import WakeWordEngine
 from telegram_gateway import TelegramBotGateway
@@ -2880,7 +2881,9 @@ async def main():
     )
     asyncio.create_task(quiet_mode_singleton.start())
     mqtt_manager = MQTTDiscoveryManager(device_manager, options)
+    presence_proxy_singleton.configure(db_singleton, ha_api, mqtt_manager)
     asyncio.create_task(mqtt_manager.start())
+    asyncio.create_task(presence_proxy_singleton.sync_all())
     
     # 3. Запуск Ingress Web Server (порт 8099)
     web_server = WebServer(

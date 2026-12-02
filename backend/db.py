@@ -439,6 +439,11 @@ class PorfiriyDB:
     # ------------------------------------------------------------------
     # Users & Channels
     # ------------------------------------------------------------------
+    @staticmethod
+    def sanitize_presence_slug(user_id: str) -> str:
+        slug = re.sub(r"[^a-z0-9_]+", "_", (user_id or "").strip().lower()).strip("_")
+        return slug or "user"
+
     def _row_to_user(self, conn: sqlite3.Connection, row: sqlite3.Row) -> Dict[str, Any]:
         uid = row["id"]
         ch_rows = conn.execute(
@@ -447,7 +452,13 @@ class PorfiriyDB:
         ).fetchall()
         channels = [dict(c) for c in ch_rows]
         tg_chat = next((c["channel_value"] for c in channels if c["channel_type"] == "telegram_chat"), "")
-        ha_tracker = next((c["channel_value"] for c in channels if c["channel_type"] == "ha_tracker"), "")
+        ha_trackers = [
+            c["channel_value"].strip()
+            for c in channels
+            if c["channel_type"] == "ha_tracker" and (c.get("channel_value") or "").strip()
+        ]
+        ha_tracker = ha_trackers[0] if ha_trackers else ""
+        virtual_tracker = f"device_tracker.porfiriy_presence_{self.sanitize_presence_slug(uid)}"
         acc_count = conn.execute(
             "SELECT COUNT(*) FROM provider_accounts WHERE owner_user_id = ?", (uid,)
         ).fetchone()[0]
@@ -463,6 +474,8 @@ class PorfiriyDB:
             "is_active": bool(row["is_active"]),
             "telegram_chat_id": tg_chat,
             "ha_tracker_entity": ha_tracker,
+            "ha_trackers": ha_trackers,
+            "virtual_tracker_entity": virtual_tracker,
             "channels": channels,
             "linked_accounts_count": int(acc_count),
             "memory_items_count": int(mem_count),
@@ -505,6 +518,7 @@ class PorfiriyDB:
         persona_notes: str = "",
         telegram_chat_id: Optional[str] = None,
         ha_tracker_entity: Optional[str] = None,
+        ha_trackers: Optional[List[str]] = None,
         is_active: bool = True,
     ) -> Dict[str, Any]:
         clean_name = (name or "").strip()
@@ -553,8 +567,34 @@ class PorfiriyDB:
                             (uid, tg_val),
                         )
 
-                if ha_tracker_entity is not None:
+                if ha_trackers is not None:
+                    seen_tr = set()
+                    clean_trackers: List[str] = []
+                    for raw_tr in ha_trackers:
+                        tr_val = str(raw_tr or "").strip()
+                        if (
+                            tr_val
+                            and not tr_val.startswith("device_tracker.porfiriy_presence_")
+                            and tr_val not in seen_tr
+                        ):
+                            seen_tr.add(tr_val)
+                            clean_trackers.append(tr_val)
+                    conn.execute(
+                        "DELETE FROM user_channels WHERE user_id = ? AND channel_type = 'ha_tracker'",
+                        (uid,),
+                    )
+                    for idx, tr_val in enumerate(clean_trackers):
+                        conn.execute(
+                            """
+                            INSERT INTO user_channels(user_id, channel_type, channel_value, label, is_primary)
+                            VALUES (?, 'ha_tracker', ?, 'HA трекер присутствия', ?)
+                            """,
+                            (uid, tr_val, 1 if idx == 0 else 0),
+                        )
+                elif ha_tracker_entity is not None:
                     tr_val = str(ha_tracker_entity).strip()
+                    if tr_val.startswith("device_tracker.porfiriy_presence_"):
+                        tr_val = ""
                     conn.execute(
                         "DELETE FROM user_channels WHERE user_id = ? AND channel_type = 'ha_tracker'",
                         (uid,),
@@ -639,8 +679,8 @@ class PorfiriyDB:
                     details.append(f"notes='{u['persona_notes']}'")
                 if u["telegram_chat_id"]:
                     details.append("telegram_chat=configured")
-                if u.get("ha_tracker_entity"):
-                    details.append(f"ha_tracker={u['ha_tracker_entity']}")
+                if u.get("ha_trackers"):
+                    details.append(f"ha_tracker={u['virtual_tracker_entity']}")
                 lines.append(f"- {u['name']} (user_id='{u['id']}'): {', '.join(details)}.")
             if family_ch.get("telegram_chat"):
                 lines.append("- Family group Telegram chat (target='family'): configured.")
@@ -666,8 +706,8 @@ class PorfiriyDB:
                 details.append(f"notes='{u['persona_notes']}'")
             if u["telegram_chat_id"]:
                 details.append("telegram_chat=configured")
-            if u.get("ha_tracker_entity"):
-                details.append(f"ha_tracker={u['ha_tracker_entity']}")
+            if u.get("ha_trackers"):
+                details.append(f"ha_tracker={u['virtual_tracker_entity']}")
             lines.append(f"- {u['name']} (user_id='{u['id']}'): {', '.join(details)}.")
 
         if family_ch.get("telegram_chat"):

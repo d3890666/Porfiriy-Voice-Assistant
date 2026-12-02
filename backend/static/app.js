@@ -3469,6 +3469,30 @@ function renderUsersGrid() {
         })()}
         ${u.voice_notes ? `<div class="user-card-meta"><strong>🎙️ Голос:</strong> ${escapeHtml(u.voice_notes)}</div>` : ''}
         ${u.persona_notes ? `<div class="user-card-meta"><strong>📝 Заметки:</strong> ${escapeHtml(u.persona_notes)}</div>` : ''}
+        ${(() => {
+          const trackers = Array.isArray(u.ha_trackers) ? u.ha_trackers : [];
+          const vEnt = u.virtual_tracker_entity || `device_tracker.porfiriy_presence_${u.id}`;
+          const pState = u.presence_state || 'unconfigured';
+          const badge = !trackers.length
+            ? '<span class="p2-chip p2-chip-muted">📍 Трекер не привязан</span>'
+            : (pState === 'home'
+              ? '<span class="p2-chip p2-chip-ok">🟢 Дома</span>'
+              : '<span class="p2-chip p2-chip-muted">⚪ Не дома</span>');
+          const srcHtml = trackers.length
+            ? `<div style="font-size:11px; color:#8b949e; margin-top:4px;">Источники: ${trackers.map(t => `<code>${escapeHtml(t)}</code>`).join(', ')}</div>`
+            : '';
+          return `
+            <div style="margin:6px 0 4px;">
+              <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                ${badge}
+                <button type="button" class="btn btn-secondary btn-sm" style="font-size:11px; padding:2px 7px;" onclick="copyUserTrackerEntity('${escapeHtml(vEnt)}')" title="Скопировать entity_id виртуального трекера для автоматизаций HA">
+                  📋 <code>${escapeHtml(vEnt)}</code>
+                </button>
+              </div>
+              ${srcHtml}
+            </div>
+          `;
+        })()}
         <div class="user-card-chips">
           ${tgText}
           <span class="p2-chip">🔌 Аккаунтов: ${Number(u.linked_accounts_count || 0)}</span>
@@ -3500,6 +3524,92 @@ async function saveFamilyChannels() {
 }
 window.saveFamilyChannels = saveFamilyChannels;
 
+let porfiriyHaTrackers = [];
+let _editingUserTrackers = [];
+
+function copyUserTrackerEntity(entityId) {
+  if (!entityId) return;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(entityId).then(() => showToast(`Скопировано: ${entityId}`)).catch(() => showToast(entityId));
+  } else {
+    showToast(entityId);
+  }
+}
+window.copyUserTrackerEntity = copyUserTrackerEntity;
+
+async function loadHaTrackers(forceRefresh) {
+  const sel = document.getElementById('user-edit-tracker-select');
+  if (porfiriyHaTrackers.length && !forceRefresh) {
+    renderHaTrackerSelectOptions();
+    return;
+  }
+  if (sel) sel.innerHTML = '<option value="">Загрузка трекеров HA...</option>';
+  try {
+    const res = await fetch(`${API_BASE}/api/ha/trackers`);
+    const data = await res.json();
+    if (data.success && Array.isArray(data.trackers)) {
+      porfiriyHaTrackers = data.trackers;
+    }
+  } catch (e) {
+    // ignore
+  }
+  renderHaTrackerSelectOptions();
+}
+window.loadHaTrackers = loadHaTrackers;
+
+function renderHaTrackerSelectOptions() {
+  const sel = document.getElementById('user-edit-tracker-select');
+  if (!sel) return;
+  if (!porfiriyHaTrackers.length) {
+    sel.innerHTML = '<option value="">Нет доступных трекеров в HA</option>';
+    return;
+  }
+  sel.innerHTML = '<option value="">— Выберите трекер (device_tracker / person) —</option>' + porfiriyHaTrackers.map(t => {
+    const stIcon = t.state === 'home' || t.state === 'on' ? '🟢' : (t.state === 'unavailable' ? '⚠️' : '⚪');
+    return `<option value="${escapeHtml(t.entity_id)}">${stIcon} ${escapeHtml(t.name)} (${escapeHtml(t.entity_id)}) [${escapeHtml(t.state)}]</option>`;
+  }).join('');
+}
+
+function renderUserModalTrackers() {
+  const box = document.getElementById('user-edit-trackers-chips');
+  if (!box) return;
+  if (!_editingUserTrackers.length) {
+    box.innerHTML = '<span style="font-size:12px; color:#8b949e;">Трекеры не выбраны (можно добавить один или несколько — например, телефон + часы).</span>';
+    return;
+  }
+  box.innerHTML = _editingUserTrackers.map(eid => {
+    const meta = porfiriyHaTrackers.find(t => t.entity_id === eid);
+    const label = meta ? `${meta.name} (${eid})` : eid;
+    return `
+      <span class="p2-chip p2-chip-ok" style="display:inline-flex; align-items:center; gap:4px;">
+        📍 ${escapeHtml(label)}
+        <button type="button" onclick="removeTrackerFromUserModal('${escapeHtml(eid).replace(/'/g, "\\'")}')" style="border:none; background:none; color:#fca5a5; cursor:pointer; padding:0 2px; font-weight:bold;">×</button>
+      </span>
+    `;
+  }).join('');
+}
+
+function addTrackerToUserModal() {
+  const sel = document.getElementById('user-edit-tracker-select');
+  const val = (sel?.value || '').trim();
+  if (!val) {
+    showToast('Выберите трекер из списка', true);
+    return;
+  }
+  if (!_editingUserTrackers.includes(val)) {
+    _editingUserTrackers.push(val);
+    renderUserModalTrackers();
+  }
+  if (sel) sel.value = '';
+}
+window.addTrackerToUserModal = addTrackerToUserModal;
+
+function removeTrackerFromUserModal(entityId) {
+  _editingUserTrackers = _editingUserTrackers.filter(x => x !== entityId);
+  renderUserModalTrackers();
+}
+window.removeTrackerFromUserModal = removeTrackerFromUserModal;
+
 function openUserModal(userId) {
   const modal = document.getElementById('modal-user-edit');
   if (!modal) return;
@@ -3511,7 +3621,17 @@ function openUserModal(userId) {
   document.getElementById('user-edit-voice').value = existing ? (existing.voice_notes || '') : '';
   document.getElementById('user-edit-persona').value = existing ? (existing.persona_notes || '') : '';
   document.getElementById('user-edit-tg').value = existing ? (existing.telegram_chat_id || '') : '';
+  _editingUserTrackers = existing && Array.isArray(existing.ha_trackers)
+    ? [...existing.ha_trackers]
+    : (existing && existing.ha_tracker_entity ? [existing.ha_tracker_entity] : []);
+  const hintEl = document.getElementById('user-edit-virtual-hint');
+  if (hintEl) {
+    const vEnt = existing ? (existing.virtual_tracker_entity || `device_tracker.porfiriy_presence_${existing.id}`) : 'device_tracker.porfiriy_presence_<id>';
+    hintEl.innerHTML = `Постоянный виртуальный трекер для автоматизаций HA и планировщика: <code>${escapeHtml(vEnt)}</code> (дома, если хотя бы один выбранный трекер дома).`;
+  }
+  renderUserModalTrackers();
   modal.style.display = 'flex';
+  loadHaTrackers(false).then(() => renderUserModalTrackers());
 }
 window.openUserModal = openUserModal;
 
@@ -3536,7 +3656,15 @@ async function submitUserModal() {
     const res = await fetch(`${API_BASE}/api/users`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: id || undefined, name, gender, voice_notes, persona_notes, telegram_chat_id })
+      body: JSON.stringify({
+        id: id || undefined,
+        name,
+        gender,
+        voice_notes,
+        persona_notes,
+        telegram_chat_id,
+        ha_trackers: _editingUserTrackers
+      })
     });
     const data = await res.json();
     if (data.success) {

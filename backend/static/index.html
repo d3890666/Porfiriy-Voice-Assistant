@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Порфирий — Управление парком колонок</title>
-  <link rel="stylesheet" href="static/style.css?v=0.0.245">
+  <link rel="stylesheet" href="static/style.css?v=0.0.246">
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -20,7 +20,7 @@
         </div>
         <div>
           <h1 class="brand-title">ПОРФИРИЙ</h1>
-          <p class="brand-subtitle">Голосовой алгоритмический следователь • <span id="app-version">v0.0.245</span></p>
+          <p class="brand-subtitle">Голосовой алгоритмический следователь • <span id="app-version">v0.0.246</span></p>
         </div>
       </div>
       
@@ -1218,6 +1218,18 @@
           <label for="user-edit-tg">Личный Telegram Chat ID (куда слать рецепты/ссылки)</label>
           <input type="text" id="user-edit-tg" placeholder="Например: 123456789">
         </div>
+        <div class="form-group" style="margin: 0;">
+          <label>📍 Трекеры присутствия HA (проксируются в единый <code>home</code> / <code>not_home</code>)</label>
+          <div id="user-edit-trackers-chips" style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:6px;"></div>
+          <div style="display:flex; gap:6px; align-items:center;">
+            <select id="user-edit-tracker-select" style="flex:1;">
+              <option value="">Загрузка трекеров HA...</option>
+            </select>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="addTrackerToUserModal()">+ Добавить</button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="loadHaTrackers(true)" title="Обновить список трекеров из HA">🔄</button>
+          </div>
+          <small id="user-edit-virtual-hint" style="display:block; margin-top:4px; color:#8b949e; font-size:11px;"></small>
+        </div>
       </div>
       <div class="p2-modal-footer">
         <button type="button" class="btn btn-secondary" onclick="closeUserModal()">Отмена</button>
@@ -1394,6 +1406,6 @@
 
   <div id="toast" class="toast">Успешно обновлено</div>
 
-  <script src="static/app.js?v=0.0.245"></script>
+  <script src="static/app.js?v=0.0.246"></script>
 </body>
 </html>

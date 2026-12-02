@@ -16,9 +16,24 @@ class MQTTDiscoveryManager:
         self.client: Optional[mqtt.Client] = None
         self.is_connected = False
         self.loop = None
+        self._on_connect_callbacks = []
         
         # Подписываемся на события менеджера устройств
         self.device_manager.add_subscriber(self._on_device_event)
+
+    def add_on_connect_callback(self, cb) -> None:
+        if cb and cb not in self._on_connect_callbacks:
+            self._on_connect_callbacks.append(cb)
+
+    def publish_raw(self, topic: str, payload: str, retain: bool = True) -> bool:
+        if not self.is_connected or not self.client:
+            return False
+        try:
+            self.client.publish(topic, payload, retain=retain)
+            return True
+        except Exception as e:
+            logger.warning(f"MQTT publish_raw failed ({topic}): {e}")
+            return False
 
     def _resolve_broker_config(self):
         """Определяет параметры подключения к MQTT брокеру."""
@@ -84,6 +99,15 @@ class MQTTDiscoveryManager:
             # Подписываемся на команды управления колонками (не на state-топики)
             self.client.subscribe("porfiriy/+/set/#")
             self.client.subscribe("porfiriy/+/media/command")
+            if self.loop:
+                for cb in list(self._on_connect_callbacks):
+                    try:
+                        if asyncio.iscoroutinefunction(cb):
+                            asyncio.run_coroutine_threadsafe(cb(), self.loop)
+                        else:
+                            self.loop.call_soon_threadsafe(cb)
+                    except Exception as e_cb:
+                        logger.warning(f"MQTT on_connect callback error: {e_cb}")
         else:
             logger.warning(f"MQTT connect failed with result code: {rc}")
 

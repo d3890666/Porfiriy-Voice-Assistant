@@ -34,6 +34,11 @@ except ImportError:
     from station_ducking import StationDuckingManager
 
 try:
+    from .presence_proxy import presence_proxy_singleton
+except ImportError:
+    from presence_proxy import presence_proxy_singleton
+
+try:
     from .quiet_mode import quiet_mode_singleton
 except ImportError:
     from quiet_mode import quiet_mode_singleton
@@ -171,6 +176,7 @@ class WebServer:
         # Пользователи, семейные каналы, плагины/MCP и аудит вызовов (Porfiriy 2.0)
         self.app.router.add_get("/api/users", self.handle_get_users)
         self.app.router.add_post("/api/users", self.handle_save_user)
+        self.app.router.add_get("/api/ha/trackers", self.handle_get_ha_trackers)
         self.app.router.add_delete("/api/users/{user_id}", self.handle_delete_user)
         self.app.router.add_get("/api/users/{user_id}/photos", self.handle_get_user_photos)
         self.app.router.add_post("/api/users/{user_id}/photos", self.handle_upload_user_photo)
@@ -1095,6 +1101,11 @@ class WebServer:
         except Exception as e:
             logger.warning(f"[QUIET] HA state hook error for {entity_id}: {e}")
 
+        try:
+            await presence_proxy_singleton.on_ha_state_changed(entity_id, new_state, old_state)
+        except Exception as e:
+            logger.warning(f"[PRESENCE] HA state hook error for {entity_id}: {e}")
+
         if new_state != "playing":
             return
 
@@ -1386,6 +1397,38 @@ class WebServer:
     # ------------------------------------------------------------------
     # Porfiriy 2.0: Пользователи, семейные каналы, плагины/MCP, аудит
     # ------------------------------------------------------------------
+    async def handle_get_ha_trackers(self, request):
+        if not self.ha_api:
+            return web.json_response({"success": True, "trackers": []})
+        try:
+            states = await self.ha_api.get_states()
+            trackers = []
+            for st in states:
+                if not isinstance(st, dict):
+                    continue
+                eid = str(st.get("entity_id") or "").strip()
+                if not eid or eid.startswith("device_tracker.porfiriy_presence_"):
+                    continue
+                domain = eid.split(".", 1)[0]
+                attrs = st.get("attributes") or {}
+                dclass = str(attrs.get("device_class") or "").lower()
+                if domain in ("device_tracker", "person") or (
+                    domain == "binary_sensor" and dclass in ("presence", "occupancy", "connectivity")
+                ):
+                    fname = str(attrs.get("friendly_name") or eid).strip()
+                    trackers.append({
+                        "entity_id": eid,
+                        "name": fname,
+                        "domain": domain,
+                        "state": str(st.get("state") or "unknown"),
+                        "source_type": str(attrs.get("source_type") or ""),
+                    })
+            domain_rank = {"device_tracker": 0, "person": 1, "binary_sensor": 2}
+            trackers.sort(key=lambda x: (domain_rank.get(x["domain"], 9), x["name"].lower(), x["entity_id"]))
+            return web.json_response({"success": True, "trackers": trackers})
+        except Exception as e:
+            return web.json_response({"success": False, "error": str(e), "trackers": []}, status=500)
+
     async def handle_get_users(self, request):
         from media_utils import list_user_photos
         from voiceprint import voiceprint_singleton
@@ -1393,6 +1436,9 @@ class WebServer:
         for u in users:
             u["photos"] = list_user_photos(u.get("id", ""))
             u["voice_samples"] = voiceprint_singleton.list_user_samples(u.get("id", ""))
+            pres = presence_proxy_singleton.get_user_presence(u)
+            u["presence_state"] = pres.get("state", "unconfigured")
+            u["presence_source_states"] = pres.get("source_states", {})
         return web.json_response({
             "success": True,
             "voiceprint_ready": voiceprint_singleton.is_model_ready(),
@@ -1406,6 +1452,7 @@ class WebServer:
         except Exception:
             return web.json_response({"success": False, "error": "Invalid JSON"}, status=400)
         try:
+            raw_trackers = data.get("ha_trackers") if isinstance(data.get("ha_trackers"), list) else None
             user = db_singleton.upsert_user(
                 user_id=data.get("id"),
                 name=str(data.get("name") or ""),
@@ -1414,8 +1461,13 @@ class WebServer:
                 persona_notes=str(data.get("persona_notes") or ""),
                 telegram_chat_id=data.get("telegram_chat_id"),
                 ha_tracker_entity=data.get("ha_tracker_entity"),
+                ha_trackers=raw_trackers,
                 is_active=bool(data.get("is_active", True)),
             )
+            await presence_proxy_singleton.sync_all(force_publish=True)
+            pres = presence_proxy_singleton.get_user_presence(user)
+            user["presence_state"] = pres.get("state", "unconfigured")
+            user["presence_source_states"] = pres.get("source_states", {})
             return web.json_response({"success": True, "user": user})
         except ValueError as e:
             return web.json_response({"success": False, "error": str(e)}, status=400)
@@ -1428,6 +1480,8 @@ class WebServer:
             deleted = db_singleton.delete_user(uid)
             if not deleted:
                 return web.json_response({"success": False, "error": "Пользователь не найден"}, status=404)
+            presence_proxy_singleton.remove_user_discovery(uid)
+            await presence_proxy_singleton.sync_all()
             return web.json_response({"success": True})
         except Exception as e:
             return web.json_response({"success": False, "error": str(e)}, status=500)
