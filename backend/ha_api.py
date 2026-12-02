@@ -842,7 +842,11 @@ class HomeAssistantAPI:
                         target_set.add(stem)
                     break
 
-    async def start_state_listener(self, on_state_changed: Callable[[str, str, str], Any]):
+    async def start_state_listener(
+        self,
+        on_state_changed: Callable[[str, str, str], Any],
+        on_connected: Optional[Callable[[], Any]] = None,
+    ):
         """
         Подключается к WebSocket Home Assistant и слушает события state_changed.
         Вызывает on_state_changed(entity_id, new_state, old_state) при любых изменениях.
@@ -869,13 +873,21 @@ class HomeAssistantAPI:
                         continue
 
                     logger.info("[HA WS] Subscribed to Home Assistant state_changed events")
+                    if on_connected is not None:
+                        try:
+                            c_res = on_connected()
+                            if asyncio.iscoroutine(c_res):
+                                asyncio.create_task(c_res)
+                        except Exception as e_oc:
+                            logger.debug(f"[HA WS] on_connected callback error: {e_oc}")
+
                     while True:
                         msg_str = await ws.recv()
                         msg = json.loads(msg_str)
                         if msg.get("type") == "event":
                             evt_data = msg.get("event", {}).get("data", {})
                             eid = evt_data.get("entity_id", "")
-                            if eid.startswith("media_player."):
+                            if eid:
                                 new_st = (evt_data.get("new_state") or {}).get("state", "")
                                 old_st = (evt_data.get("old_state") or {}).get("state", "")
                                 if new_st and new_st != old_st:

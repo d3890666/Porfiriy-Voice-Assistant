@@ -1138,9 +1138,14 @@ class WebServer:
             except Exception as e:
                 logger.error(f"Failed to start OpenAI API site on port {openai_port}: {e}")
 
-        # Подписка на события Home Assistant для взаимного исключения AirPlay и Squeezelite
+        # Подписка на события Home Assistant (планировщик, прокси присутствия, ночной режим, AirPlay/Squeezelite)
         if self.ha_api:
-            asyncio.create_task(self.ha_api.start_state_listener(self._on_ha_state_changed))
+            asyncio.create_task(
+                self.ha_api.start_state_listener(
+                    self._on_ha_state_changed,
+                    on_connected=lambda: presence_proxy_singleton.sync_all(force_publish=True),
+                )
+            )
 
         # Запуск SSDP сервера обнаружения DLNA медиаплееров
         asyncio.create_task(self.dlna_manager.start_ssdp())
