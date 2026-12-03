@@ -143,7 +143,7 @@ class PhraseManager:
                 with open(self.manifest_path, "r", encoding="utf-8") as f:
                     manifest = json.load(f)
                 if manifest.get("persona_hash") == curr_hash:
-                    if self.load_from_cache():
+                    if self.is_ready or self.load_from_cache():
                         if len(self.phrases.get("thinking", [])) >= 8:
                             return
                         logger.info(

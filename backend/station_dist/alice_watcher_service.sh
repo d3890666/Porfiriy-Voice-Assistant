@@ -127,8 +127,23 @@ run_watcher() {
     # и не мешает AirPlay во время 6-секундного окна постановки Squeezelite на паузу.
     (
         sq_prev=0
+        log_chk=0
         while true; do
             sleep 1
+            log_chk=$((log_chk + 1))
+            if [ "$log_chk" -ge 60 ]; then
+                log_chk=0
+                if [ -f /tmp/station-airplay.log ]; then
+                    sz=$(wc -c < /tmp/station-airplay.log 2>/dev/null || echo 0)
+                    case "$sz" in *[!0-9]*|"") sz=0 ;; esac
+                    [ "$sz" -gt 1048576 ] && : > /tmp/station-airplay.log
+                fi
+                if [ -f /tmp/porfiriy-stationd.log ]; then
+                    sz2=$(wc -c < /tmp/porfiriy-stationd.log 2>/dev/null || echo 0)
+                    case "$sz2" in *[!0-9]*|"") sz2=0 ;; esac
+                    [ "$sz2" -gt 2097152 ] && : > /tmp/porfiriy-stationd.log
+                fi
+            fi
             sq_now=0
             sq_pid=$(cat /data/opt/squeezelite/squeezelite.pid 2>/dev/null || true)
             if [ -n "$sq_pid" ] && [ -d "/proc/$sq_pid/fd" ]; then

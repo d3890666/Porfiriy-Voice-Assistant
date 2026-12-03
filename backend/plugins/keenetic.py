@@ -24,6 +24,56 @@ logger = logging.getLogger("plugin.keenetic")
 DEFAULT_GEOSITE_URL = "https://raw.githubusercontent.com/v2fly/domain-list-community/master/data/{name}"
 DEFAULT_GEOIP_URL = "http://ip-api.com/json/{query}?fields=status,message,country,isp,org,as,query"
 
+# Локальные курируемые пулы для популярных сервисов, отсутствующих в v2fly geosite по прямому имени
+_GEMINI_AI_DOMAINS: List[str] = [
+    "gemini.google.com",
+    "aistudio.google.com",
+    "generativelanguage.googleapis.com",
+    "makersuite.google.com",
+    "alkalimakersuite-pa.clients6.google.com",
+    "notebooklm.google.com",
+    "notebooklm.google",
+    "notebook.google",
+    "aisandbox-pa.googleapis.com",
+    "deepmind.google",
+    "labs.google",
+]
+_OPENAI_DOMAINS: List[str] = [
+    "openai.com",
+    "chatgpt.com",
+    "chat.openai.com",
+    "api.openai.com",
+    "auth.openai.com",
+    "auth0.openai.com",
+    "oaistatic.com",
+    "oaiusercontent.com",
+]
+_ANTHROPIC_DOMAINS: List[str] = [
+    "claude.ai",
+    "anthropic.com",
+    "api.anthropic.com",
+    "console.anthropic.com",
+]
+
+CURATED_AI_POOLS: Dict[str, List[str]] = {
+    "gemini": _GEMINI_AI_DOMAINS,
+    "google-ai": _GEMINI_AI_DOMAINS,
+    "google_ai": _GEMINI_AI_DOMAINS,
+    "google-gemini": _GEMINI_AI_DOMAINS,
+    "google_gemini": _GEMINI_AI_DOMAINS,
+    "notebooklm": _GEMINI_AI_DOMAINS,
+    "notebook": _GEMINI_AI_DOMAINS,
+    "openai": _OPENAI_DOMAINS,
+    "chatgpt": _OPENAI_DOMAINS,
+    "claude": _ANTHROPIC_DOMAINS,
+    "anthropic": _ANTHROPIC_DOMAINS,
+}
+
+
+class GeoSiteNotFoundError(RuntimeError):
+    """GeoSite slug не найден на удалённом источнике (HTTP 404)."""
+    pass
+
 # Наиболее распространённые составные публичные суффиксы второго уровня (eTLD+1)
 TWO_PART_SUFFIXES: Set[str] = {
     "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "net.uk",
@@ -400,12 +450,17 @@ class KeeneticPlugin(PorfiriyPlugin):
             return []
         visited.add(slug)
 
+        if slug in CURATED_AI_POOLS:
+            return list(CURATED_AI_POOLS[slug])
+
         url = url_template.format(name=slug)
         raw_text = ""
         async with aiohttp.ClientSession() as sess:
             async with sess.get(url, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+                if resp.status == 404:
+                    raise GeoSiteNotFoundError(f"GeoSite '{slug}' не найден (HTTP 404)")
                 if resp.status != 200:
-                    raise RuntimeError(f"GeoSite '{slug}' не найден (HTTP {resp.status})")
+                    raise RuntimeError(f"GeoSite '{slug}' недоступен (HTTP {resp.status})")
                 raw_text = await resp.text()
 
         collected: List[str] = []
@@ -646,7 +701,19 @@ class KeeneticPlugin(PorfiriyPlugin):
                 }
 
             geosite_tpl = str(cfg.get("geosite_url_template") or DEFAULT_GEOSITE_URL)
-            domains = await self._fetch_geosite_domains(geosite_tpl, query)
+            try:
+                domains = await self._fetch_geosite_domains(geosite_tpl, query)
+            except GeoSiteNotFoundError:
+                return {
+                    "status": "not_found",
+                    "mode": "geosite",
+                    "slug": query,
+                    "message": (
+                        f"Пул GeoSite '{query}' не найден. Попробуйте один из встроенных алиасов "
+                        f"({', '.join(sorted(CURATED_AI_POOLS.keys()))}) или передайте конкретные домены в keenetic_add_domains."
+                    ),
+                    "available_aliases": sorted(CURATED_AI_POOLS.keys()),
+                }
             new_list: List[str] = []
             already_list: List[Dict[str, Any]] = []
             for d in domains:

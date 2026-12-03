@@ -1346,6 +1346,25 @@ class TelegramBotGateway:
             try:
                 await _run_tg_live(payload_turns, system_prompt)
             except Exception as e:
+                def _is_quota_error(err: Exception) -> bool:
+                    msg = str(err or "").lower()
+                    return (
+                        "exceeded your current quota" in msg
+                        or "resource_exhausted" in msg
+                        or ("quota" in msg and ("1011" in msg or "429" in msg or "billing" in msg))
+                    )
+
+                if _is_quota_error(e):
+                    await self._delete_tg_msg(http_sess, bot_token, chat_id, status_msg_id)
+                    logger.error(f"[TG-GW] Gemini API quota exceeded for chat_id={chat_id}: {e}")
+                    await self._send_tg_text(
+                        http_sess,
+                        bot_token,
+                        chat_id,
+                        "Превышена квота Gemini API — проверьте биллинг и лимиты или повторите запрос позже.",
+                    )
+                    return
+
                 retried_ok = False
                 if len(payload_turns) > 1 and thread_msgs:
                     logger.warning(f"[TG-GW] Native multi-turn Live failed ({e}), retrying with text-context fallback...")
@@ -1362,7 +1381,7 @@ class TelegramBotGateway:
                     except Exception as e2:
                         e = e2
 
-                if not retried_ok and fallback_model and fallback_model != model:
+                if not retried_ok and not _is_quota_error(e) and fallback_model and fallback_model != model:
                     logger.warning(f"[TG-GW] [LIVE-FALLBACK] Switching to fallback Live model: {fallback_model} (primary failed: {e})")
                     try:
                         await _run_tg_live(payload_turns, system_prompt, model_override=fallback_model)

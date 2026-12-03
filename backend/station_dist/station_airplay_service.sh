@@ -52,10 +52,13 @@ case "${1:-status}" in
   fi
   # A failing library/config preflight must fail start before reporting a PID.
   "$binary" -check -name "$name" -interface "$iface" -device "$device" -aplay "$aplay" -data-dir "$base/state"
-  nohup "$binary" -name "$name" -interface "$iface" -device "$device" -aplay "$aplay" -data-dir "$base/state" </dev/null >>"$base/receiver.log" 2>&1 &
+  rm -f "$base/receiver.log"
+  : > /tmp/station-airplay.log
+  ln -sf /tmp/station-airplay.log "$base/receiver.log"
+  nohup "$binary" -name "$name" -interface "$iface" -device "$device" -aplay "$aplay" -data-dir "$base/state" </dev/null >>"/tmp/station-airplay.log" 2>&1 &
   pid=$!;printf "%s\n" "$pid" >"$pidfile"
   sleep 1
-  if ! running; then rm -f "$pidfile";tail -12 "$base/receiver.log" >&2;exit 1;fi
+  if ! running; then rm -f "$pidfile";tail -12 "/tmp/station-airplay.log" >&2;exit 1;fi
   echo "Station AirPlay running ($pid)"
   ;;
  stop)

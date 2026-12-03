@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import datetime
+import hashlib
 import logging
 import re
 import time
@@ -31,6 +33,8 @@ class TelegramUserbotPlugin(PorfiriyPlugin):
 
     provider_id = "builtin.telegram_userbot"
     _pending_auth: Dict[str, Dict[str, Any]] = {}
+    _client_pool: Dict[str, Dict[str, Any]] = {}
+    _IDLE_TTL_S: float = 120.0
 
     def get_tool_specs(self, db: Any, provider: Dict[str, Any]) -> List[Dict[str, Any]]:
         return [
@@ -283,8 +287,53 @@ class TelegramUserbotPlugin(PorfiriyPlugin):
                 matched.append(a)
         return matched
 
-    @staticmethod
-    async def _with_client(acc: Dict[str, Any], db: Any, fn):
+    @classmethod
+    def _schedule_idle_disconnect(cls, acc_id: str, entry: Dict[str, Any]) -> None:
+        old_task = entry.get("idle_task")
+        if old_task and not old_task.done():
+            old_task.cancel()
+
+        async def _idle_close() -> None:
+            try:
+                await asyncio.sleep(cls._IDLE_TTL_S)
+                lock = entry.get("lock")
+                if lock is None:
+                    return
+                async with lock:
+                    if time.monotonic() - entry.get("last_used", 0.0) < cls._IDLE_TTL_S - 1.0:
+                        return
+                    cur = cls._client_pool.get(acc_id)
+                    if cur is entry:
+                        cls._client_pool.pop(acc_id, None)
+                    client = entry.get("client")
+                    if client:
+                        try:
+                            if client.is_connected():
+                                await client.disconnect()
+                        except Exception:
+                            pass
+            except asyncio.CancelledError:
+                pass
+
+        entry["idle_task"] = asyncio.create_task(_idle_close())
+
+    @classmethod
+    async def _drop_pooled_client(cls, acc_id: str) -> None:
+        entry = cls._client_pool.pop(acc_id, None)
+        if not entry:
+            return
+        idle_t = entry.get("idle_task")
+        if idle_t and not idle_t.done():
+            idle_t.cancel()
+        client = entry.get("client")
+        if client:
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
+
+    @classmethod
+    async def _with_client(cls, acc: Dict[str, Any], db: Any, fn):
         creds = acc.get("credentials") or {}
         try:
             api_id = int(str(creds.get("api_id") or "").strip())
@@ -295,18 +344,44 @@ class TelegramUserbotPlugin(PorfiriyPlugin):
         if not session_str:
             return {"error": f"Аккаунт {acc.get('label')} не авторизован"}
 
-        client = TelegramClient(StringSession(session_str), api_id, api_hash)
-        try:
-            await client.connect()
-            if not await client.is_user_authorized():
-                db.update_provider_account_status(acc["id"], "error", "Сессия Telegram отозвана или истекла")
-                return {"error": f"Сессия аккаунта {acc.get('label')} устарела — авторизуйтесь заново в Web UI"}
-            return await fn(client)
-        finally:
+        acc_id = str(acc.get("id") or f"{api_id}:{acc.get('label')}")
+        cred_sig = hashlib.sha256(f"{api_id}:{api_hash}:{session_str}".encode("utf-8")).hexdigest()
+
+        entry = cls._client_pool.get(acc_id)
+        if entry and entry.get("cred_sig") != cred_sig:
+            await cls._drop_pooled_client(acc_id)
+            entry = None
+
+        if entry is None:
+            entry = {
+                "client": TelegramClient(StringSession(session_str), api_id, api_hash),
+                "lock": asyncio.Lock(),
+                "cred_sig": cred_sig,
+                "last_used": time.monotonic(),
+                "idle_task": None,
+            }
+            cls._client_pool[acc_id] = entry
+
+        async with entry["lock"]:
+            old_idle = entry.get("idle_task")
+            if old_idle and not old_idle.done():
+                old_idle.cancel()
+            client = entry["client"]
             try:
-                await client.disconnect()
+                if not client.is_connected():
+                    await client.connect()
+                if not await client.is_user_authorized():
+                    db.update_provider_account_status(acc["id"], "error", "Сессия Telegram отозвана или истекла")
+                    await cls._drop_pooled_client(acc_id)
+                    return {"error": f"Сессия аккаунта {acc.get('label')} устарела — авторизуйтесь заново в Web UI"}
+                entry["last_used"] = time.monotonic()
+                res = await fn(client)
+                entry["last_used"] = time.monotonic()
+                cls._schedule_idle_disconnect(acc_id, entry)
+                return res
             except Exception:
-                pass
+                await cls._drop_pooled_client(acc_id)
+                raise
 
     @staticmethod
     def _dialog_matches(title: str, uname: str, q: str, q_tokens: List[str]) -> int:

@@ -224,10 +224,12 @@ class DeviceManager:
                     pass
             self.active_sockets[clean_mac] = ws
             # Автоматически отправляем сохраненный на сервере конфиг на устройство при подключении
-            cfg_to_send = dict(dev["config"])
-            if dev.get("device_type") == "esp32":
-                cfg_to_send["speaker_volume"] = 1.0  # На ESP32 держим 1.0, чтобы не было двойного затухания
-            asyncio.create_task(self.send_command(clean_mac, {"type": "set_config", "config": cfg_to_send}))
+            # (для yandex_station актуальный set_config с quiet-порогом отправляет handle_yandex_station_streamer)
+            if dev.get("device_type") != "yandex_station":
+                cfg_to_send = dict(dev["config"])
+                if dev.get("device_type") == "esp32":
+                    cfg_to_send["speaker_volume"] = 1.0  # На ESP32 держим 1.0, чтобы не было двойного затухания
+                asyncio.create_task(self.send_command(clean_mac, {"type": "set_config", "config": cfg_to_send}))
             
         self._save()
         self._notify("registered", dev)

@@ -1189,6 +1189,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
     utterance_saved = False
     session_task: Optional[asyncio.Task] = None
     eos_watchdog_task: Optional[asyncio.Task] = None
+    no_eos_watchdog_task: Optional[asyncio.Task] = None
     gemini_responded = False
     active_capture_id: Optional[str] = None
     active_capture_transcript: list[str] = []
@@ -1208,6 +1209,37 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
             eos_watchdog_task.cancel()
         eos_watchdog_task = None
 
+    def _cancel_no_eos_watchdog():
+        nonlocal no_eos_watchdog_task
+        if no_eos_watchdog_task and not no_eos_watchdog_task.done():
+            no_eos_watchdog_task.cancel()
+        no_eos_watchdog_task = None
+
+    def _start_no_eos_watchdog(expected_sid: int):
+        nonlocal no_eos_watchdog_task
+        _cancel_no_eos_watchdog()
+        dev_cfg_w = device_manager.get_device_config(client_mac)
+        wait_s = max(30.0, float(dev_cfg_w.get("max_utterance_s", 20)) + 10.0)
+
+        async def _no_eos_guard():
+            try:
+                await asyncio.sleep(wait_s)
+                if (
+                    expected_sid == session_seq
+                    and session_active
+                    and not gemini_responded
+                    and session_task
+                    and not session_task.done()
+                ):
+                    logger.warning(
+                        f"[YANDEX-WS] No end_of_speech within {wait_s:.0f}s for {client_mac}; closing stalled session."
+                    )
+                    session_task.cancel()
+            except asyncio.CancelledError:
+                pass
+
+        no_eos_watchdog_task = asyncio.create_task(_no_eos_guard())
+
     async def _send_json(payload: dict):
         try:
             await websocket.send(json.dumps(payload))
@@ -1221,6 +1253,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
         init_cfg["earcon_wake_preset"] = opts_init.get("earcon_wake_preset", "soft_chime")
         init_cfg["ww_threshold"] = quiet_mode_singleton.get_effective_ww_threshold(init_cfg, opts_init)
         await _send_json({"type": "set_config", "config": init_cfg})
+        quiet_mode_singleton.record_pushed_threshold(client_mac, init_cfg["ww_threshold"])
     except Exception:
         pass
 
@@ -1605,263 +1638,287 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                         nonlocal quiet_audio_flushed, quiet_suppressed, had_input_speech
                         rx_count = 0
                         waiting_for_tool_reply = False
-                        async for response in session.receive():
-                            rx_count += 1
-                            sc = response.server_content
-                            if rx_count <= 6 or (sc and (getattr(sc, "turn_complete", False) or getattr(sc, "generation_complete", False))):
-                                sc_flags = []
-                                if sc:
-                                    if getattr(sc, "model_turn", None):
-                                        p_kinds = [
-                                            ("audio" if getattr(p, "inline_data", None) else ("thought" if getattr(p, "thought", False) else ("text" if getattr(p, "text", None) else "other")))
-                                            for p in (sc.model_turn.parts or [])
-                                        ]
-                                        sc_flags.append(f"model_turn({','.join(p_kinds)})")
-                                    if getattr(sc, "turn_complete", False):
-                                        sc_flags.append("turn_complete")
-                                    if getattr(sc, "generation_complete", False):
-                                        sc_flags.append("generation_complete")
-                                    if getattr(sc, "input_transcription", None):
-                                        sc_flags.append("in_tr")
-                                    if getattr(sc, "output_transcription", None):
-                                        sc_flags.append("out_tr")
-                                logger.info(
-                                    f"[YANDEX-WS] T{turn_idx + 1}/RX#{rx_count}: "
-                                    f"tool={bool(response.tool_call)} sc=[{','.join(sc_flags)}] "
-                                    f"go_away={bool(getattr(response, 'go_away', None))}"
-                                )
-
-                            if response.tool_call:
-                                gemini_responded = True
-                                attempt_responded = True
-                                turn_responded = True
-                                _cancel_eos_watchdog()
-                                _flush_utterance()
-                                logger.info(f"[YANDEX-WS] Tool Call from Gemini: {response.tool_call}")
-                                device_manager.set_device_state(client_mac, "thinking")
-                                await _send_json({"type": "state", "state": "thinking"})
-                                function_responses = []
-
-                                async def _station_on_media(frames_list, ref_list):
-                                    try:
-                                        for _lbl, rbytes in (ref_list or []):
-                                            if _lbl:
-                                                await session.send_client_content(
-                                                    turns=[types.Content(role="user", parts=[types.Part.from_text(text=str(_lbl))])],
-                                                    turn_complete=False,
-                                                )
-                                            await session.send_realtime_input(
-                                                video=types.Blob(data=rbytes, mime_type="image/jpeg")
-                                            )
-                                        for img_b in (frames_list or []):
-                                            await session.send_realtime_input(
-                                                video=types.Blob(data=img_b, mime_type="image/jpeg")
-                                            )
-                                        return True
-                                    except Exception as e_om:
-                                        logger.warning(f"[YANDEX-WS] on_media error: {e_om}")
-                                        return False
-
-                                for fc in response.tool_call.function_calls:
-                                    tool_res = await tool_executor.execute(
-                                        fc.name,
-                                        dict(fc.args) if fc.args else {},
-                                        options,
-                                        dev=device_manager.get_device(client_mac),
-                                        turn_state=turn_state,
-                                        on_progress=None,
-                                        on_media=_station_on_media,
+                        turn_done = False
+                        empty_tool_waits = 0
+                        while not turn_done:
+                            got_any = False
+                            async for response in session.receive():
+                                got_any = True
+                                empty_tool_waits = 0
+                                rx_count += 1
+                                sc = response.server_content
+                                if rx_count <= 6 or (sc and (getattr(sc, "turn_complete", False) or getattr(sc, "generation_complete", False))):
+                                    sc_flags = []
+                                    if sc:
+                                        if getattr(sc, "model_turn", None):
+                                            p_kinds = [
+                                                ("audio" if getattr(p, "inline_data", None) else ("thought" if getattr(p, "thought", False) else ("text" if getattr(p, "text", None) else "other")))
+                                                for p in (sc.model_turn.parts or [])
+                                            ]
+                                            sc_flags.append(f"model_turn({','.join(p_kinds)})")
+                                        if getattr(sc, "turn_complete", False):
+                                            sc_flags.append("turn_complete")
+                                        if getattr(sc, "generation_complete", False):
+                                            sc_flags.append("generation_complete")
+                                        if getattr(sc, "input_transcription", None):
+                                            sc_flags.append("in_tr")
+                                        if getattr(sc, "output_transcription", None):
+                                            sc_flags.append("out_tr")
+                                    logger.info(
+                                        f"[YANDEX-WS] T{turn_idx + 1}/RX#{rx_count}: "
+                                        f"tool={bool(response.tool_call)} sc=[{','.join(sc_flags)}] "
+                                        f"go_away={bool(getattr(response, 'go_away', None))}"
                                     )
-                                    function_responses.append(types.FunctionResponse(
-                                        name=fc.name,
-                                        id=fc.id,
-                                        response=tool_res,
-                                    ))
-                                await session.send_tool_response(function_responses=function_responses)
-                                waiting_for_tool_reply = True
 
-                                # Тихое подтверждение earcon для громкости и простого УД — сразу закрываем сессию (без follow-up)
-                                earcon_cat = None
-                                earcon_preset = None
-                                if turn_state.get("volume_changed") and options.get("earcon_volume_enabled", True):
-                                    earcon_cat = "volume"
-                                    earcon_preset = options.get("earcon_volume_preset", "alice_click")
-                                elif turn_state.get("simple_smarthome_executed") and options.get("earcon_smarthome_enabled", True):
-                                    earcon_cat = "smarthome"
-                                    earcon_preset = options.get("earcon_smarthome_preset", "marimba_tudun")
-
-                                if earcon_cat and earcon_preset:
-                                    if turn_voice_gain <= 0.0:
-                                        turn_state["earcon_played"] = True
-                                        logger.info(f"[YANDEX-WS] Silent night execution ({earcon_cat}), volume=0")
-                                        _persist_station_turn("".join(turn_input_parts), "", True, quiet_suppressed)
-                                        gemini_is_speaking = False
-                                        turn_should_follow_up = False
-                                        await _send_json({"type": "turn_complete"})
-                                        break
-                                    earcon_pcm = get_earcon_pcm(earcon_cat, earcon_preset, sample_rate=24000, volume=turn_voice_gain)
-                                    if earcon_pcm:
-                                        gemini_is_speaking = True
-                                        turn_state["earcon_played"] = True
-                                        await _stop_thinking_filler()
-                                        pcm_response_chunks.append(earcon_pcm)
-                                        try:
-                                            await websocket.send(earcon_pcm)
-                                        except Exception:
-                                            pass
-                                        logger.info(f"[YANDEX-WS] Played earcon {earcon_cat}/{earcon_preset} (vol={turn_voice_gain:.2f}) instead of voice reply")
-                                        _persist_station_turn("".join(turn_input_parts), "", True, quiet_suppressed)
-                                        gemini_is_speaking = False
-                                        turn_should_follow_up = False
-                                        await _send_json({"type": "turn_complete"})
-                                        break
-                                continue
-
-                            if sc:
-                                if getattr(sc, "input_transcription", None) and getattr(sc.input_transcription, "text", None):
+                                if response.tool_call:
+                                    gemini_responded = True
                                     attempt_responded = True
                                     turn_responded = True
-                                    in_txt = sc.input_transcription.text
-                                    turn_input_parts.append(in_txt)
-                                    if in_txt.strip():
-                                        had_input_speech = True
-                                    if active_capture_id and turn_idx == 0:
-                                        active_capture_transcript.append(in_txt)
-                                        ww_capture_store.update_outcome(
-                                            active_capture_id,
-                                            "speech",
-                                            "".join(active_capture_transcript).strip(),
-                                        )
-                                    logger.info(f"[YANDEX-WS] User Speech Recognized ({client_mac}): {in_txt}")
-                                if getattr(sc, "output_transcription", None) and getattr(sc.output_transcription, "text", None):
-                                    waiting_for_tool_reply = False
-                                    out_txt = sc.output_transcription.text
-                                    output_text_parts.append(out_txt)
-                                    joined_low = "".join(output_text_parts).strip().lower()
-                                    if "[silence]" in joined_low or (quiet_active and not had_input_speech and joined_low in ("pong", "pong.")):
-                                        quiet_suppressed = True
-                                        quiet_audio_buf.clear()
-                                    logger.info(f"[YANDEX-WS] Gemini Speech ({client_mac}): {out_txt}")
+                                    _cancel_eos_watchdog()
+                                    _cancel_no_eos_watchdog()
+                                    _flush_utterance()
+                                    logger.info(f"[YANDEX-WS] Tool Call from Gemini: {response.tool_call}")
+                                    device_manager.set_device_state(client_mac, "thinking")
+                                    await _send_json({"type": "state", "state": "thinking"})
+                                    function_responses = []
 
-                            if sc and sc.model_turn:
-                                waiting_for_tool_reply = False
-                                gemini_responded = True
-                                attempt_responded = True
-                                turn_responded = True
-                                _cancel_eos_watchdog()
-                                _flush_utterance()
-                                if turn_voice_gain > 0.0 and not quiet_suppressed:
-                                    for part in sc.model_turn.parts:
-                                        if part.inline_data and part.inline_data.data:
-                                            chunk = part.inline_data.data
-                                            out_chunk = scale_pcm16(chunk, turn_voice_gain) if turn_voice_gain < 0.99 else chunk
-                                            if quiet_active and not quiet_audio_flushed:
-                                                quiet_audio_buf.append(out_chunk)
-                                                joined_tr = "".join(output_text_parts).strip()
-                                                if (
-                                                    (len(joined_tr) >= 10 and "[silence]" not in joined_tr.lower() and joined_tr.lower() not in ("pong", "pong."))
-                                                    or (len(quiet_audio_buf) >= 10 and (had_input_speech or turn_state.get("tool_executed")))
-                                                ):
+                                    async def _station_on_media(frames_list, ref_list):
+                                        try:
+                                            for _lbl, rbytes in (ref_list or []):
+                                                if _lbl:
+                                                    await session.send_client_content(
+                                                        turns=[types.Content(role="user", parts=[types.Part.from_text(text=str(_lbl))])],
+                                                        turn_complete=False,
+                                                    )
+                                                await session.send_realtime_input(
+                                                    video=types.Blob(data=rbytes, mime_type="image/jpeg")
+                                                )
+                                            for img_b in (frames_list or []):
+                                                await session.send_realtime_input(
+                                                    video=types.Blob(data=img_b, mime_type="image/jpeg")
+                                                )
+                                            return True
+                                        except Exception as e_om:
+                                            logger.warning(f"[YANDEX-WS] on_media error: {e_om}")
+                                            return False
+
+                                    for fc in response.tool_call.function_calls:
+                                        tool_res = await tool_executor.execute(
+                                            fc.name,
+                                            dict(fc.args) if fc.args else {},
+                                            options,
+                                            dev=device_manager.get_device(client_mac),
+                                            turn_state=turn_state,
+                                            on_progress=None,
+                                            on_media=_station_on_media,
+                                        )
+                                        function_responses.append(types.FunctionResponse(
+                                            name=fc.name,
+                                            id=fc.id,
+                                            response=tool_res,
+                                        ))
+                                    await session.send_tool_response(function_responses=function_responses)
+                                    waiting_for_tool_reply = True
+
+                                    # Тихое подтверждение earcon для громкости и простого УД — сразу закрываем сессию (без follow-up)
+                                    earcon_cat = None
+                                    earcon_preset = None
+                                    if turn_state.get("volume_changed") and options.get("earcon_volume_enabled", True):
+                                        earcon_cat = "volume"
+                                        earcon_preset = options.get("earcon_volume_preset", "alice_click")
+                                    elif turn_state.get("simple_smarthome_executed") and options.get("earcon_smarthome_enabled", True):
+                                        earcon_cat = "smarthome"
+                                        earcon_preset = options.get("earcon_smarthome_preset", "marimba_tudun")
+
+                                    if earcon_cat and earcon_preset:
+                                        if turn_voice_gain <= 0.0:
+                                            turn_state["earcon_played"] = True
+                                            logger.info(f"[YANDEX-WS] Silent night execution ({earcon_cat}), volume=0")
+                                            _persist_station_turn("".join(turn_input_parts), "", True, quiet_suppressed)
+                                            gemini_is_speaking = False
+                                            turn_should_follow_up = False
+                                            await _send_json({"type": "turn_complete"})
+                                            turn_done = True
+                                            break
+                                        earcon_pcm = get_earcon_pcm(earcon_cat, earcon_preset, sample_rate=24000, volume=turn_voice_gain)
+                                        if earcon_pcm:
+                                            gemini_is_speaking = True
+                                            turn_state["earcon_played"] = True
+                                            await _stop_thinking_filler()
+                                            pcm_response_chunks.append(earcon_pcm)
+                                            try:
+                                                await websocket.send(earcon_pcm)
+                                            except Exception:
+                                                pass
+                                            logger.info(f"[YANDEX-WS] Played earcon {earcon_cat}/{earcon_preset} (vol={turn_voice_gain:.2f}) instead of voice reply")
+                                            _persist_station_turn("".join(turn_input_parts), "", True, quiet_suppressed)
+                                            gemini_is_speaking = False
+                                            turn_should_follow_up = False
+                                            await _send_json({"type": "turn_complete"})
+                                            turn_done = True
+                                            break
+                                    continue
+
+                                if sc:
+                                    if getattr(sc, "input_transcription", None) and getattr(sc.input_transcription, "text", None):
+                                        attempt_responded = True
+                                        turn_responded = True
+                                        in_txt = sc.input_transcription.text
+                                        turn_input_parts.append(in_txt)
+                                        if in_txt.strip():
+                                            had_input_speech = True
+                                        if active_capture_id and turn_idx == 0:
+                                            active_capture_transcript.append(in_txt)
+                                            ww_capture_store.update_outcome(
+                                                active_capture_id,
+                                                "speech",
+                                                "".join(active_capture_transcript).strip(),
+                                            )
+                                        logger.info(f"[YANDEX-WS] User Speech Recognized ({client_mac}): {in_txt}")
+                                    if getattr(sc, "output_transcription", None) and getattr(sc.output_transcription, "text", None):
+                                        waiting_for_tool_reply = False
+                                        out_txt = sc.output_transcription.text
+                                        output_text_parts.append(out_txt)
+                                        joined_low = "".join(output_text_parts).strip().lower()
+                                        if "[silence]" in joined_low or (quiet_active and not had_input_speech and joined_low in ("pong", "pong.")):
+                                            quiet_suppressed = True
+                                            quiet_audio_buf.clear()
+                                        logger.info(f"[YANDEX-WS] Gemini Speech ({client_mac}): {out_txt}")
+
+                                if sc and sc.model_turn:
+                                    parts_list = sc.model_turn.parts or []
+                                    has_audio = any(getattr(p, "inline_data", None) and p.inline_data.data for p in parts_list)
+                                    has_text = any(getattr(p, "text", None) and not getattr(p, "thought", False) for p in parts_list)
+                                    if has_audio or has_text:
+                                        waiting_for_tool_reply = False
+                                    gemini_responded = True
+                                    attempt_responded = True
+                                    turn_responded = True
+                                    _cancel_eos_watchdog()
+                                    _cancel_no_eos_watchdog()
+                                    _flush_utterance()
+                                    if turn_voice_gain > 0.0 and not quiet_suppressed:
+                                        for part in parts_list:
+                                            if part.inline_data and part.inline_data.data:
+                                                chunk = part.inline_data.data
+                                                out_chunk = scale_pcm16(chunk, turn_voice_gain) if turn_voice_gain < 0.99 else chunk
+                                                if quiet_active and not quiet_audio_flushed:
+                                                    quiet_audio_buf.append(out_chunk)
+                                                    joined_tr = "".join(output_text_parts).strip()
+                                                    if (
+                                                        (len(joined_tr) >= 10 and "[silence]" not in joined_tr.lower() and joined_tr.lower() not in ("pong", "pong."))
+                                                        or (len(quiet_audio_buf) >= 10 and (had_input_speech or turn_state.get("tool_executed")))
+                                                    ):
+                                                        if not gemini_is_speaking:
+                                                            gemini_is_speaking = True
+                                                            await _stop_thinking_filler()
+                                                            device_manager.set_device_state(client_mac, "speaking")
+                                                            await _send_json({"type": "state", "state": "speaking"})
+                                                        for b_ch in quiet_audio_buf:
+                                                            pcm_response_chunks.append(b_ch)
+                                                            try:
+                                                                await websocket.send(b_ch)
+                                                            except Exception:
+                                                                pass
+                                                        quiet_audio_buf.clear()
+                                                        quiet_audio_flushed = True
+                                                else:
                                                     if not gemini_is_speaking:
                                                         gemini_is_speaking = True
                                                         await _stop_thinking_filler()
                                                         device_manager.set_device_state(client_mac, "speaking")
                                                         await _send_json({"type": "state", "state": "speaking"})
-                                                    for b_ch in quiet_audio_buf:
-                                                        pcm_response_chunks.append(b_ch)
-                                                        try:
-                                                            await websocket.send(b_ch)
-                                                        except Exception:
-                                                            pass
-                                                    quiet_audio_buf.clear()
-                                                    quiet_audio_flushed = True
-                                            else:
-                                                if not gemini_is_speaking:
-                                                    gemini_is_speaking = True
-                                                    await _stop_thinking_filler()
-                                                    device_manager.set_device_state(client_mac, "speaking")
-                                                    await _send_json({"type": "state", "state": "speaking"})
-                                                pcm_response_chunks.append(out_chunk)
+                                                    pcm_response_chunks.append(out_chunk)
+                                                    try:
+                                                        await websocket.send(out_chunk)
+                                                    except Exception:
+                                                        pass
+
+                                in_progress = bool(
+                                    sc and "IN_PROGRESS" in str(getattr(sc, "interaction_status", "") or "").upper()
+                                )
+                                is_turn_done = bool(sc and getattr(sc, "turn_complete", False) and not in_progress and not waiting_for_tool_reply)
+                                is_gen_done = bool(sc and getattr(sc, "generation_complete", False) and (gemini_is_speaking or bool(quiet_audio_buf)) and not in_progress and not waiting_for_tool_reply)
+                                if is_turn_done or is_gen_done:
+                                    full_reply = "".join(output_text_parts).strip()
+                                    low_reply = full_reply.lower()
+                                    if quiet_active and quiet_audio_buf and not quiet_audio_flushed:
+                                        should_play_quiet = (
+                                            not quiet_suppressed
+                                            and "[silence]" not in low_reply
+                                            and low_reply not in ("", "pong", "pong.")
+                                            and (had_input_speech or turn_state.get("tool_executed"))
+                                        )
+                                        if should_play_quiet:
+                                            if not gemini_is_speaking:
+                                                gemini_is_speaking = True
+                                                await _stop_thinking_filler()
+                                                device_manager.set_device_state(client_mac, "speaking")
+                                                await _send_json({"type": "state", "state": "speaking"})
+                                            for b_ch in quiet_audio_buf:
+                                                pcm_response_chunks.append(b_ch)
                                                 try:
-                                                    await websocket.send(out_chunk)
+                                                    await websocket.send(b_ch)
                                                 except Exception:
                                                     pass
+                                            quiet_audio_flushed = True
+                                        else:
+                                            logger.info(f"[YANDEX-WS] Suppressed quiet-mode hallucination/noise reply: '{full_reply}'")
+                                        quiet_audio_buf.clear()
 
-                            in_progress = bool(
-                                sc and "IN_PROGRESS" in str(getattr(sc, "interaction_status", "") or "").upper()
-                            )
-                            is_turn_done = bool(sc and getattr(sc, "turn_complete", False) and not in_progress and not waiting_for_tool_reply)
-                            is_gen_done = bool(sc and getattr(sc, "generation_complete", False) and (gemini_is_speaking or bool(quiet_audio_buf)) and not in_progress and not waiting_for_tool_reply)
-                            if is_turn_done or is_gen_done:
-                                full_reply = "".join(output_text_parts).strip()
-                                low_reply = full_reply.lower()
-                                if quiet_active and quiet_audio_buf and not quiet_audio_flushed:
-                                    should_play_quiet = (
-                                        not quiet_suppressed
+                                    is_dismissal = any(
+                                        kw in low_reply
+                                        for kw in (
+                                            "умолкаю", "замолкаю", "молчу", "до свидания",
+                                            "спокойной ночи", "отключаюсь", "выключаюсь", "отбой",
+                                        )
+                                    )
+                                    dev_cfg_now = device_manager.get_device_config(client_mac)
+                                    follow_up_on = bool(dev_cfg_now.get("follow_up_enabled", False))
+                                    wants_follow_up = (
+                                        follow_up_on
+                                        and not turn_state.get("earcon_played")
+                                        and bool(full_reply)
+                                        and not quiet_suppressed
                                         and "[silence]" not in low_reply
-                                        and low_reply not in ("", "pong", "pong.")
-                                        and (had_input_speech or turn_state.get("tool_executed"))
+                                        and not is_dismissal
+                                        and turn_idx < 4
                                     )
-                                    if should_play_quiet:
-                                        if not gemini_is_speaking:
-                                            gemini_is_speaking = True
-                                            await _stop_thinking_filler()
-                                            device_manager.set_device_state(client_mac, "speaking")
-                                            await _send_json({"type": "state", "state": "speaking"})
-                                        for b_ch in quiet_audio_buf:
-                                            pcm_response_chunks.append(b_ch)
-                                            try:
-                                                await websocket.send(b_ch)
-                                            except Exception:
-                                                pass
-                                        quiet_audio_flushed = True
+                                    # Если нужен follow-up в той же сессии, дожидаемся реального turn_complete
+                                    # (чтобы SDK корректно завершил генератор перед следующим ходом).
+                                    if wants_follow_up and not is_turn_done:
+                                        continue
+
+                                    is_eph = bool(
+                                        turn_state.get("earcon_played")
+                                        or turn_state.get("simple_smarthome_executed")
+                                        or turn_state.get("volume_changed")
+                                    )
+                                    _persist_station_turn("".join(turn_input_parts), full_reply, is_eph, quiet_suppressed)
+
+                                    gemini_is_speaking = False
+                                    if wants_follow_up:
+                                        turn_should_follow_up = True
+                                        logger.info(
+                                            f"[YANDEX-WS] Voice reply finished ('{full_reply[-40:]}'); "
+                                            f"opening 5.0s follow-up window on {client_mac}."
+                                        )
+                                        await _send_json({"type": "follow_up", "timeout_s": 5.0})
                                     else:
-                                        logger.info(f"[YANDEX-WS] Suppressed quiet-mode hallucination/noise reply: '{full_reply}'")
-                                    quiet_audio_buf.clear()
-
-                                is_dismissal = any(
-                                    kw in low_reply
-                                    for kw in (
-                                        "умолкаю", "замолкаю", "молчу", "до свидания",
-                                        "спокойной ночи", "отключаюсь", "выключаюсь", "отбой",
-                                    )
-                                )
-                                dev_cfg_now = device_manager.get_device_config(client_mac)
-                                follow_up_on = bool(dev_cfg_now.get("follow_up_enabled", False))
-                                wants_follow_up = (
-                                    follow_up_on
-                                    and not turn_state.get("earcon_played")
-                                    and bool(full_reply)
-                                    and not quiet_suppressed
-                                    and "[silence]" not in low_reply
-                                    and not is_dismissal
-                                    and turn_idx < 4
-                                )
-                                # Если нужен follow-up в той же сессии, дожидаемся реального turn_complete
-                                # (чтобы SDK корректно завершил генератор перед следующим ходом).
-                                if wants_follow_up and not is_turn_done:
-                                    continue
-
-                                is_eph = bool(
-                                    turn_state.get("earcon_played")
-                                    or turn_state.get("simple_smarthome_executed")
-                                    or turn_state.get("volume_changed")
-                                )
-                                _persist_station_turn("".join(turn_input_parts), full_reply, is_eph, quiet_suppressed)
-
-                                gemini_is_speaking = False
-                                if wants_follow_up:
-                                    turn_should_follow_up = True
-                                    logger.info(
-                                        f"[YANDEX-WS] Voice reply finished ('{full_reply[-40:]}'); "
-                                        f"opening 5.0s follow-up window on {client_mac}."
-                                    )
-                                    await _send_json({"type": "follow_up", "timeout_s": 5.0})
-                                else:
-                                    turn_should_follow_up = False
-                                    logger.info(f"[YANDEX-WS] Gemini turn {turn_idx + 1} complete for {client_mac}.")
-                                    await _send_json({"type": "turn_complete"})
-                                break
+                                        turn_should_follow_up = False
+                                        logger.info(f"[YANDEX-WS] Gemini turn {turn_idx + 1} complete for {client_mac}.")
+                                        await _send_json({"type": "turn_complete"})
+                                    turn_done = True
+                                    break
+                            if not turn_done:
+                                if not got_any:
+                                    if waiting_for_tool_reply and empty_tool_waits < 3:
+                                        empty_tool_waits += 1
+                                        await asyncio.sleep(0.05)
+                                        continue
+                                    break
+                                if not waiting_for_tool_reply:
+                                    break
 
                     sender_task = asyncio.create_task(_stream_turn_audio())
                     recv_task = asyncio.create_task(_receive_turn())
@@ -1869,7 +1926,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
 
                     async def _stall_guard():
                         await eos_sent_event.wait()
-                        await asyncio.sleep(3.0 if (replay_chunks is None and turn_idx == 0) else 8.0)
+                        await asyncio.sleep(6.0 if (replay_chunks is None and turn_idx == 0) else 8.0)
                         if not turn_responded and not recv_task.done():
                             logger.warning(f"[YANDEX-WS] {tag}Gemini stalled after ActivityEnd (T{turn_idx + 1}) for {client_mac}; aborting attempt.")
                             recv_task.cancel()
@@ -1932,14 +1989,11 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
             if turn_discarded_silent:
                 await _send_json({"type": "turn_complete"})
             elif not ok and session_active and utterance_chunks:
-                logger.info(f"[YANDEX-WS] Retrying once with {len(utterance_chunks)} buffered chunks for {client_mac}...")
-                retry_model = fallback_model if (fallback_model and fallback_model != primary_model) else None
-                if retry_model:
-                    logger.info(f"[YANDEX-WS] [LIVE-FALLBACK] Using fallback Live model on retry: {retry_model}")
+                logger.info(f"[YANDEX-WS] Retrying once with {len(utterance_chunks)} buffered chunks on {primary_model} for {client_mac}...")
                 ok2 = await _run_single_attempt(
                     replay_chunks=list(utterance_chunks),
                     use_native_turns=False,
-                    model_override=retry_model,
+                    model_override=None,
                 )
                 if not ok2:
                     await _play_station_fallback_phrase("network_error")
@@ -1969,6 +2023,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                     else:
                         ww_capture_store.update_outcome(active_capture_id, "listen_timeout", "")
                 _cancel_eos_watchdog()
+                _cancel_no_eos_watchdog()
                 await _stop_thinking_filler()
                 _flush_utterance()
                 session_active = False
@@ -2017,6 +2072,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                             active_capture_transcript = []
                             last_wake_ts = time.monotonic()
                             _cancel_eos_watchdog()
+                            _start_no_eos_watchdog(session_seq)
                             audio_queue = asyncio.Queue()
                             session_task = asyncio.create_task(_run_gemini_session(session_seq))
                     elif mtype == "barge_in_wake":
@@ -2028,6 +2084,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                         old_task = session_task
                         old_q = audio_queue
                         _cancel_eos_watchdog()
+                        _start_no_eos_watchdog(session_seq)
                         session_active = True
                         gemini_is_speaking = False
                         gemini_responded = False
@@ -2090,6 +2147,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                             audio_queue.put_nowait("__ACTIVITY_END__")
 
                             # Защита от 45-секундного молчания, если Gemini не услышал речь
+                            _cancel_no_eos_watchdog()
                             _cancel_eos_watchdog()
 
                             async def _eos_watchdog():
@@ -2114,6 +2172,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                             pass
                         session_active = False
                         _cancel_eos_watchdog()
+                        _cancel_no_eos_watchdog()
                         _flush_utterance()
                         if session_task and not session_task.done():
                             session_task.cancel()

@@ -52,6 +52,8 @@ class QuietModeManager:
         self._ha_names: Dict[str, str] = {}
         self._last_active: Optional[bool] = None
         self._clock_task: Optional[asyncio.Task] = None
+        self._pending_sync_task: Optional[asyncio.Task] = None
+        self._last_pushed_thr: Dict[str, float] = {}
 
     def configure(
         self,
@@ -99,15 +101,35 @@ class QuietModeManager:
             except Exception as e:
                 logger.warning(f"[QUIET] Clock loop error: {e}")
 
+    def _schedule_debounced_sync(self, delay_s: float = 3.0) -> None:
+        if self._pending_sync_task and not self._pending_sync_task.done():
+            self._pending_sync_task.cancel()
+
+        async def _delayed() -> None:
+            try:
+                await asyncio.sleep(delay_s)
+                await self.sync_devices_threshold(force=False)
+            except asyncio.CancelledError:
+                pass
+
+        self._pending_sync_task = asyncio.create_task(_delayed())
+
+    def record_pushed_threshold(self, mac: str, thr: float) -> None:
+        clean_mac = (mac or "").strip().lower()
+        if clean_mac:
+            self._last_pushed_thr[clean_mac] = round(float(thr), 2)
+
     async def on_ha_state_changed(self, entity_id: str, new_state: str, old_state: str) -> None:
         if not entity_id:
             return
         self._ha_states[entity_id] = str(new_state or "")
         tracked = self._get_options().get("quiet_mode_entities") or []
         if isinstance(tracked, list) and entity_id in tracked:
-            await self.sync_devices_threshold(force=False)
+            self._schedule_debounced_sync(3.0)
 
     async def on_config_changed(self) -> None:
+        if self._pending_sync_task and not self._pending_sync_task.done():
+            self._pending_sync_task.cancel()
         await self.sync_devices_threshold(force=True)
 
     def get_status(self, options: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -181,20 +203,28 @@ class QuietModeManager:
         st = self.get_status(opts)
         if not force and self._last_active is not None and st["active"] == self._last_active:
             return
+        if self._last_active != st["active"]:
+            logger.info(f"[QUIET] Quiet mode -> {'ACTIVE' if st['active'] else 'INACTIVE'} ({st['reason']})")
         self._last_active = st["active"]
-        logger.info(f"[QUIET] Quiet mode -> {'ACTIVE' if st['active'] else 'INACTIVE'} ({st['reason']})")
 
         if not self.device_manager:
             return
         for mac, dev in list(self.device_manager.devices.items()):
-            if not dev.get("is_online") or dev.get("device_type") != "yandex_station":
+            clean_mac = (mac or "").strip().lower()
+            if not dev.get("is_online"):
+                self._last_pushed_thr.pop(clean_mac, None)
+                continue
+            if dev.get("device_type") != "yandex_station":
                 continue
             eff_thr = self.get_effective_ww_threshold(dev.get("config") or {}, opts)
+            if self._last_pushed_thr.get(clean_mac) == eff_thr:
+                continue
             try:
                 await self.device_manager.send_command(
                     mac,
                     {"type": "set_config", "config": {"ww_threshold": eff_thr}},
                 )
+                self._last_pushed_thr[clean_mac] = eff_thr
                 logger.info(f"[QUIET] Sent runtime ww_threshold={eff_thr:.2f} to {mac}")
             except Exception as e:
                 logger.warning(f"[QUIET] Failed to push ww_threshold to {mac}: {e}")
