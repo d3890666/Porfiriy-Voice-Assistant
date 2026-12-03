@@ -1247,6 +1247,8 @@ class TelegramBotGateway:
                     async def _consume():
                         nonlocal sent_to_same_chat
                         turn_done = False
+                        waiting_for_tool_reply = False
+                        rx_trace: List[str] = []
                         while not turn_done:
                             got_any = False
                             async for response in session.receive():
@@ -1254,6 +1256,7 @@ class TelegramBotGateway:
                                 if response.tool_call:
                                     fn_resps = []
                                     calls = list(response.tool_call.function_calls or [])
+                                    rx_trace.append(f"tool:{','.join(c.name for c in calls)}")
                                     fast_card_done = False
                                     for call in calls:
                                         call_args = dict(call.args) if call.args else {}
@@ -1296,6 +1299,8 @@ class TelegramBotGateway:
                                         turn_done = True
                                         break
                                     await session.send_tool_response(function_responses=fn_resps)
+                                    waiting_for_tool_reply = True
+                                    rx_trace.append("tool_resp_sent")
                                     continue
 
                                 sc = getattr(response, "server_content", None)
@@ -1306,19 +1311,35 @@ class TelegramBotGateway:
                                     out_tr = getattr(sc, "output_transcription", None)
                                     if out_tr and getattr(out_tr, "text", None):
                                         output_text_parts.append(out_tr.text)
+                                        waiting_for_tool_reply = False
+                                        rx_trace.append("out_tr")
                                     mt = getattr(sc, "model_turn", None)
                                     if mt and getattr(mt, "parts", None):
                                         for part in mt.parts:
                                             inline = getattr(part, "inline_data", None)
                                             if inline and getattr(inline, "data", None):
                                                 pcm_chunks.append(inline.data)
+                                                waiting_for_tool_reply = False
+                                            elif getattr(part, "text", None) and not getattr(part, "thought", False):
+                                                output_text_parts.append(part.text)
+                                                waiting_for_tool_reply = False
+                                        rx_trace.append("model_turn")
                                     if getattr(sc, "turn_complete", False):
                                         int_st = str(getattr(sc, "interaction_status", "") or "").upper()
                                         if "IN_PROGRESS" not in int_st:
-                                            turn_done = True
-                                            break
+                                            if waiting_for_tool_reply:
+                                                rx_trace.append("tc_ignored_wait")
+                                            else:
+                                                rx_trace.append("tc_done")
+                                                turn_done = True
+                                                break
+                                elif getattr(response, "go_away", None):
+                                    rx_trace.append("go_away")
                             if not got_any:
+                                rx_trace.append("eof")
                                 break
+                        if turn_state.get("tool_executed") and not "".join(output_text_parts).strip() and not sent_to_same_chat:
+                            logger.warning(f"[TG-GW] Empty reply after tool_call (model={active_model}, trace={rx_trace[-12:]})")
 
                     await asyncio.wait_for(_consume(), timeout=100.0)
 

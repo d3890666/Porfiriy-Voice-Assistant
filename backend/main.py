@@ -1604,6 +1604,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                         nonlocal gemini_is_speaking, gemini_responded, attempt_responded, turn_responded, turn_should_follow_up
                         nonlocal quiet_audio_flushed, quiet_suppressed, had_input_speech
                         rx_count = 0
+                        waiting_for_tool_reply = False
                         async for response in session.receive():
                             rx_count += 1
                             sc = response.server_content
@@ -1677,6 +1678,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                                         response=tool_res,
                                     ))
                                 await session.send_tool_response(function_responses=function_responses)
+                                waiting_for_tool_reply = True
 
                                 # Тихое подтверждение earcon для громкости и простого УД — сразу закрываем сессию (без follow-up)
                                 earcon_cat = None
@@ -1732,6 +1734,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                                         )
                                     logger.info(f"[YANDEX-WS] User Speech Recognized ({client_mac}): {in_txt}")
                                 if getattr(sc, "output_transcription", None) and getattr(sc.output_transcription, "text", None):
+                                    waiting_for_tool_reply = False
                                     out_txt = sc.output_transcription.text
                                     output_text_parts.append(out_txt)
                                     joined_low = "".join(output_text_parts).strip().lower()
@@ -1741,6 +1744,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                                     logger.info(f"[YANDEX-WS] Gemini Speech ({client_mac}): {out_txt}")
 
                             if sc and sc.model_turn:
+                                waiting_for_tool_reply = False
                                 gemini_responded = True
                                 attempt_responded = True
                                 turn_responded = True
@@ -1786,8 +1790,8 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                             in_progress = bool(
                                 sc and "IN_PROGRESS" in str(getattr(sc, "interaction_status", "") or "").upper()
                             )
-                            is_turn_done = bool(sc and getattr(sc, "turn_complete", False) and not in_progress)
-                            is_gen_done = bool(sc and getattr(sc, "generation_complete", False) and (gemini_is_speaking or bool(quiet_audio_buf)) and not in_progress)
+                            is_turn_done = bool(sc and getattr(sc, "turn_complete", False) and not in_progress and not waiting_for_tool_reply)
+                            is_gen_done = bool(sc and getattr(sc, "generation_complete", False) and (gemini_is_speaking or bool(quiet_audio_buf)) and not in_progress and not waiting_for_tool_reply)
                             if is_turn_done or is_gen_done:
                                 full_reply = "".join(output_text_parts).strip()
                                 low_reply = full_reply.lower()
@@ -2487,6 +2491,7 @@ async def handle_watch_client(websocket, client_mac: str, reg_data: dict):
                     input_parts: list[str] = []
                     output_parts: list[str] = []
                     responding_sent = False
+                    waiting_for_tool_reply = False
                     turn_state = {
                         "tool_executed": False,
                         "playback_changed": False,
@@ -2552,6 +2557,7 @@ async def handle_watch_client(websocket, client_mac: str, reg_data: dict):
                                 if function_responses:
                                     async with gemini_send_lock:
                                         await session.send_tool_response(function_responses=function_responses)
+                                    waiting_for_tool_reply = True
                                 is_tool_pending = False
                                 continue
 
@@ -2568,6 +2574,7 @@ async def handle_watch_client(websocket, client_mac: str, reg_data: dict):
                                     await _send_json({"type": "state", "state": "thinking"})
 
                             if getattr(sc, "output_transcription", None) and getattr(sc.output_transcription, "text", None):
+                                waiting_for_tool_reply = False
                                 out_txt = sc.output_transcription.text
                                 watch_turn_meta["had_raw_output"] = True
                                 clean_delta = _WATCH_CTRL_TAG_RE.sub("", out_txt)
@@ -2581,18 +2588,22 @@ async def handle_watch_client(websocket, client_mac: str, reg_data: dict):
                                     output_parts.append(clean_delta)
                                     await _send_json({"type": "text_delta", "text": clean_delta})
 
-                            if sc.model_turn and not responding_sent:
-                                # Аудио-байты намеренно не отправляем на часы, но обновляем статус
+                            if sc.model_turn:
                                 has_audio = any(getattr(p, "inline_data", None) and p.inline_data.data for p in (sc.model_turn.parts or []))
-                                if has_audio:
+                                has_text = any(getattr(p, "text", None) and not getattr(p, "thought", False) for p in (sc.model_turn.parts or []))
+                                if has_audio or has_text:
+                                    waiting_for_tool_reply = False
+                                # Аудио-байты намеренно не отправляем на часы, но обновляем статус
+                                if has_audio and not responding_sent:
                                     responding_sent = True
                                     watch_turn_meta["responding"] = True
                                     device_manager.set_device_state(client_mac, "speaking")
                                     await _send_json({"type": "state", "state": "responding"})
 
                             in_progress = "IN_PROGRESS" in str(getattr(sc, "interaction_status", "") or "").upper()
-                            is_turn_done = bool(getattr(sc, "turn_complete", False) and not in_progress)
+                            is_turn_done = bool(getattr(sc, "turn_complete", False) and not in_progress and not waiting_for_tool_reply)
                             if is_turn_done:
+                                waiting_for_tool_reply = False
                                 full_reply = _WATCH_CTRL_TAG_RE.sub("", "".join(output_parts)).strip()
                                 full_input = _WATCH_CTRL_TAG_RE.sub("", "".join(input_parts)).strip()
                                 if not full_reply and not full_input and not turn_state.get("tool_executed"):
@@ -2842,6 +2853,18 @@ async def main():
     # 0. Запуск динамического обнаружения доступных моделей Gemini, умной очистки памяти, планировщика и шлюза Telegram
     asyncio.create_task(refresh_available_models())
     asyncio.create_task(_memory_cleanup_loop())
+    try:
+        from big_models import big_model_pool_singleton
+        big_model_pool_singleton.configure_db(db_singleton)
+        asyncio.create_task(
+            big_model_pool_singleton.start_periodic_health_check(
+                get_options,
+                refresh_models_cb=refresh_available_models,
+                interval_s=4 * 3600,
+            )
+        )
+    except Exception as e_bm_init:
+        logger.warning(f"Failed to start BigModelPool periodic health check: {e_bm_init}")
     try:
         from voiceprint import voiceprint_singleton
         if voiceprint_singleton.has_enrolled_users() and not voiceprint_singleton.is_model_ready():

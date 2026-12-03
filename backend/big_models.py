@@ -44,21 +44,105 @@ class BigModelPool:
     ротацией API-ключей при 429/квоте и отслеживанием состояния здоровья моделей.
     """
 
+    BAN_DURATION_S = 4 * 3600  # 4 часа бана для нерабочей модели
+
     def __init__(self) -> None:
         self._health: Dict[str, Dict[str, Any]] = {}
-        self._dead_until: Dict[str, float] = {}
+        self._banned_until: Dict[str, float] = {}
+        self._last_sweep_ts: float = 0.0
+        self._db: Any = None
+        self._kv_key = "big_models_health_v1"
         self._key_offset: int = 0
 
-    def get_health_map(self) -> Dict[str, Dict[str, Any]]:
-        return {k: dict(v) for k, v in self._health.items()}
+    def configure_db(self, db: Any) -> None:
+        """Подключает SQLite KV и загружает сохранённые статусы и баны моделей."""
+        self._db = db
+        if not db:
+            return
+        try:
+            saved = db.get_kv(self._kv_key, None)
+            if isinstance(saved, dict):
+                raw_health = saved.get("health")
+                raw_bans = saved.get("banned_until")
+                now_ts = time.time()
+                if isinstance(raw_health, dict):
+                    self._health = {str(k): dict(v) for k, v in raw_health.items() if isinstance(v, dict)}
+                if isinstance(raw_bans, dict):
+                    self._banned_until = {
+                        str(k): float(v)
+                        for k, v in raw_bans.items()
+                        if isinstance(v, (int, float)) and float(v) > now_ts
+                    }
+                self._last_sweep_ts = float(saved.get("last_sweep_ts") or 0.0)
+                active_bans = len(self._banned_until)
+                logger.info(
+                    f"[BIG-POOL] Loaded persistent health for {len(self._health)} models "
+                    f"(active 4h bans: {active_bans})"
+                )
+        except Exception as e:
+            logger.warning(f"[BIG-POOL] Failed to load persistent health: {e}")
 
-    def _record_health(self, model_id: str, ok: bool, latency_ms: int = 0, error: str = "") -> None:
-        self._health[model_id] = {
+    def _persist_state(self) -> None:
+        if not self._db:
+            return
+        try:
+            now_ts = time.time()
+            active_bans = {k: v for k, v in self._banned_until.items() if v > now_ts}
+            self._db.set_kv(
+                self._kv_key,
+                {
+                    "health": self._health,
+                    "banned_until": active_bans,
+                    "last_sweep_ts": self._last_sweep_ts,
+                },
+            )
+        except Exception as e:
+            logger.debug(f"[BIG-POOL] Failed to persist health: {e}")
+
+    def get_health_map(self) -> Dict[str, Dict[str, Any]]:
+        now_ts = time.time()
+        out: Dict[str, Dict[str, Any]] = {}
+        for k, v in self._health.items():
+            item = dict(v)
+            ban_ts = self._banned_until.get(k, 0.0)
+            item["banned"] = bool(ban_ts > now_ts)
+            if ban_ts > now_ts:
+                item["banned_until"] = datetime.datetime.fromtimestamp(
+                    ban_ts, tz=datetime.timezone.utc
+                ).replace(microsecond=0).isoformat()
+            else:
+                item.pop("banned_until", None)
+            out[k] = item
+        return out
+
+    def _record_health(
+        self,
+        model_id: str,
+        ok: bool,
+        latency_ms: int = 0,
+        error: str = "",
+        *,
+        ban_on_error: bool = True,
+    ) -> None:
+        ban_until_iso = None
+        if ok:
+            self._banned_until.pop(model_id, None)
+        elif ban_on_error:
+            ban_ts = time.time() + self.BAN_DURATION_S
+            self._banned_until[model_id] = ban_ts
+            ban_until_iso = datetime.datetime.fromtimestamp(
+                ban_ts, tz=datetime.timezone.utc
+            ).replace(microsecond=0).isoformat()
+        entry = {
             "status": "ok" if ok else "error",
             "last_latency_ms": int(latency_ms),
             "last_error": (error or "")[:240],
             "last_checked_at": _now_iso(),
         }
+        if ban_until_iso:
+            entry["banned_until"] = ban_until_iso
+        self._health[model_id] = entry
+        self._persist_state()
 
     def get_api_keys(self, api_key_str: str) -> List[str]:
         keys = [k.strip() for k in (api_key_str or "").split(",") if k.strip()]
@@ -229,7 +313,6 @@ class BigModelPool:
                     timeout_s=test_timeout,
                 )
                 dur = int((time.monotonic() - t0) * 1000)
-                self._dead_until.pop(mid, None)
                 self._record_health(mid, True, dur, "")
                 return {
                     "success": True,
@@ -297,10 +380,10 @@ class BigModelPool:
         if not keys:
             return {"success": False, "error": "Не задан Gemini API Key"}
 
-        now_mono = time.monotonic()
+        now_ts = time.time()
         alive_candidates = [
             it for it in candidates
-            if now_mono >= self._dead_until.get(str(it["model"]).strip(), 0.0)
+            if now_ts >= self._banned_until.get(str(it["model"]).strip(), 0.0)
         ]
         if not alive_candidates:
             alive_candidates = candidates
@@ -309,6 +392,7 @@ class BigModelPool:
         for item in alive_candidates:
             mid = str(item["model"]).strip()
             t0 = time.monotonic()
+            model_err = ""
             for k_idx, key in enumerate(keys):
                 try:
                     txt = await self._call_single_model(
@@ -320,7 +404,6 @@ class BigModelPool:
                         timeout_s=timeout_s,
                     )
                     dur = int((time.monotonic() - t0) * 1000)
-                    self._dead_until.pop(mid, None)
                     self._record_health(mid, True, dur, "")
                     logger.info(f"[BIG-POOL] Success via '{mid}' (prio={item.get('priority')}, {dur}ms, {len(txt)} chars)")
                     return {
@@ -330,18 +413,18 @@ class BigModelPool:
                         "latency_ms": dur,
                     }
                 except Exception as e:
+                    model_err = str(e)
                     last_err = f"{mid}: {e}"
-                    dur = int((time.monotonic() - t0) * 1000)
                     logger.warning(f"[BIG-POOL] Attempt failed on '{mid}' (key #{k_idx + 1}/{len(keys)}): {e}")
-                    self._record_health(mid, False, dur, str(e))
-                    if _is_model_not_found_error(str(e)):
-                        self._dead_until[mid] = time.monotonic() + 86400.0
-                        logger.warning(f"[BIG-POOL] Model '{mid}' returned 404/NOT_FOUND — skipping for 24h")
+                    if _is_model_not_found_error(model_err):
                         break
-                    if _is_quota_or_rate_error(str(e)) and k_idx + 1 < len(keys):
+                    if _is_quota_or_rate_error(model_err) and k_idx + 1 < len(keys):
                         continue
-                    # При фатальной ошибке модели (400, timeout, или все ключи в 429) переходим к следующей модели по приоритету
+                    # При фатальной ошибке модели или отказе на последнем ключе переходим к следующей модели
                     break
+            dur = int((time.monotonic() - t0) * 1000)
+            self._record_health(mid, False, dur, model_err or last_err)
+            logger.warning(f"[BIG-POOL] Model '{mid}' banned for 4h due to failure: {model_err[:120]}")
 
         return {
             "success": False,
@@ -390,8 +473,8 @@ class BigModelPool:
                 parts.append(types.Part.from_bytes(data=bytes(item_img), mime_type="image/jpeg"))
         parts.append(types.Part.from_text(text=(prompt or "Опиши, что на изображении.")))
 
-        now_mono = time.monotonic()
-        alive = [it for it in candidates if now_mono >= self._dead_until.get(str(it["model"]).strip(), 0.0)]
+        now_ts = time.time()
+        alive = [it for it in candidates if now_ts >= self._banned_until.get(str(it["model"]).strip(), 0.0)]
         if not alive:
             alive = candidates
 
@@ -399,6 +482,7 @@ class BigModelPool:
         for item in alive:
             mid = str(item["model"]).strip()
             t0 = time.monotonic()
+            model_err = ""
             for k_idx, key in enumerate(keys):
                 try:
                     client = genai.Client(api_key=key, http_options={"api_version": "v1beta"})
@@ -416,23 +500,91 @@ class BigModelPool:
                     if not clean:
                         raise RuntimeError(f"Vision model '{mid}' returned an empty response")
                     dur = int((time.monotonic() - t0) * 1000)
-                    self._dead_until.pop(mid, None)
                     self._record_health(mid, True, dur, "")
                     logger.info(f"[BIG-POOL] Vision success via '{mid}' ({dur}ms, {len(clean)} chars)")
                     return {"success": True, "text": clean, "model": mid, "latency_ms": dur}
                 except Exception as e:
+                    model_err = str(e)
                     last_err = f"{mid}: {e}"
-                    dur = int((time.monotonic() - t0) * 1000)
                     logger.warning(f"[BIG-POOL] Vision attempt failed on '{mid}' (key #{k_idx + 1}/{len(keys)}): {e}")
-                    self._record_health(mid, False, dur, str(e))
-                    if _is_model_not_found_error(str(e)):
-                        self._dead_until[mid] = time.monotonic() + 86400.0
+                    if _is_model_not_found_error(model_err):
                         break
-                    if _is_quota_or_rate_error(str(e)) and k_idx + 1 < len(keys):
+                    if _is_quota_or_rate_error(model_err) and k_idx + 1 < len(keys):
                         continue
                     break
+            dur = int((time.monotonic() - t0) * 1000)
+            self._record_health(mid, False, dur, model_err or last_err)
+            logger.warning(f"[BIG-POOL] Vision model '{mid}' banned for 4h due to failure: {model_err[:120]}")
 
         return {"success": False, "error": f"Vision-модели пула не ответили ({last_err})"}
+
+    async def run_health_check_once(
+        self,
+        options: Dict[str, Any],
+        refresh_models_cb: Any = None,
+    ) -> Dict[str, Any]:
+        """Периодическая проверка всех активных моделей пула и бан нерабочих на 4 часа."""
+        if refresh_models_cb is not None:
+            try:
+                await refresh_models_cb()
+            except Exception as e_ref:
+                logger.debug(f"[BIG-POOL] Model catalog refresh note: {e_ref}")
+
+        api_key_str = str(options.get("gemini_api_key") or "").strip()
+        if not api_key_str:
+            return {"ok": 0, "banned": 0, "skipped": "no_api_key"}
+
+        models_to_check: List[str] = []
+        seen: set[str] = set()
+        for item in (options.get("big_models_pool") or []):
+            if isinstance(item, dict) and item.get("enabled", True):
+                m = str(item.get("model") or "").strip()
+                if m and m not in seen:
+                    seen.add(m)
+                    models_to_check.append(m)
+        ws_m = str(options.get("web_search_model") or "").strip()
+        if ws_m and ws_m not in seen:
+            seen.add(ws_m)
+            models_to_check.append(ws_m)
+
+        ok_cnt = 0
+        ban_cnt = 0
+        for mid in models_to_check:
+            try:
+                res = await self.test_model(mid, api_key_str, enable_google_search=False)
+                if res.get("success"):
+                    ok_cnt += 1
+                else:
+                    ban_cnt += 1
+            except Exception as e_chk:
+                self._record_health(mid, False, 0, str(e_chk))
+                ban_cnt += 1
+
+        self._last_sweep_ts = time.time()
+        self._persist_state()
+        logger.info(f"[BIG-POOL] Periodic 4h health-check done: checked={len(models_to_check)}, ok={ok_cnt}, banned={ban_cnt}")
+        return {"checked": len(models_to_check), "ok": ok_cnt, "banned": ban_cnt}
+
+    async def start_periodic_health_check(
+        self,
+        options_cb: Any,
+        refresh_models_cb: Any = None,
+        interval_s: float = 4 * 3600,
+    ) -> None:
+        """Фоновая задача: каждые 4 часа проверяет здоровье моделей и банит нерабочие на 4 часа."""
+        await asyncio.sleep(60)
+        while True:
+            try:
+                if time.time() - self._last_sweep_ts >= interval_s:
+                    opts = options_cb() if callable(options_cb) else {}
+                    await self.run_health_check_once(opts, refresh_models_cb=refresh_models_cb)
+                sleep_for = max(60.0, min(interval_s, (self._last_sweep_ts + interval_s) - time.time()))
+            except asyncio.CancelledError:
+                break
+            except Exception as e_loop:
+                logger.warning(f"[BIG-POOL] Periodic health-check error: {e_loop}")
+                sleep_for = 1800.0
+            await asyncio.sleep(sleep_for)
 
 
 big_model_pool_singleton = BigModelPool()

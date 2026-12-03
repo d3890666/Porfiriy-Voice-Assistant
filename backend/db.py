@@ -280,6 +280,12 @@ class PorfiriyDB:
                         created_at TEXT NOT NULL
                     );
 
+                    CREATE TABLE IF NOT EXISTS kv_store (
+                        key TEXT PRIMARY KEY,
+                        value_json TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
+
                     CREATE INDEX IF NOT EXISTS idx_user_channels_user ON user_channels(user_id);
                     CREATE INDEX IF NOT EXISTS idx_provider_accounts_provider ON provider_accounts(provider_id);
                     CREATE INDEX IF NOT EXISTS idx_provider_accounts_owner ON provider_accounts(owner_user_id);
@@ -2400,6 +2406,42 @@ class PorfiriyDB:
                 )
                 conn.commit()
                 return int(res.rowcount or 0)
+            finally:
+                conn.close()
+
+    def get_kv(self, key: str, default: Any = None) -> Any:
+        k = (key or "").strip()
+        if not k:
+            return default
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute("SELECT value_json FROM kv_store WHERE key = ?", (k,)).fetchone()
+                if not row:
+                    return default
+                return json.loads(row["value_json"])
+            except Exception:
+                return default
+            finally:
+                conn.close()
+
+    def set_kv(self, key: str, value: Any) -> None:
+        k = (key or "").strip()
+        if not k:
+            return
+        payload = json.dumps(value, ensure_ascii=False)
+        now = _now_iso()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO kv_store(key, value_json, updated_at) VALUES (?, ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
+                    """,
+                    (k, payload, now),
+                )
+                conn.commit()
             finally:
                 conn.close()
 
