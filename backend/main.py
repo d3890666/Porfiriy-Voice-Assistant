@@ -1191,6 +1191,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
     eos_watchdog_task: Optional[asyncio.Task] = None
     no_eos_watchdog_task: Optional[asyncio.Task] = None
     gemini_responded = False
+    no_eos_timed_out = False
     active_capture_id: Optional[str] = None
     active_capture_transcript: list[str] = []
     last_wake_ts: float = 0.0
@@ -1216,12 +1217,13 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
         no_eos_watchdog_task = None
 
     def _start_no_eos_watchdog(expected_sid: int):
-        nonlocal no_eos_watchdog_task
+        nonlocal no_eos_watchdog_task, no_eos_timed_out
         _cancel_no_eos_watchdog()
         dev_cfg_w = device_manager.get_device_config(client_mac)
         wait_s = max(30.0, float(dev_cfg_w.get("max_utterance_s", 20)) + 10.0)
 
         async def _no_eos_guard():
+            nonlocal no_eos_timed_out
             try:
                 await asyncio.sleep(wait_s)
                 if (
@@ -1231,6 +1233,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                     and session_task
                     and not session_task.done()
                 ):
+                    no_eos_timed_out = True
                     logger.warning(
                         f"[YANDEX-WS] No end_of_speech within {wait_s:.0f}s for {client_mac}; closing stalled session."
                     )
@@ -1986,34 +1989,40 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                     )
                 else:
                     raise
+            if my_sid != session_seq:
+                return
             if turn_discarded_silent:
                 await _send_json({"type": "turn_complete"})
-            elif not ok and session_active and utterance_chunks:
+            elif not ok and session_active and utterance_chunks and not no_eos_timed_out:
                 logger.info(f"[YANDEX-WS] Retrying once with {len(utterance_chunks)} buffered chunks on {primary_model} for {client_mac}...")
                 ok2 = await _run_single_attempt(
                     replay_chunks=list(utterance_chunks),
                     use_native_turns=False,
                     model_override=None,
                 )
-                if not ok2:
+                if not ok2 and my_sid == session_seq:
                     await _play_station_fallback_phrase("network_error")
                     await _send_json({"type": "turn_complete"})
             elif not ok:
-                await _play_station_fallback_phrase("network_error")
+                if not no_eos_timed_out:
+                    await _play_station_fallback_phrase("network_error")
                 await _send_json({"type": "turn_complete"})
         except asyncio.CancelledError:
             logger.info(f"[YANDEX-WS] Session cancelled for {client_mac}.")
-            if session_active and my_sid == session_seq and not turn_discarded_silent and not gemini_responded:
-                await _play_station_fallback_phrase("network_error")
-            await _send_json({"type": "turn_complete"})
+            if my_sid == session_seq:
+                if session_active and not turn_discarded_silent and not gemini_responded and not no_eos_timed_out:
+                    await _play_station_fallback_phrase("network_error")
+                await _send_json({"type": "turn_complete"})
         except asyncio.TimeoutError:
             logger.info(f"[YANDEX-WS] Session timed out for {client_mac}.")
-            await _play_station_fallback_phrase("network_error")
-            await _send_json({"type": "turn_complete"})
+            if my_sid == session_seq:
+                await _play_station_fallback_phrase("network_error")
+                await _send_json({"type": "turn_complete"})
         except Exception as e:
             logger.error(f"[YANDEX-WS] Gemini session error for {client_mac}: {e}")
-            await _play_station_fallback_phrase("network_error")
-            await _send_json({"type": "turn_complete"})
+            if my_sid == session_seq:
+                await _play_station_fallback_phrase("network_error")
+                await _send_json({"type": "turn_complete"})
         finally:
             if my_sid == session_seq:
                 if active_capture_id:
@@ -2066,6 +2075,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                             session_active = True
                             gemini_is_speaking = False
                             gemini_responded = False
+                            no_eos_timed_out = False
                             utterance_chunks = []
                             utterance_saved = False
                             active_capture_id = None
@@ -2088,6 +2098,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                         session_active = True
                         gemini_is_speaking = False
                         gemini_responded = False
+                        no_eos_timed_out = False
                         utterance_chunks = []
                         utterance_saved = False
                         active_capture_id = None

@@ -872,7 +872,7 @@ async def run_daemon():
         "led_color_speak": "#00ff88",
     }
 
-    def ww_gate(score: float, vad_p: float, now: float):
+    def ww_gate(score: float, vad_p: float, now: float, threshold_override: float = None, min_patience: int = None):
         """Подтверждение срабатывания: patience (N чанков подряд) + пик Silero VAD за окно.
         Поток в openWakeWord НЕ режется — VAD работает параллельно и только подтверждает."""
         hist = state["vad_hist"]
@@ -881,18 +881,20 @@ async def run_daemon():
         cutoff = now - state["ww_vad_window_s"]
         while hist and hist[0][0] < cutoff:
             hist.pop(0)
-        if score >= state["ww_threshold"]:
+        eff_thr = threshold_override if threshold_override is not None else state["ww_threshold"]
+        req_patience = max(int(state["ww_patience"]), int(min_patience)) if min_patience is not None else state["ww_patience"]
+        if score >= eff_thr:
             state["ww_hits"] += 1
         else:
             state["ww_hits"] = 0
             return False, ""
-        if state["ww_hits"] < state["ww_patience"]:
+        if state["ww_hits"] < req_patience:
             return False, "patience"
         vthr = state["ww_vad_threshold"]
         if vad.ready and vthr > 0.0:
             peak = max((p for _, p in hist), default=0.0)
             if peak < vthr:
-                if state["ww_hits"] == state["ww_patience"]:
+                if state["ww_hits"] == req_patience:
                     print(f"[STATIOND] WW rejected by VAD gate: score={score:.3f} vad_peak={peak:.2f} < {vthr:.2f}", flush=True)
                 return False, "vad"
         state["ww_hits"] = 0
@@ -1030,7 +1032,7 @@ async def run_daemon():
                     "ssid": cur_ssid,
                     "device_type": "yandex_station",
                     "name": "Яндекс Станция (Нативный Порфирий)",
-                    "firmware": "stationd-1.10",
+                    "firmware": "stationd-1.11",
                     "config": local_cfg,
                 }))
                 print("[STATIOND] Registered on Porfiriy server. Starting ALSA hw:0,2 capture...", flush=True)
@@ -1232,7 +1234,8 @@ async def run_daemon():
                                 score = await asyncio.to_thread(oww.predict, pcm_i16)
                                 infer_ms = (time.perf_counter() - t0) * 1000.0
                                 vad_p = await asyncio.to_thread(vad.process_chunk, pcm_i16) if vad.ready else -1.0
-                                gate_ok, _gate_reason = ww_gate(score, vad_p, now)
+                                barge_thr = min(0.95, max(0.85, state["ww_threshold"] + 0.35))
+                                gate_ok, _gate_reason = ww_gate(score, vad_p, now, threshold_override=barge_thr, min_patience=3)
                                 if score > state["peak_score"] or (now - state["peak_time"] > 3.0):
                                     state["peak_score"] = score
                                     state["peak_time"] = now
