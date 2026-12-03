@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 base="/data/opt/porfiriy-stationd"
-pidfile="$base/stationd.pid"
+pidfile="/tmp/porfiriy-stationd.pid"
 logfile="/tmp/porfiriy-stationd.log"
 
 resolve_porfiriy_host() {
@@ -20,7 +20,7 @@ running() {
     pid=$(cat "$pidfile" 2>/dev/null) || return 1
     [ -n "$pid" ] || { rm -f "$pidfile"; return 1; }
     case "$pid" in *[!0-9]*) rm -f "$pidfile"; return 1 ;; esac
-    if [ -d "/proc/$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    if [ -d "/proc/$pid" ] && grep -q "porfiriy_stationd" "/proc/$pid/cmdline" 2>/dev/null && kill -0 "$pid" 2>/dev/null; then
         return 0
     fi
     rm -f "$pidfile"
@@ -45,7 +45,7 @@ start() {
     export PORFIRIY_MODELS_DIR="$base/models"
     export PYTHONPATH="$base/site"
     amixer set 'Music' 100% >/dev/null 2>&1 || true
-    rm -f "$pidfile" "$base/stationd.log"
+    rm -f "$pidfile" "$base/stationd.pid" "$base/stationd.log"
     if [ -f "$logfile" ]; then
         sz=$(wc -c < "$logfile" 2>/dev/null || echo 0)
         case "$sz" in *[!0-9]*|"") sz=0 ;; esac
