@@ -249,10 +249,17 @@ class HomeAssistantAPI:
                 if "does not support response" in err_msg.lower():
                     normal_res = await self.call_service(domain, service, service_data)
                     return {"status": "success", "has_response_data": False, "result": normal_res}
+                if "at least one of" in err_msg.lower() or "targetkey.entity_id" in err_msg.lower():
+                    err_msg = f"{err_msg}. Hint: pass a valid 'entity_id' (or 'area_id') from the smart home devices list."
                 return {"status": "error", "error": err_msg}
             
             # Извлекаем данные ответа
             actual_data = ws_res.get("response", ws_res) if isinstance(ws_res, dict) else ws_res
+            if isinstance(actual_data, dict) and actual_data.get("error"):
+                data_err = str(actual_data.get("error"))
+                if "entity not found" in data_err.lower():
+                    data_err = f"{data_err}. Hint: check the exact entity_id in the smart home devices list before calling this service."
+                return {"status": "error", "error": data_err}
             return {
                 "status": "success",
                 "has_response_data": True,
@@ -262,7 +269,10 @@ class HomeAssistantAPI:
             # Стандартный сервис без возврата данных (например light.turn_on, switch.toggle)
             res = await self.call_service(domain, service, service_data)
             if isinstance(res, dict) and "error" in res:
-                return {"status": "error", "error": res.get("error")}
+                err_msg = str(res.get("error", ""))
+                if "at least one of" in err_msg.lower() or "targetkey.entity_id" in err_msg.lower():
+                    err_msg = f"{err_msg}. Hint: pass a valid 'entity_id' (or 'area_id') from the smart home devices list."
+                return {"status": "error", "error": err_msg}
             return {
                 "status": "success",
                 "has_response_data": False,

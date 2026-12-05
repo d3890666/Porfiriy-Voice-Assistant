@@ -2994,7 +2994,7 @@ async def main():
     
     # 4. Поднимаем WebSocket аудио-сервер (порт 8765)
     try:
-        async with websockets.serve(handle_client, "0.0.0.0", port):
+        async with websockets.serve(handle_client, "0.0.0.0", port, ping_interval=30, ping_timeout=60):
             await asyncio.Future()  # run forever
     finally:
         mqtt_manager.stop()

@@ -120,6 +120,7 @@ class TelegramBotGateway:
         logger.info("[TG-GW] Telegram Bot Gateway task started.")
         logged_active = False
         backoff_s = 2.0
+        consecutive_net_errors = 0
 
         while self._running:
             try:
@@ -169,6 +170,9 @@ class TelegramBotGateway:
                             await asyncio.sleep(wait_s)
                             continue
 
+                        if consecutive_net_errors > 0:
+                            logger.info(f"[TG-GW] Connection restored after {consecutive_net_errors} error(s).")
+                            consecutive_net_errors = 0
                         backoff_s = 2.0
                         updates = body.get("result") or []
                         for upd in updates:
@@ -188,8 +192,15 @@ class TelegramBotGateway:
 
             except asyncio.CancelledError:
                 break
+            except (asyncio.TimeoutError, TimeoutError):
+                logger.debug("[TG-GW] Long-polling timeout, reconnecting...")
+                await asyncio.sleep(1.0)
             except Exception as e:
-                logger.warning(f"[TG-GW] Polling error ({type(e).__name__}): {e}")
+                if consecutive_net_errors == 0:
+                    logger.warning(f"[TG-GW] Polling error ({type(e).__name__}): {e}")
+                else:
+                    logger.debug(f"[TG-GW] Polling error #{consecutive_net_errors + 1} ({type(e).__name__}): {e}")
+                consecutive_net_errors += 1
                 await asyncio.sleep(backoff_s)
                 backoff_s = min(60.0, backoff_s * 2.0)
 
