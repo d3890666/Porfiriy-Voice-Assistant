@@ -386,9 +386,9 @@ class ToolExecutor:
 
             if name == "schedule_create":
                 try:
-                    from scheduler import scheduler_singleton
+                    from scheduler import scheduler_singleton, format_iso_local
                 except ImportError:
-                    from .scheduler import scheduler_singleton
+                    from .scheduler import scheduler_singleton, format_iso_local
                 trig, act = _build_schedule_trigger_and_action(args, dev=dev)
                 title = str(args.get("title") or "").strip()
                 caller_mac = (dev or {}).get("mac", "")
@@ -411,29 +411,40 @@ class ToolExecutor:
                 )
                 if turn_state is not None:
                     turn_state["tool_executed"] = True
-                return {"status": "scheduled", "job": job}
+                job_out = dict(job) if isinstance(job, dict) else job
+                if isinstance(job_out, dict):
+                    if job_out.get("next_run_at"):
+                        job_out["next_run_at"] = format_iso_local(job_out["next_run_at"])
+                    cr = str(job_out.get("cron_or_run_at") or "")
+                    if len(cr) >= 16 and cr[4:5] == "-" and "T" in cr:
+                        job_out["cron_or_run_at"] = format_iso_local(cr)
+                return {"status": "scheduled", "job": job_out}
 
             if name == "schedule_list":
                 try:
-                    from scheduler import scheduler_singleton
+                    from scheduler import scheduler_singleton, format_iso_local
                 except ImportError:
-                    from .scheduler import scheduler_singleton
+                    from .scheduler import scheduler_singleton, format_iso_local
                 status_filter = str(args.get("status") or "").strip() or None
                 jobs = scheduler_singleton.db.list_scheduled_jobs(status=status_filter)
-                compact = [
-                    {
-                        "id": j["id"],
-                        "title": j["title"],
-                        "job_type": j["job_type"],
-                        "cron_or_run_at": j["cron_or_run_at"],
-                        "enabled": j["enabled"],
-                        "status": j["status"],
-                        "next_run_at": j["next_run_at"],
-                        "last_status": j["last_status"],
-                        "last_error": j["last_error"],
-                    }
-                    for j in jobs
-                ]
+                compact = []
+                for j in jobs:
+                    cr = str(j["cron_or_run_at"] or "")
+                    if len(cr) >= 16 and cr[4:5] == "-" and "T" in cr:
+                        cr = format_iso_local(cr) or cr
+                    compact.append(
+                        {
+                            "id": j["id"],
+                            "title": j["title"],
+                            "job_type": j["job_type"],
+                            "cron_or_run_at": cr,
+                            "enabled": j["enabled"],
+                            "status": j["status"],
+                            "next_run_at": format_iso_local(j["next_run_at"]),
+                            "last_status": j["last_status"],
+                            "last_error": j["last_error"],
+                        }
+                    )
                 return {"status": "ok", "count": len(compact), "jobs": compact}
 
             if name == "schedule_manage":

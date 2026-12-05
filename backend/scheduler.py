@@ -143,6 +143,32 @@ def _parse_iso_utc(raw: Optional[str]) -> Optional[datetime.datetime]:
     return dt.astimezone(datetime.timezone.utc)
 
 
+def _parse_user_run_at_utc(raw: Optional[str]) -> Optional[datetime.datetime]:
+    """Парсит run_at от модели/пользователя: всегда трактует naive и ошибочно дописанный 'Z' как локальное время сервера."""
+    s = (raw or "").strip()
+    if not s:
+        return None
+    local_tz = datetime.datetime.now().astimezone().tzinfo
+    if s.endswith("Z"):
+        s = s[:-1]
+    elif s.endswith("+00:00"):
+        s = s[:-6]
+    dt = datetime.datetime.fromisoformat(s)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=local_tz)
+    return dt.astimezone(datetime.timezone.utc)
+
+
+def format_iso_local(raw: Optional[str]) -> Optional[str]:
+    """Форматирует ISO UTC строку в локальное время сервера (для ответов модели без UTC-путаницы)."""
+    dt = _parse_iso_utc(raw)
+    if dt is None:
+        return raw
+    dt_local = dt.astimezone()
+    tz_name = dt_local.strftime("%Z") or dt_local.strftime("%z")
+    return f"{dt_local.strftime('%Y-%m-%d %H:%M:%S')} {tz_name}"
+
+
 def _is_in_quiet_hours(quiet_hours: str, now_local: Optional[datetime.datetime] = None) -> bool:
     qh = (quiet_hours or "").strip()
     m = re.fullmatch(r"(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})", qh)
@@ -283,7 +309,7 @@ class SchedulerEngine:
                     raise ValueError("trigger.delay_seconds должен быть от 1 до 2592000 (30 дней)")
                 run_dt = now_utc + datetime.timedelta(seconds=sec)
             else:
-                run_dt = _parse_iso_utc(str(trig.get("run_at") or ""))
+                run_dt = _parse_user_run_at_utc(str(trig.get("run_at") or ""))
                 if not run_dt:
                     raise ValueError("Для trigger.type='once' укажите delay_seconds или ISO-время run_at")
                 if (now_utc - run_dt).total_seconds() > 60:
