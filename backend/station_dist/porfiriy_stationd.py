@@ -708,11 +708,14 @@ class NonBlockingAudioPlayer:
         if proc is not None:
             try:
                 if proc.stdin:
+                    # 15 мс тишины перед закрытием, чтобы не бить ступенькой в усилитель SY6045S
+                    proc.stdin.write(b"\x00" * 720)
+                    proc.stdin.flush()
                     proc.stdin.close()
             except Exception:
                 pass
             try:
-                proc.kill()
+                proc.terminate()
             except Exception:
                 pass
 
@@ -1105,7 +1108,7 @@ async def run_daemon():
                     "ssid": cur_ssid,
                     "device_type": "yandex_station",
                     "name": "Яндекс Станция (Нативный Порфирий)",
-                    "firmware": "stationd-2.0",
+                    "firmware": "stationd-2.1",
                     "config": local_cfg,
                 }))
                 print("[STATIOND] Registered on Porfiriy server. Starting ALSA hw:0,2 capture...", flush=True)

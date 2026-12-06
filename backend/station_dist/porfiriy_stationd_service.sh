@@ -50,6 +50,8 @@ start() {
     export PORFIRIY_MODELS_DIR="$base/models"
     export PYTHONPATH="$base/site"
     amixer set 'Music' 100% >/dev/null 2>&1 || true
+    # Ограничиваем потолок аппаратного каскада SY6045S (220/255 ~ 86%), чтобы пики не выбивали OCP 15V/2.25A
+    amixer set 'SY6045S Master' 220 >/dev/null 2>&1 || true
     rm -f "$pidfile" "$base/stationd.pid" "$base/stationd.log"
     if [ -f "$logfile" ]; then
         sz=$(wc -c < "$logfile" 2>/dev/null || echo 0)
@@ -85,6 +87,8 @@ stop() {
         fi
         rm -f "$pidfile"
         amixer set 'Music' 100% >/dev/null 2>&1 || true
+    # Ограничиваем потолок аппаратного каскада SY6045S (220/255 ~ 86%), чтобы пики не выбивали OCP 15V/2.25A
+    amixer set 'SY6045S Master' 220 >/dev/null 2>&1 || true
         echo "porfiriy-stationd stopped"
     else
         rm -f "$pidfile"
