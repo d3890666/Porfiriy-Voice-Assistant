@@ -1410,6 +1410,8 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                             ),
                             send_speaking_event=False,
                         )
+                        if session_active and not gemini_is_speaking:
+                            await _send_json({"type": "segment_end"})
                 except asyncio.CancelledError:
                     pass
                 except Exception as ex_f:

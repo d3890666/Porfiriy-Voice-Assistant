@@ -1114,10 +1114,17 @@ class WebServer:
             if dev.get("device_type") == "yandex_station":
                 player = StationDuckingManager.resolve_station_player(dev, opts)
                 if player and player == entity_id:
-                    ip = dev.get("ip") or dev.get("config", {}).get("ip")
-                    if ip and ip != "---":
-                        logger.info(f"[MUTUAL PLAYBACK] Squeezelite player {player} started playing -> checking/stopping active AirPlay on {ip}")
-                        await self.quasar_manager.stop_station_airplay_if_playing(ip)
+                    mac = dev.get("mac")
+                    sent_ws = False
+                    if mac and dev.get("online"):
+                        sent_ws = await self.device_manager.send_command(mac, {"type": "stop_airplay"})
+                    if sent_ws:
+                        logger.info(f"[MUTUAL PLAYBACK] Squeezelite player {player} started playing -> sent stop_airplay via WS to {mac}")
+                    else:
+                        ip = dev.get("ip") or dev.get("config", {}).get("ip")
+                        if ip and ip != "---":
+                            logger.info(f"[MUTUAL PLAYBACK] Squeezelite player {player} started playing -> checking/stopping active AirPlay on {ip}")
+                            await self.quasar_manager.stop_station_airplay_if_playing(ip)
 
     async def start(self):
         # Отключаем спам в системный журнал HA от периодического поллинга /api/ww_monitor

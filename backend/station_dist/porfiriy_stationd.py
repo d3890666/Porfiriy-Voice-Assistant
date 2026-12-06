@@ -247,6 +247,9 @@ class StationLEDController:
         }
         self._lock = threading.Lock()
         self._thread = None
+        self._fb = None
+        self._last_bright = None
+        self._last_rgb = None
 
     def update_config(self, new_cfg: dict):
         with self._lock:
@@ -268,20 +271,31 @@ class StationLEDController:
         except Exception:
             return 0, 0, 0
 
-    def _write_frame(self, r: int, g: int, b: int, brightness: int):
+    def _write_frame(self, r: int, g: int, b: int, brightness: int, force: bool = False):
         if not os.path.exists(self.FB_PATH):
             return
+        br = max(0, min(255, int(brightness)))
+        rgb = (int(r), int(g), int(b))
         try:
-            if os.path.exists(self.BL_PATH):
+            if (force or br != self._last_bright) and os.path.exists(self.BL_PATH):
                 with open(self.BL_PATH, "w") as bf:
-                    bf.write(str(max(0, min(255, int(brightness)))))
-            # BGRA 32-bit pixel format for Linux fb0
-            px = struct.pack("<BBBB", b, g, r, 0xFF)
-            frame = px * self.PIXELS
-            with open(self.FB_PATH, "wb") as fb:
-                fb.write(frame)
+                    bf.write(str(br))
+                self._last_bright = br
+            if force or rgb != self._last_rgb:
+                if self._fb is None:
+                    self._fb = open(self.FB_PATH, "wb", buffering=0)
+                # BGRA 32-bit pixel format for Linux fb0
+                px = struct.pack("<BBBB", rgb[2], rgb[1], rgb[0], 0xFF)
+                self._fb.seek(0)
+                self._fb.write(px * self.PIXELS)
+                self._last_rgb = rgb
         except Exception:
-            pass
+            try:
+                if self._fb is not None:
+                    self._fb.close()
+            except Exception:
+                pass
+            self._fb = None
 
     def _loop(self):
         while self.running:
@@ -305,15 +319,17 @@ class StationLEDController:
             bright = int(c.get("led_brightness", 80))
             if mode == 0 or bright <= 0:
                 self._write_frame(0, 0, 0, 0)
+                time.sleep(0.15)
             else:
                 r, g, b = self._parse_hex(c.get(col_key, "#0088ff"))
-                if mode == 2:  # Breathing
+                if mode == 2:  # Breathing (~10 FPS, без спама в sysfs backlight)
                     t = time.monotonic()
                     factor = 0.20 + 0.80 * (0.5 + 0.5 * math.sin(t * math.pi * 1.4))
                     self._write_frame(int(r * factor), int(g * factor), int(b * factor), bright)
-                else:  # Solid
+                    time.sleep(0.10)
+                else:  # Solid (пишет в драйвер 1 раз при смене цвета)
                     self._write_frame(r, g, b, bright)
-            time.sleep(0.06)
+                    time.sleep(0.15)
 
     def start(self):
         if self.running:
@@ -675,6 +691,10 @@ class NonBlockingAudioPlayer:
     def finish_turn(self, loop, on_done) -> None:
         self._q.put(("eof", loop, on_done))
 
+    def segment_end(self) -> None:
+        """Чисто завершает текущий сегмент (бипер / thinking filler), не переводя в idle."""
+        self._q.put(("seg_end",))
+
     def stop_now(self) -> None:
         while True:
             try:
@@ -720,7 +740,13 @@ class NonBlockingAudioPlayer:
 
     def _worker(self):
         while True:
-            item = self._q.get()
+            try:
+                # Если aplay открыт, но новых чанков нет 0.45с (пауза после eos-бипера/thinking),
+                # чисто закрываем aplay, чтобы не держать его в ALSA XRUN (underrun) поверх dmix.
+                item = self._q.get(timeout=0.45 if self._proc is not None else None)
+            except queue.Empty:
+                self._close_proc_graceful()
+                continue
             kind = item[0]
             if kind == "pcm":
                 try:
@@ -729,6 +755,8 @@ class NonBlockingAudioPlayer:
                     p.stdin.flush()
                 except Exception:
                     self._close_proc_graceful()
+            elif kind == "seg_end":
+                self._close_proc_graceful()
             elif kind == "eof":
                 _, loop, on_done = item
                 self._close_proc_graceful()
@@ -741,11 +769,56 @@ class NonBlockingAudioPlayer:
                         pass
 
 
+class _PreForkShellHelper:
+    """Лёгкий /bin/sh воркер, форкаемый ДО загрузки ONNX (~300 КБ RAM).
+    Исключает fork() из 150-МБ Python+ONNX процесса при вызове amixer / stop_airplay."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._proc = None
+
+    def start(self):
+        with self._lock:
+            if self._proc is None or self._proc.poll() is not None:
+                try:
+                    self._proc = subprocess.Popen(
+                        ["/bin/sh"],
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        text=True,
+                        bufsize=1,
+                    )
+                except Exception:
+                    self._proc = None
+
+    def run(self, cmd: str):
+        with self._lock:
+            if self._proc is not None and self._proc.poll() is None and self._proc.stdin:
+                try:
+                    self._proc.stdin.write(cmd + "\n")
+                    self._proc.stdin.flush()
+                    return
+                except Exception:
+                    self._proc = None
+        subprocess.Popen(["/bin/sh", "-c", cmd], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+_shell_helper = _PreForkShellHelper()
+
+
 def duck_music(enable: bool):
     if enable and (os.path.exists("/data/opt/disable_ducking") or os.path.exists("/tmp/disable_ducking")):
         return
     pct = "25%" if enable else "100%"
-    subprocess.Popen(["amixer", "set", "Music", pct], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    _shell_helper.run(f"amixer set 'Music' {pct} >/dev/null 2>&1")
+
+
+def stop_airplay_if_playing():
+    _shell_helper.run(
+        "if ps | grep -v grep | grep -q 'station-pcm'; then "
+        "sh /data/opt/station-airplay/service restart >/dev/null 2>&1; fi"
+    )
 
 
 def pcm16_to_wav_bytes(pcm: bytes, sr: int = 16000) -> bytes:
@@ -805,6 +878,8 @@ async def run_daemon():
     print(f"[STATIOND] Using wake word model: {chosen_ww_model}", flush=True)
 
     mac = get_station_mac()
+    # Запускаем лёгкий shell-helper ДО загрузки тяжёлых ONNX-моделей!
+    _shell_helper.start()
     led = StationLEDController()
     led.start()
     dsp = DSPProcessor()
@@ -844,6 +919,7 @@ async def run_daemon():
         "peak_score": 0.0,
         "peak_time": 0.0,
         "last_tel_time": 0.0,
+        "thinking_since": 0.0,
     }
 
     local_cfg = {
@@ -960,10 +1036,7 @@ async def run_daemon():
             pdm_val = max(0, min(48, int(cfg["pdm_gain"])))
             state["pdm_gain"] = pdm_val
             local_cfg["pdm_gain"] = pdm_val
-            subprocess.Popen(
-                ["amixer", "cset", "numid=42", str(pdm_val)],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            )
+            _shell_helper.run(f"amixer cset numid=42 {pdm_val} >/dev/null 2>&1")
         led.update_config(cfg)
         for k in PERSISTED_KEYS:
             if k.startswith("led_") and k in cfg and cfg[k] is not None:
@@ -1024,7 +1097,7 @@ async def run_daemon():
             ip = get_station_ip()
             ws_url = f"ws://{server_host}:{ws_port}"
             print(f"[STATIOND] Connecting to {ws_url} (mac={mac}, ip={ip}, ssid={cur_ssid or '?'})...", flush=True)
-            async with websockets.connect(ws_url, ping_interval=20, ping_timeout=10, max_size=4 * 1024 * 1024) as ws:
+            async with websockets.connect(ws_url, ping_interval=30, ping_timeout=45, max_size=4 * 1024 * 1024) as ws:
                 await ws.send(json.dumps({
                     "type": "register",
                     "mac": mac,
@@ -1032,7 +1105,7 @@ async def run_daemon():
                     "ssid": cur_ssid,
                     "device_type": "yandex_station",
                     "name": "Яндекс Станция (Нативный Порфирий)",
-                    "firmware": "stationd-1.11",
+                    "firmware": "stationd-2.0",
                     "config": local_cfg,
                 }))
                 print("[STATIOND] Registered on Porfiriy server. Starting ALSA hw:0,2 capture...", flush=True)
@@ -1085,12 +1158,18 @@ async def run_daemon():
                                         if st == "speaking" and state["mode"] != "speaking":
                                             oww.reset()
                                             state["cooldown_until"] = time.monotonic() + 0.6
+                                        if st == "thinking" and state["mode"] != "thinking":
+                                            state["thinking_since"] = time.monotonic()
                                         state["mode"] = st
                                         led.set_state(st)
                                     elif st == "idle":
                                         # Не перебиваем доигрывающий aplay — turn_complete сам переведёт в idle
                                         if not player.is_playing and state["mode"] != "idle":
                                             _go_idle_after_playback()
+                                elif mtype == "segment_end":
+                                    player.segment_end()
+                                elif mtype == "stop_airplay":
+                                    stop_airplay_if_playing()
                                 elif mtype == "turn_complete":
                                     player.finish_turn(loop, _go_idle_after_playback)
                                 elif mtype == "follow_up":
@@ -1140,6 +1219,18 @@ async def run_daemon():
                 try:
                     while True:
                         raw = await arecord_proc.stdout.readexactly(BYTES_PER_BLOCK_48K)
+                        now = time.monotonic()
+                        cur_mode = state["mode"]
+                        # В thinking и speaking (без barge-in) просто дренируем pipe без тяжёлого DSP/AEC/numpy
+                        if cur_mode == "thinking":
+                            if state["thinking_since"] > 0.0 and (now - state["thinking_since"] > 25.0) and not player.is_playing:
+                                print("[STATIOND] Local thinking watchdog (25s) triggered -> returning to idle.", flush=True)
+                                state["thinking_since"] = 0.0
+                                _go_idle_after_playback()
+                            continue
+                        if cur_mode == "speaking" and not state["barge_in_enabled"]:
+                            continue
+
                         pcm_i16 = await asyncio.to_thread(dsp.process_48k_16ch, raw)
                         pcm_bytes = pcm_i16.tobytes()
                         preroll.append(pcm_bytes)
@@ -1147,7 +1238,6 @@ async def run_daemon():
 
                         rms = float(np.sqrt(np.mean(pcm_i16.astype(np.float32) ** 2)))
                         dbfs = round(20.0 * math.log10(max(1.0, rms) / 32768.0), 1)
-                        now = time.monotonic()
 
                         if state["mode"] == "idle":
                             if now < state["cooldown_until"]:
@@ -1336,6 +1426,7 @@ async def run_daemon():
                                         flush=True,
                                     )
                                     state["mode"] = "thinking"
+                                    state["thinking_since"] = now
                                     led.set_state("thinking")
                                     await ws.send(json.dumps({"type": "end_of_speech"}))
                                 elif not state["user_spoke"] and listen_elapsed > no_speech_to:
@@ -1375,6 +1466,7 @@ async def run_daemon():
                                         flush=True,
                                     )
                                     state["mode"] = "thinking"
+                                    state["thinking_since"] = now
                                     led.set_state("thinking")
                                     await ws.send(json.dumps({"type": "end_of_speech"}))
                                 elif not state["user_spoke"] and listen_elapsed > no_speech_to:
@@ -1392,15 +1484,15 @@ async def run_daemon():
                                     await ws.send(json.dumps({"type": "listen_timeout"}))
                 finally:
                     rx_task.cancel()
-                    player.stop_now()
-                    duck_music(False)
+                    if not player.is_playing:
+                        duck_music(False)
                     if arecord_proc and arecord_proc.returncode is None:
                         arecord_proc.terminate()
         except Exception as e:
             print(f"[STATIOND] Connection/loop error: {e}. Reconnecting in 3s...", flush=True)
-            player.stop_now()
-            duck_music(False)
-            led.set_state("idle")
+            if not player.is_playing:
+                duck_music(False)
+                led.set_state("idle")
             await asyncio.sleep(3)
 
 

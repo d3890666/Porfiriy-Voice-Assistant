@@ -39,6 +39,11 @@ start() {
     if [ -f /data/opt/disable_alice ]; then
         killall quasar_launcher2 maind quasar-bridge 2>/dev/null || true
     fi
+    # Защищаем системный /dev/watchdog (5s) от CPU-голодания
+    wd_pid=$(pidof watchdog 2>/dev/null | awk '{print $1}' || true)
+    if [ -n "$wd_pid" ]; then
+        chrt -f -p 50 "$wd_pid" >/dev/null 2>&1 || renice -n -15 "$wd_pid" >/dev/null 2>&1 || true
+    fi
     host=$(resolve_porfiriy_host)
     export PORFIRIY_HOST="$host"
     export PORFIRIY_WS_PORT="8765"
