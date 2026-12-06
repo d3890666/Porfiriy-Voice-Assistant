@@ -250,6 +250,7 @@ function renderDevicesGrid() {
           const followUpOn = Boolean(cfg.follow_up_enabled);
           const adaptiveVolOn = Boolean(cfg.adaptive_volume_enabled);
           const adaptiveVolMode = cfg.adaptive_volume_mode || 'medium';
+          const ledEnabled = cfg.led_enabled !== false;
           const ledBright = cfg.led_brightness !== undefined ? cfg.led_brightness : 80;
           return `
           <div class="virtual-client-banner" style="background: linear-gradient(135deg, ${aliceDisabled ? 'rgba(16, 185, 129, 0.18), rgba(59, 130, 246, 0.14)' : 'rgba(139, 92, 246, 0.18), rgba(99, 102, 241, 0.12)'}); border: 1px solid ${aliceDisabled ? 'rgba(16, 185, 129, 0.4)' : 'rgba(139, 92, 246, 0.35)'}; border-radius: 10px; padding: 10px 14px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
@@ -503,8 +504,16 @@ function renderDevicesGrid() {
 
             <!-- Подсветка Станции (LED) для отладки и обратной связи -->
             <details style="background: rgba(255,255,255,0.02); border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; padding: 6px 10px;">
-              <summary style="cursor: pointer; font-size: 12px; font-weight: 600; color: #93c5fd;">💡 Подсветка Станции (LED-панель)</summary>
+              <summary style="cursor: pointer; font-size: 12px; font-weight: 600; color: #93c5fd; display: flex; align-items: center; justify-content: space-between;">
+                <span>💡 Подсветка Станции (LED-панель)</span>
+                <span style="font-size: 11px; color: ${ledEnabled && ledBright > 0 ? '#34d399' : '#94a3b8'};">${ledEnabled && ledBright > 0 ? 'ВКЛ' : 'ВЫКЛ'}</span>
+              </summary>
               <div style="margin-top: 8px; display: flex; flex-direction: column; gap: 6px; font-size: 12px;">
+                <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; padding: 4px 6px; background: rgba(255,255,255,0.03); border-radius: 6px;">
+                  <input type="checkbox" ${ledEnabled ? 'checked' : ''}
+                    onchange="updateSingleDeviceConfig('${dev.mac}', 'led_enabled', this.checked)">
+                  <span>Включить LED-подсветку кольца (выкл = полный стоп драйвера fb0)</span>
+                </label>
                 <div class="slider-row">
                   <span>Яркость:</span>
                   <input type="range" min="0" max="255" step="5" value="${ledBright}"

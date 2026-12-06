@@ -17,6 +17,118 @@ porfiriy_stationd.py -- Нативный демон локального вей�
   5. Управление LED-панелью Станции 2 (/dev/fb0 89x1 32bpp + /sys/class/backlight/fb0/brightness).
 """
 
+import os
+import select
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import time
+
+
+def _run_audio_sink_worker() -> None:
+    """Изолированный лёгкий процесс вывода звука (запускается ДО загрузки numpy/onnxruntime/libgomp).
+    Принимает кадры <BI (cmd: uint8, length: uint32) + payload из stdin, отвечает b'D\\n' на EOF."""
+    stdin_b = sys.stdin.buffer
+    stdout_b = sys.stdout.buffer
+    hdr_struct = struct.Struct("<BI")
+    proc = None
+
+    def _close_graceful():
+        nonlocal proc
+        p = proc
+        proc = None
+        if p is not None:
+            try:
+                if p.stdin:
+                    p.stdin.close()
+                p.wait(timeout=45.0)
+            except Exception:
+                try:
+                    p.kill()
+                except Exception:
+                    pass
+
+    def _stop_soft():
+        nonlocal proc
+        p = proc
+        proc = None
+        if p is not None:
+            try:
+                if p.stdin:
+                    p.stdin.write(b"\x00" * 720)
+                    p.stdin.flush()
+                    p.stdin.close()
+            except Exception:
+                pass
+            try:
+                p.terminate()
+                p.wait(timeout=0.5)
+            except Exception:
+                try:
+                    p.kill()
+                except Exception:
+                    pass
+
+    def _read_exact(n: int) -> bytes:
+        chunks = []
+        rem = n
+        while rem > 0:
+            b = stdin_b.read(rem)
+            if not b:
+                return b""
+            chunks.append(b)
+            rem -= len(b)
+        return b"".join(chunks)
+
+    try:
+        while True:
+            if proc is not None:
+                rlist, _, _ = select.select([stdin_b], [], [], 0.45)
+                if not rlist:
+                    _close_graceful()
+                    continue
+            hdr = _read_exact(hdr_struct.size)
+            if not hdr:
+                break
+            cmd, length = hdr_struct.unpack(hdr)
+            payload = _read_exact(length) if length > 0 else b""
+            if length > 0 and len(payload) < length:
+                break
+            if cmd == 1:  # PCM
+                if payload:
+                    try:
+                        if proc is None or proc.poll() is not None:
+                            proc = subprocess.Popen(
+                                ["aplay", "-D", "default", "-t", "raw", "-f", "S16_LE", "-c", "1", "-r", "24000", "-q"],
+                                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            )
+                        proc.stdin.write(payload)
+                        proc.stdin.flush()
+                    except Exception:
+                        _close_graceful()
+            elif cmd == 2:  # SEG_END
+                _close_graceful()
+            elif cmd == 3:  # EOF
+                _close_graceful()
+                try:
+                    stdout_b.write(b"D\n")
+                    stdout_b.flush()
+                except Exception:
+                    pass
+            elif cmd == 4:  # STOP
+                _stop_soft()
+    finally:
+        _stop_soft()
+
+
+if len(sys.argv) > 1 and sys.argv[1] == "--audio-sink-worker":
+    _run_audio_sink_worker()
+    sys.exit(0)
+
+
+import atexit
 import asyncio
 import base64
 import collections
@@ -24,27 +136,87 @@ import ctypes
 import io
 import json
 import math
-import os
 import queue
 import re
-import signal
-import struct
-import subprocess
-import sys
 import threading
-import time
 import wave
 
-import numpy as np
-import onnxruntime as ort
-import websockets
-
+STATIOND_BASE = "/data/opt/porfiriy-stationd"
 CHUNK_SAMPLES_16K = 1280  # 80 ms @ 16 kHz
 CHUNK_FRAMES_48K = CHUNK_SAMPLES_16K * 3  # 3840 frames @ 48 kHz
 NUM_CHANNELS_HW = 16
 BYTES_PER_BLOCK_48K = CHUNK_FRAMES_48K * NUM_CHANNELS_HW * 2  # 122880 bytes
 
-STATIOND_BASE = "/data/opt/porfiriy-stationd"
+_PREFORK_SHELL_PROC = None
+_PREFORK_SINK_PROC = None
+_PREFORK_ARECORD_PROC = None
+
+
+def _prefork_early_daemons() -> None:
+    """Пре-форкает все вспомогательные процессы ДО импорта numpy/onnxruntime/libgomp!
+    Гарантирует 0 вызовов fork()/subprocess после инициализации многопоточного C++/OpenMP рантайма."""
+    global _PREFORK_SHELL_PROC, _PREFORK_SINK_PROC, _PREFORK_ARECORD_PROC
+    if __name__ != "__main__":
+        return
+    try:
+        subprocess.run(
+            "/bin/sh -c \"wpa_cli -i wlan0 status 2>/dev/null | sed -n 's/^ssid=//p' > /tmp/porfiriy_ssid\"",
+            shell=True, timeout=2.0, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    except Exception:
+        pass
+    try:
+        _PREFORK_SHELL_PROC = subprocess.Popen(
+            ["/bin/sh"],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            text=True, bufsize=1,
+        )
+    except Exception as e:
+        print(f"[STATIOND] Pre-fork shell warning: {e}", flush=True)
+
+    try:
+        ld_linux = os.path.join(STATIOND_BASE, "lib64", "ld-linux-aarch64.so.1")
+        py_bin = os.path.join(STATIOND_BASE, "python", "bin", "python3.11")
+        script_path = os.path.abspath(__file__)
+        if os.path.exists(ld_linux) and os.path.exists(py_bin):
+            lib_path = f"{os.path.join(STATIOND_BASE, 'lib64')}:{os.path.join(STATIOND_BASE, 'python', 'lib')}"
+            sink_cmd = [ld_linux, "--library-path", lib_path, py_bin, "-u", script_path, "--audio-sink-worker"]
+        else:
+            sink_cmd = [sys.executable, "-u", script_path, "--audio-sink-worker"]
+        _PREFORK_SINK_PROC = subprocess.Popen(
+            sink_cmd,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            bufsize=0,
+        )
+    except Exception as e:
+        print(f"[STATIOND] Pre-fork audio sink warning: {e}", flush=True)
+
+    try:
+        _PREFORK_ARECORD_PROC = subprocess.Popen(
+            ["arecord", "-D", "hw:0,2", "-r", "48000", "-f", "S16_LE", "-c", "16", "-t", "raw", "-q"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            bufsize=BYTES_PER_BLOCK_48K * 4,
+        )
+    except Exception as e:
+        print(f"[STATIOND] Pre-fork arecord warning: {e}", flush=True)
+
+    def _cleanup_children():
+        for p in (_PREFORK_ARECORD_PROC, _PREFORK_SINK_PROC, _PREFORK_SHELL_PROC):
+            if p is not None and p.poll() is None:
+                try:
+                    p.terminate()
+                except Exception:
+                    pass
+
+    atexit.register(_cleanup_children)
+
+
+_prefork_early_daemons()
+
+import numpy as np
+import onnxruntime as ort
+import websockets
+
 LOCAL_CONFIG_PATH = os.path.join(STATIOND_BASE, "config.json")
 LOCAL_CONFIG_BAK_PATH = LOCAL_CONFIG_PATH + ".bak"
 WIFI_SERVERS_PATH = os.path.join(STATIOND_BASE, "wifi_servers.json")
@@ -67,6 +239,7 @@ PERSISTED_KEYS = (
     "silence_timeout_ms",
     "max_utterance_s",
     "listen_timeout_s",
+    "led_enabled",
     "led_brightness",
     "led_mode_idle",
     "led_color_idle",
@@ -165,15 +338,9 @@ def save_local_config(cfg: dict, force: bool = False) -> None:
 
 def get_current_ssid() -> str:
     try:
-        out = subprocess.check_output(
-            ["wpa_cli", "-i", "wlan0", "status"],
-            stderr=subprocess.DEVNULL,
-            text=True,
-            timeout=2.0,
-        )
-        for line in out.splitlines():
-            if line.startswith("ssid="):
-                return line.split("=", 1)[1].strip()
+        _shell_helper.run("wpa_cli -i wlan0 status 2>/dev/null | sed -n 's/^ssid=//p' > /tmp/porfiriy_ssid.tmp && mv -f /tmp/porfiriy_ssid.tmp /tmp/porfiriy_ssid")
+        if os.path.exists("/tmp/porfiriy_ssid"):
+            return open("/tmp/porfiriy_ssid", "r", encoding="utf-8").read().strip()
     except Exception:
         pass
     return ""
@@ -218,7 +385,7 @@ def sync_squeezelite_server(server_ip: str) -> None:
             new_lines.append(target_line)
         with open(env_path, "w", encoding="utf-8") as f:
             f.write("\n".join(new_lines) + "\n")
-        subprocess.Popen(["sh", "/data/opt/squeezelite/service", "restart"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        _shell_helper.run("sh /data/opt/squeezelite/service restart >/dev/null 2>&1")
         print(f"[STATIOND] Updated Squeezelite server to {server_ip} for current Wi-Fi", flush=True)
     except Exception as e:
         print(f"[STATIOND] Squeezelite sync note: {e}", flush=True)
@@ -235,6 +402,7 @@ class StationLEDController:
         self.state = "idle"
         self.running = False
         self.cfg = {
+            "led_enabled": True,
             "led_brightness": 80,
             "led_mode_idle": 0,
             "led_color_idle": "#000000",
@@ -250,6 +418,7 @@ class StationLEDController:
         self._fb = None
         self._last_bright = None
         self._last_rgb = None
+        self._hw_disabled = False
 
     def update_config(self, new_cfg: dict):
         with self._lock:
@@ -271,15 +440,38 @@ class StationLEDController:
         except Exception:
             return 0, 0, 0
 
+    def _shutdown_hw_once(self):
+        if self._hw_disabled:
+            return
+        try:
+            if os.path.exists(self.FB_PATH):
+                if self._fb is None:
+                    self._fb = open(self.FB_PATH, "wb", buffering=0)
+                self._fb.seek(0)
+                self._fb.write(struct.pack("<BBBB", 0, 0, 0, 0xFF) * self.PIXELS)
+        except Exception:
+            pass
+        try:
+            if self._fb is not None:
+                self._fb.close()
+        except Exception:
+            pass
+        self._fb = None
+        self._last_rgb = None
+        self._last_bright = None
+        if os.path.exists(self.BL_PATH):
+            _shell_helper.run(f"echo 0 > {self.BL_PATH} 2>/dev/null")
+        self._hw_disabled = True
+
     def _write_frame(self, r: int, g: int, b: int, brightness: int, force: bool = False):
         if not os.path.exists(self.FB_PATH):
             return
+        self._hw_disabled = False
         br = max(0, min(255, int(brightness)))
         rgb = (int(r), int(g), int(b))
         try:
             if (force or br != self._last_bright) and os.path.exists(self.BL_PATH):
-                with open(self.BL_PATH, "w") as bf:
-                    bf.write(str(br))
+                _shell_helper.run(f"echo {br} > {self.BL_PATH} 2>/dev/null")
                 self._last_bright = br
             if force or rgb != self._last_rgb:
                 if self._fb is None:
@@ -302,6 +494,13 @@ class StationLEDController:
             with self._lock:
                 st = self.state
                 c = dict(self.cfg)
+            led_on = bool(c.get("led_enabled", True))
+            bright = int(c.get("led_brightness", 80))
+            if not led_on or bright <= 0:
+                self._shutdown_hw_once()
+                time.sleep(0.25)
+                continue
+
             mode_key = {
                 "idle": "led_mode_idle",
                 "listening": "led_mode_listen",
@@ -316,20 +515,19 @@ class StationLEDController:
             }.get(st, "led_color_idle")
 
             mode = int(c.get(mode_key, 0))
-            bright = int(c.get("led_brightness", 80))
-            if mode == 0 or bright <= 0:
-                self._write_frame(0, 0, 0, 0)
-                time.sleep(0.15)
+            if mode == 0:
+                self._write_frame(0, 0, 0, bright)
+                time.sleep(0.20)
             else:
                 r, g, b = self._parse_hex(c.get(col_key, "#0088ff"))
-                if mode == 2:  # Breathing (~10 FPS, без спама в sysfs backlight)
+                if mode == 2:  # Breathing (~8 FPS, без дёрганья backlight)
                     t = time.monotonic()
                     factor = 0.20 + 0.80 * (0.5 + 0.5 * math.sin(t * math.pi * 1.4))
                     self._write_frame(int(r * factor), int(g * factor), int(b * factor), bright)
-                    time.sleep(0.10)
+                    time.sleep(0.125)
                 else:  # Solid (пишет в драйвер 1 раз при смене цвета)
                     self._write_frame(r, g, b, bright)
-                    time.sleep(0.15)
+                    time.sleep(0.20)
 
     def start(self):
         if self.running:
@@ -664,36 +862,40 @@ class LocalSileroVAD:
 
 
 class NonBlockingAudioPlayer:
-    """Фоновый неблокирующий плеер для aplay (24 кГц PCM).
-    Никогда не блокирует asyncio event loop (устраняет keepalive ping timeout на длинных ответах)
-    и гарантированно доигрывает буфер до конца перед переходом в idle / follow_up."""
+    """Zero-fork аудио-плеер поверх пре-форкнутого --audio-sink-worker процесса.
+    Никогда не блокирует asyncio event loop и никогда не вызывает fork() после старта ONNX."""
 
-    def __init__(self):
+    _HDR = struct.Struct("<BI")
+
+    def __init__(self, sink_proc):
+        self._sink = sink_proc
         self._q: queue.Queue = queue.Queue()
-        self._proc = None
+        self._callbacks = collections.deque()
         self._playing = False
         self._lock = threading.Lock()
-        self._thread = threading.Thread(target=self._worker, daemon=True)
-        self._thread.start()
+        self._tx_thread = threading.Thread(target=self._tx_worker, daemon=True)
+        self._tx_thread.start()
+        if self._sink is not None and self._sink.stdout is not None:
+            self._rx_thread = threading.Thread(target=self._rx_worker, daemon=True)
+            self._rx_thread.start()
 
     @property
     def is_playing(self) -> bool:
         with self._lock:
-            return self._playing or not self._q.empty()
+            return self._playing or not self._q.empty() or bool(self._callbacks)
 
     def write(self, pcm_bytes: bytes) -> None:
         if not pcm_bytes:
             return
         with self._lock:
             self._playing = True
-        self._q.put(("pcm", pcm_bytes))
-
-    def finish_turn(self, loop, on_done) -> None:
-        self._q.put(("eof", loop, on_done))
+        self._q.put((1, pcm_bytes, None, None))
 
     def segment_end(self) -> None:
-        """Чисто завершает текущий сегмент (бипер / thinking filler), не переводя в idle."""
-        self._q.put(("seg_end",))
+        self._q.put((2, b"", None, None))
+
+    def finish_turn(self, loop, on_done) -> None:
+        self._q.put((3, b"", loop, on_done))
 
     def stop_now(self) -> None:
         while True:
@@ -703,97 +905,70 @@ class NonBlockingAudioPlayer:
                 break
         with self._lock:
             self._playing = False
-            proc = self._proc
-            self._proc = None
-        if proc is not None:
-            try:
-                if proc.stdin:
-                    # 15 мс тишины перед закрытием, чтобы не бить ступенькой в усилитель SY6045S
-                    proc.stdin.write(b"\x00" * 720)
-                    proc.stdin.flush()
-                    proc.stdin.close()
-            except Exception:
-                pass
-            try:
-                proc.terminate()
-            except Exception:
-                pass
+            self._callbacks.clear()
+        self._send_frame(4, b"")
 
-    def _ensure_proc(self):
-        if self._proc is None or self._proc.poll() is not None:
-            self._proc = subprocess.Popen(
-                ["aplay", "-D", "default", "-t", "raw", "-f", "S16_LE", "-c", "1", "-r", "24000", "-q"],
-                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            )
-        return self._proc
+    def _send_frame(self, cmd: int, payload: bytes) -> bool:
+        p = self._sink
+        if p is None or p.poll() is not None or p.stdin is None:
+            return False
+        try:
+            p.stdin.write(self._HDR.pack(cmd, len(payload)) + payload)
+            p.stdin.flush()
+            return True
+        except Exception:
+            return False
 
-    def _close_proc_graceful(self):
-        proc = self._proc
-        self._proc = None
-        if proc is not None:
-            try:
-                if proc.stdin:
-                    proc.stdin.close()
-                proc.wait(timeout=45.0)
-            except Exception:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
+    def _tx_worker(self):
+        while True:
+            cmd, payload, loop, on_done = self._q.get()
+            if cmd == 3:
+                with self._lock:
+                    self._callbacks.append((loop, on_done))
+                if not self._send_frame(3, b""):
+                    with self._lock:
+                        if self._callbacks:
+                            self._callbacks.popleft()
+                        self._playing = False
+                    if loop and on_done and not loop.is_closed():
+                        try:
+                            loop.call_soon_threadsafe(on_done)
+                        except Exception:
+                            pass
+            else:
+                self._send_frame(cmd, payload)
 
-    def _worker(self):
+    def _rx_worker(self):
+        out = self._sink.stdout
         while True:
             try:
-                # Если aplay открыт, но новых чанков нет 0.45с (пауза после eos-бипера/thinking),
-                # чисто закрываем aplay, чтобы не держать его в ALSA XRUN (underrun) поверх dmix.
-                item = self._q.get(timeout=0.45 if self._proc is not None else None)
-            except queue.Empty:
-                self._close_proc_graceful()
-                continue
-            kind = item[0]
-            if kind == "pcm":
-                try:
-                    p = self._ensure_proc()
-                    p.stdin.write(item[1])
-                    p.stdin.flush()
-                except Exception:
-                    self._close_proc_graceful()
-            elif kind == "seg_end":
-                self._close_proc_graceful()
-            elif kind == "eof":
-                _, loop, on_done = item
-                self._close_proc_graceful()
+                line = out.readline()
+                if not line:
+                    break
+                cb = None
                 with self._lock:
-                    self._playing = False
-                if loop and on_done and not loop.is_closed():
-                    try:
-                        loop.call_soon_threadsafe(on_done)
-                    except Exception:
-                        pass
+                    if self._callbacks:
+                        cb = self._callbacks.popleft()
+                    if not self._callbacks and self._q.empty():
+                        self._playing = False
+                if cb:
+                    loop, on_done = cb
+                    if loop and on_done and not loop.is_closed():
+                        try:
+                            loop.call_soon_threadsafe(on_done)
+                        except Exception:
+                            pass
+            except Exception:
+                break
 
 
 class _PreForkShellHelper:
-    """Лёгкий /bin/sh воркер, форкаемый ДО загрузки ONNX (~300 КБ RAM).
-    Исключает fork() из 150-МБ Python+ONNX процесса при вызове amixer / stop_airplay."""
+    """Лёгкий /bin/sh воркер, пре-форкаемый ДО загрузки ONNX (~300 КБ RAM).
+    Гарантирует 0 вызовов fork() после инициализации ONNX."""
 
-    def __init__(self):
+    def __init__(self, proc):
         self._lock = threading.Lock()
-        self._proc = None
-
-    def start(self):
-        with self._lock:
-            if self._proc is None or self._proc.poll() is not None:
-                try:
-                    self._proc = subprocess.Popen(
-                        ["/bin/sh"],
-                        stdin=subprocess.PIPE,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        text=True,
-                        bufsize=1,
-                    )
-                except Exception:
-                    self._proc = None
+        self._proc = proc
 
     def run(self, cmd: str):
         with self._lock:
@@ -801,13 +976,11 @@ class _PreForkShellHelper:
                 try:
                     self._proc.stdin.write(cmd + "\n")
                     self._proc.stdin.flush()
-                    return
                 except Exception:
                     self._proc = None
-        subprocess.Popen(["/bin/sh", "-c", cmd], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-_shell_helper = _PreForkShellHelper()
+_shell_helper = _PreForkShellHelper(_PREFORK_SHELL_PROC)
 
 
 def duck_music(enable: bool):
@@ -848,11 +1021,16 @@ def get_station_mac() -> str:
     return "yandex_station_native"
 
 
-def get_station_ip() -> str:
+def get_station_ip(target_host: str = "8.8.8.8") -> str:
     try:
-        out = subprocess.check_output("ip route get 1 | awk '{print $NF;exit}'", shell=True, text=True).strip()
-        if out:
-            return out
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.connect((target_host or "8.8.8.8", 80))
+            ip = s.getsockname()[0]
+            if ip and not ip.startswith("127."):
+                return ip
+        finally:
+            s.close()
     except Exception:
         pass
     return "127.0.0.1"
@@ -881,8 +1059,6 @@ async def run_daemon():
     print(f"[STATIOND] Using wake word model: {chosen_ww_model}", flush=True)
 
     mac = get_station_mac()
-    # Запускаем лёгкий shell-helper ДО загрузки тяжёлых ONNX-моделей!
-    _shell_helper.start()
     led = StationLEDController()
     led.start()
     dsp = DSPProcessor()
@@ -940,6 +1116,7 @@ async def run_daemon():
         "silence_timeout_ms": 1600,
         "max_utterance_s": 20,
         "listen_timeout_s": 7,
+        "led_enabled": True,
         "led_brightness": 80,
         "led_mode_idle": 0,
         "led_color_idle": "#000000",
@@ -1058,8 +1235,39 @@ async def run_daemon():
 
     preroll = collections.deque(maxlen=6)    # ~0.48s @ 80ms
     debug_ring = collections.deque(maxlen=38)  # ~3.0s @ 80ms
-    player = NonBlockingAudioPlayer()
+    player = NonBlockingAudioPlayer(_PREFORK_SINK_PROC)
     loop = asyncio.get_running_loop()
+
+    # Фоновый читатель пре-форкнутого arecord (всегда дренирует hw:0,2 без перезапусков/fork при реконнекте WS)
+    mic_q: asyncio.Queue = asyncio.Queue(maxsize=6)
+
+    def _arecord_reader():
+        if _PREFORK_ARECORD_PROC is None or _PREFORK_ARECORD_PROC.stdout is None:
+            return
+        st_out = _PREFORK_ARECORD_PROC.stdout
+        while True:
+            chunks = []
+            rem = BYTES_PER_BLOCK_48K
+            while rem > 0:
+                b = st_out.read(rem)
+                if not b:
+                    return
+                chunks.append(b)
+                rem -= len(b)
+            blk = b"".join(chunks)
+            def _push(data=blk):
+                if mic_q.full():
+                    try:
+                        mic_q.get_nowait()
+                    except asyncio.QueueEmpty:
+                        pass
+                mic_q.put_nowait(data)
+            try:
+                loop.call_soon_threadsafe(_push)
+            except Exception:
+                return
+
+    threading.Thread(target=_arecord_reader, daemon=True).start()
 
     def _go_idle_after_playback():
         duck_music(False)
@@ -1088,7 +1296,6 @@ async def run_daemon():
         asyncio.create_task(_delayed())
 
     while True:
-        arecord_proc = None
         try:
             cur_ssid = get_current_ssid()
             server_host, ws_port = resolve_server_for_ssid(cur_ssid, fallback_host, fallback_port)
@@ -1097,7 +1304,7 @@ async def run_daemon():
                 await asyncio.sleep(5)
                 continue
             sync_squeezelite_server(server_host)
-            ip = get_station_ip()
+            ip = get_station_ip(server_host)
             ws_url = f"ws://{server_host}:{ws_port}"
             print(f"[STATIOND] Connecting to {ws_url} (mac={mac}, ip={ip}, ssid={cur_ssid or '?'})...", flush=True)
             async with websockets.connect(ws_url, ping_interval=30, ping_timeout=45, max_size=4 * 1024 * 1024) as ws:
@@ -1108,10 +1315,10 @@ async def run_daemon():
                     "ssid": cur_ssid,
                     "device_type": "yandex_station",
                     "name": "Яндекс Станция (Нативный Порфирий)",
-                    "firmware": "stationd-2.1",
+                    "firmware": "stationd-2.2",
                     "config": local_cfg,
                 }))
-                print("[STATIOND] Registered on Porfiriy server. Starting ALSA hw:0,2 capture...", flush=True)
+                print("[STATIOND] Registered on Porfiriy server. Listening on pre-forked ALSA hw:0,2...", flush=True)
 
                 def _schedule_ww_capture(kind: str, cap_score: float, cap_rms: float, cap_mode: str):
                     if not state["ww_capture_enabled"]:
@@ -1141,11 +1348,12 @@ async def run_daemon():
 
                     asyncio.create_task(_upload())
 
-                arecord_proc = await asyncio.create_subprocess_exec(
-                    "arecord", "-D", "hw:0,2", "-r", "48000", "-f", "S16_LE", "-c", "16", "-t", "raw", "-q",
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                )
+                # Очищаем накопленные во время реконнекта старые блоки
+                while not mic_q.empty():
+                    try:
+                        mic_q.get_nowait()
+                    except asyncio.QueueEmpty:
+                        break
 
                 async def ws_receiver():
                     async for msg in ws:
@@ -1221,7 +1429,7 @@ async def run_daemon():
                 rx_task = asyncio.create_task(ws_receiver())
                 try:
                     while True:
-                        raw = await arecord_proc.stdout.readexactly(BYTES_PER_BLOCK_48K)
+                        raw = await mic_q.get()
                         now = time.monotonic()
                         cur_mode = state["mode"]
                         # В thinking и speaking (без barge-in) просто дренируем pipe без тяжёлого DSP/AEC/numpy
@@ -1489,8 +1697,6 @@ async def run_daemon():
                     rx_task.cancel()
                     if not player.is_playing:
                         duck_music(False)
-                    if arecord_proc and arecord_proc.returncode is None:
-                        arecord_proc.terminate()
         except Exception as e:
             print(f"[STATIOND] Connection/loop error: {e}. Reconnecting in 3s...", flush=True)
             if not player.is_playing:
