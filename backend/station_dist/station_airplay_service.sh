@@ -21,10 +21,13 @@ running() {
 }
 
 wait_network() {
+ iface_arg="${1:-}"
  i=0
- while [ "$i" -lt 20 ]; do
+ while [ "$i" -lt 90 ]; do
   if ip route show default 2>/dev/null | grep -q default; then
-   return 0
+   if [ -z "$iface_arg" ] || ip -4 addr show dev "$iface_arg" 2>/dev/null | grep -q "inet "; then
+    return 0
+   fi
   fi
   sleep 1
   i=$((i + 1))
@@ -36,9 +39,9 @@ case "${1:-status}" in
  start)
   if running; then echo "Station AirPlay already running ($pid)";exit 0;fi
   rm -f "$pidfile"
-  wait_network || true
   name=$(cat "$base/name")
   iface=$(cat "$base/interface" 2>/dev/null || echo "")
+  wait_network "$iface" || true
   def_device="default"
   if grep -q "pcm.music_duck" /etc/asound.conf 2>/dev/null; then
     def_device="music_duck"
@@ -51,7 +54,15 @@ case "${1:-status}" in
     amixer set 'Music' 100% >/dev/null 2>&1 || true
   fi
   # A failing library/config preflight must fail start before reporting a PID.
-  "$binary" -check -name "$name" -interface "$iface" -device "$device" -aplay "$aplay" -data-dir "$base/state"
+  chk_ok=0
+  for attempt in 1 2 3; do
+    if "$binary" -check -name "$name" -interface "$iface" -device "$device" -aplay "$aplay" -data-dir "$base/state"; then
+      chk_ok=1
+      break
+    fi
+    sleep 2
+  done
+  [ "$chk_ok" -eq 1 ] || exit 1
   rm -f "$base/receiver.log"
   : > /tmp/station-airplay.log
   ln -sf /tmp/station-airplay.log "$base/receiver.log"
