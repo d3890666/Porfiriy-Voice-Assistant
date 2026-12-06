@@ -255,9 +255,12 @@ class ToolExecutor:
                                      f"If unsure which entity, look it up first (get_ha_state / entity list) instead of guessing.",
                         }
 
+                orig_vol_service = service
+                target_player_state = None
                 if domain == "media_player" and service in ("volume_up", "volume_down") and service_data.get("entity_id"):
                     try:
                         st = await self.ha_api.get_entity_state(str(service_data["entity_id"]))
+                        target_player_state = (st or {}).get("state") if isinstance(st, dict) else None
                         cur_vol = (st or {}).get("attributes", {}).get("volume_level") if isinstance(st, dict) else None
                         if cur_vol is not None:
                             delta = 0.12 if service == "volume_up" else -0.12
@@ -296,6 +299,26 @@ class ToolExecutor:
                     service_data=service_data,
                 )
                 tool_logger.info(f"HA Action Result: {action_res}")
+
+                if (
+                    domain == "media_player"
+                    and orig_vol_service in ("volume_up", "volume_down", "volume_set")
+                    and dev
+                    and dev.get("device_type") == "yandex_station"
+                    and self.device_manager
+                    and dev.get("mac")
+                    and (not target_default_player or service_data.get("entity_id") == target_default_player)
+                ):
+                    if orig_vol_service in ("volume_up", "volume_down") and target_player_state != "playing":
+                        await self.device_manager.send_command(
+                            dev["mac"],
+                            {"type": "set_volume", "delta": 0.12 if orig_vol_service == "volume_up" else -0.12},
+                        )
+                    elif service == "volume_set" and service_data.get("volume_level") is not None:
+                        await self.device_manager.send_command(
+                            dev["mac"],
+                            {"type": "set_volume", "level": float(service_data["volume_level"])},
+                        )
 
                 has_data = bool(action_res.get("has_response_data", False)) if isinstance(action_res, dict) else False
                 if isinstance(action_res, dict) and action_res.get("status") == "error":
@@ -361,7 +384,7 @@ class ToolExecutor:
                 radio_mode = bool(args.get("radio_mode", False))
                 target_player = args.get("player") or target_default_player
 
-                if self.quasar_manager and dev:
+                if self.quasar_manager and dev and "airplay" not in str(target_player or "").lower():
                     speaker_ip = get_device_ip(dev)
                     if speaker_ip:
                         asyncio.create_task(self.quasar_manager.stop_station_airplay_if_playing(speaker_ip))

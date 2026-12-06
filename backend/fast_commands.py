@@ -32,7 +32,7 @@ async def handle_direct_playback_command(
         or bool(re.search(r"\b(пауз[ауе]|приостанов\w*)\b", text_lower))
     )
     if is_pause:
-        if speaker_ip and quasar_manager:
+        if speaker_ip and quasar_manager and "airplay" not in str(music_player or "").lower():
             asyncio.create_task(quasar_manager.stop_station_airplay_if_playing(speaker_ip))
         if music_player and ha_api:
             await ha_api.call_service("media_player", "media_play_pause", {"entity_id": music_player})
@@ -47,7 +47,7 @@ async def handle_direct_playback_command(
         or bool(re.search(r"^(стоп|останови(\s+музыку)?|выключи\s+музыку|хватит|замолчи|выруби\s+музыку)$", text_lower))
     )
     if is_stop:
-        if speaker_ip and quasar_manager:
+        if speaker_ip and quasar_manager and "airplay" not in str(music_player or "").lower():
             asyncio.create_task(quasar_manager.stop_station_airplay_if_playing(speaker_ip))
         if music_player and ha_api:
             await ha_api.call_service("media_player", "media_stop", {"entity_id": music_player})
@@ -63,7 +63,7 @@ async def handle_direct_playback_command(
         or bool(re.search(r"^(продолжи|возобнови|сними\s+с\s+паузы|нажми\s+(на\s+)?(play|плей)|играй(\s+дальше)?)$", text_lower))
     )
     if is_resume:
-        if speaker_ip and quasar_manager:
+        if speaker_ip and quasar_manager and "airplay" not in str(music_player or "").lower():
             asyncio.create_task(quasar_manager.stop_station_airplay_if_playing(speaker_ip))
         if music_player and ha_api:
             await ha_api.call_service("media_player", "media_play", {"entity_id": music_player})

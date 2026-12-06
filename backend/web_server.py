@@ -1113,7 +1113,7 @@ class WebServer:
         for dev in self.device_manager.get_all_devices():
             if dev.get("device_type") == "yandex_station":
                 player = StationDuckingManager.resolve_station_player(dev, opts)
-                if player and player == entity_id:
+                if player and player == entity_id and not StationDuckingManager.is_airplay_player(player):
                     ip = dev.get("ip") or dev.get("config", {}).get("ip")
                     if ip and ip != "---":
                         logger.info(f"[MUTUAL PLAYBACK] Squeezelite player {player} started playing -> checking/stopping active AirPlay on {ip}")

@@ -1,5 +1,11 @@
 # Журнал изменений (Changelog)
 
+## 0.0.260
+- **Защита от само-остановки AirPlay в Music Assistant и прямое WS-управление громкостью `ALSA Master`**:
+  - В `station_ducking.py`, `web_server.py`, `tool_executor.py` и `fast_commands.py` отключена взаимная остановка `[MUTUAL PLAYBACK]`, если к Станции привязан AirPlay-плеер MA (`"airplay" in entity_id`).
+  - В `porfiriy_stationd.py` (`stationd-1.13`) добавлена WS-команда `set_volume` для прямого управления `ALSA Master`, а `tool_executor.py` отправляет её на Станцию при изменении громкости (работает даже когда музыка играет напрямую с iPhone по AirPlay).
+- Синхронизация версий до `0.0.260`.
+
 ## 0.0.259
 - **Надёжный автозапуск AirPlay после перезагрузки Станции (`backend/station_dist/station_airplay_service.sh`)**:
   - Ожидание сети `wait_network` увеличено с 20 до 90 секунд с проверкой наличия IPv4-адреса на целевом интерфейсе (`wlan0`).

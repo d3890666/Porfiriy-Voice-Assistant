@@ -782,6 +782,34 @@ def get_station_ip() -> str:
     return "127.0.0.1"
 
 
+def _apply_master_volume(level=None, delta=None) -> None:
+    """Регулирует аппаратный микшер ALSA Master напрямую на Станции."""
+    import re as _re_vol
+    cur_pct = 50
+    try:
+        out = subprocess.check_output(["amixer", "get", "Master"], text=True, stderr=subprocess.DEVNULL, timeout=2.0)
+        m = _re_vol.search(r"\[(\d+)%\]", out)
+        if m:
+            cur_pct = int(m.group(1))
+    except Exception:
+        pass
+    try:
+        if level is not None:
+            v = float(level)
+            pct = int(round(v * 100)) if v <= 1.0 else int(round(v))
+        elif delta is not None:
+            d = float(delta)
+            step = int(round(d * 100)) if abs(d) <= 1.0 else int(round(d))
+            pct = cur_pct + step
+        else:
+            return
+        pct = max(5, min(100, pct))
+        subprocess.run(["amixer", "set", "Master", f"{pct}%"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2.0)
+        print(f"[STATIOND] Volume Master -> {pct}%", flush=True)
+    except Exception as e:
+        print(f"[STATIOND] Volume Master error: {e}", flush=True)
+
+
 async def run_daemon():
     fallback_host = os.environ.get("PORFIRIY_HOST", "").strip()
     if not fallback_host and os.path.exists("/data/opt/porfiriy_host"):
@@ -1032,7 +1060,7 @@ async def run_daemon():
                     "ssid": cur_ssid,
                     "device_type": "yandex_station",
                     "name": "Яндекс Станция (Нативный Порфирий)",
-                    "firmware": "stationd-1.12",
+                    "firmware": "stationd-1.13",
                     "config": local_cfg,
                 }))
                 print("[STATIOND] Registered on Porfiriy server. Starting ALSA hw:0,2 capture...", flush=True)
@@ -1133,6 +1161,8 @@ async def run_daemon():
                                         state["speech_frames"] = 0
                                         led.set_state("listening")
                                         await ws.send(json.dumps({"type": "wake_word_detected", "score": 1.0, "infer_ms": 0.0}))
+                                elif mtype == "set_volume":
+                                    asyncio.create_task(asyncio.to_thread(_apply_master_volume, data.get("level"), data.get("delta")))
                             except Exception as e_rx:
                                 print(f"[STATIOND] RX parse note: {e_rx}", flush=True)
 

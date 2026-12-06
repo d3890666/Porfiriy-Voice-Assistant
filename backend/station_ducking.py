@@ -189,6 +189,10 @@ class StationDuckingManager:
         if st and st.get("active"):
             await self._restore_volume(mac, "speech_finished")
 
+    @staticmethod
+    def is_airplay_player(entity_id: Optional[str]) -> bool:
+        return "airplay" in str(entity_id or "").lower()
+
     async def on_airplay_state(self, client_ip: str, state: str, options: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """
         Обрабатывает событие воспроизведения AirPlay со Станции.
@@ -204,6 +208,8 @@ class StationDuckingManager:
 
         if state_norm in ("playing", "active", "1"):
             dev["airplay_state"] = "playing"
+            if self.is_airplay_player(player):
+                return {"success": True, "action": "skipped_airplay_player", "player": player}
             if player and self.ha_api:
                 try:
                     entity_state = await self.ha_api.get_entity_state(player)
