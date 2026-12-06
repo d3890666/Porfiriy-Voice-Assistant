@@ -1410,8 +1410,6 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                             ),
                             send_speaking_event=False,
                         )
-                        if session_active and not gemini_is_speaking:
-                            await _send_json({"type": "segment_end"})
                 except asyncio.CancelledError:
                     pass
                 except Exception as ex_f:
@@ -1439,9 +1437,8 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
             nonlocal gemini_is_speaking, gemini_responded, utterance_saved, turn_voice_gain, turn_discarded_silent, thinking_filler_started
             attempt_responded = False
 
-            use_streaming = (replay_chunks is None and not quiet_active)
             eff_prompt = full_prompt
-            if (use_streaming or not use_native_turns) and recent_voice_msgs:
+            if not use_native_turns and recent_voice_msgs:
                 fb_hist = format_dialogue_context_block(
                     recent_voice_msgs,
                     header="### RECENT VOICE CONVERSATION (last 5 min):",
@@ -1476,76 +1473,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                     async def _stream_turn_audio():
                         nonlocal turn_voice_gain, turn_discarded_silent
                         turn_pcm_parts: list[bytes] = []
-                        activity_started = False
                         try:
-                            if use_streaming:
-                                while session_active:
-                                    chunk = await audio_queue.get()
-                                    if chunk is None:
-                                        return
-                                    if chunk == "__ACTIVITY_END__":
-                                        break
-                                    if gemini_is_speaking or not chunk:
-                                        continue
-                                    turn_pcm_parts.append(chunk)
-                                    if not activity_started:
-                                        await session.send_realtime_input(activity_start=types.ActivityStart())
-                                        activity_started = True
-                                    await session.send_realtime_input(
-                                        audio=types.Blob(data=chunk, mime_type="audio/pcm;rate=16000")
-                                    )
-
-                                if not turn_pcm_parts or not activity_started:
-                                    return
-
-                                raw_turn_pcm = b"".join(turn_pcm_parts)
-                                dur_s = len(raw_turn_pcm) / 32000.0
-                                speech_dbfs = measure_speech_dbfs(raw_turn_pcm, sample_rate=16000)
-                                dev_cfg_now = device_manager.get_device_config(client_mac)
-                                turn_voice_gain = compute_response_voice_gain(speech_dbfs, dev_cfg_now, options, quiet_active)
-
-                                try:
-                                    from voiceprint import voiceprint_singleton
-                                    if voiceprint_singleton.has_enrolled_users() and voiceprint_singleton.is_model_ready():
-                                        vp = await asyncio.to_thread(voiceprint_singleton.identify, raw_turn_pcm)
-                                        if vp.get("confident") and vp.get("user_id"):
-                                            u_obj = db_singleton.get_user(vp["user_id"])
-                                            if u_obj:
-                                                turn_state["speaker"] = {
-                                                    "user_id": u_obj["id"],
-                                                    "user_name": u_obj["name"],
-                                                    "gender": u_obj.get("gender", "unknown"),
-                                                    "score": vp.get("score", 0.0),
-                                                    "confident": True,
-                                                }
-                                                spk_msg = (
-                                                    f"[SYSTEM: CURRENT SPEAKER IDENTIFIED BY VOICEPRINT: {u_obj['name']} "
-                                                    f"(user_id='{u_obj['id']}', gender='{u_obj.get('gender', 'unknown')}'). "
-                                                    f"Address them naturally by name and matching Russian gender.]"
-                                                )
-                                            else:
-                                                turn_state["speaker"] = {"confident": False, "score": vp.get("score", 0.0)}
-                                                spk_msg = "[SYSTEM: CURRENT SPEAKER: unknown (voice not recognized). Answer neutrally without guessing a name or assuming gender.]"
-                                        else:
-                                            turn_state["speaker"] = {"confident": False, "score": vp.get("score", 0.0)}
-                                            spk_msg = "[SYSTEM: CURRENT SPEAKER: unknown/guest (voice not recognized). Answer neutrally without guessing a name or assuming gender.]"
-                                        logger.info(f"[VOICEPRINT] Station speaker for {client_mac}: {turn_state['speaker']}")
-                                        await session.send_client_content(
-                                            turns=[types.Content(role="user", parts=[types.Part.from_text(text=spk_msg)])],
-                                            turn_complete=False,
-                                        )
-                                except Exception as e_vp:
-                                    logger.debug(f"[VOICEPRINT] Station identify note: {e_vp}")
-
-                                await session.send_realtime_input(activity_end=types.ActivityEnd())
-                                eos_sent_event.set()
-                                _start_thinking_filler()
-                                logger.info(
-                                    f"[YANDEX-WS] Sent ActivityEnd (streaming, turn={turn_idx + 1}, "
-                                    f"chunks={len(turn_pcm_parts)}, {dur_s:.2f}s, speech={speech_dbfs:.1f}dBFS, gain={turn_voice_gain:.2f}) ({client_mac})"
-                                )
-                                return
-
                             if replay_chunks is not None and turn_idx == 0:
                                 turn_pcm_parts = [c for c in replay_chunks if c]
                             else:

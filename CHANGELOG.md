@@ -1,5 +1,12 @@
 # Журнал изменений (Changelog)
 
+## 0.0.258
+- **Точечный откат нестабильных изменений аудио/LED/перезагрузок с сохранением всех фич `v0.0.236–v0.0.253`**:
+  - Откачен рефакторинг `stationd-2.0..2.2` (`v0.0.254–v0.0.257`: `LED diff`, `led_enabled`, `zero-fork audio/arecord`, `pre-fork shell helper`, `ALSA idle-flush`, `SY6045S`, `chrt`/`renice` для watchdog) — возвращена стабильная база `v0.0.253` (`stationd-1.12`) с нормальным LED.
+  - Откачен прямой реалтайм PCM-стриминг в `backend/main.py` и адаптивное укорачивание паузы VAD (`eff_sil_s`) в `porfiriy_stationd.py` (`v0.0.235`): Станция снова отправляет речь атомарным `audio/wav` с фильтром тишины и честной паузой `sil_s` из настроек.
+  - Полностью сохранены все остальные доработки: промпт, инструкции, камеры/картинки, Voiceprint, Wear OS, трекеры присутствия, AirPlay↔Squeezelite, фиксы планировщика и Live tool loop.
+- Синхронизация версий до `0.0.258`.
+
 ## 0.0.229
 - **Исправление записи микрофона на Wear OS (`wear_os_app`, `v1.0.2`) и OTA-сборка (`backend/device_manager.py`, `backend/firmware/porfiriy-watch.apk`)**:
   - В `MicRecorder.kt` приоритет источника переключён с `VOICE_RECOGNITION` на `AudioSource.MIC` → `DEFAULT` → `VOICE_RECOGNITION`, подключён аппаратный `AutomaticGainControl` (если доступен), добавлен мягкий программный буст `2.5×` с мягким лимитером (`tanh` выше `24000`) и логарифмическая шкала уровня (`-58..-14 dBFS`).

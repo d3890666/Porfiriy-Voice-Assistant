@@ -39,18 +39,12 @@ start() {
     if [ -f /data/opt/disable_alice ]; then
         killall quasar_launcher2 maind quasar-bridge 2>/dev/null || true
     fi
-    # Защищаем системный /dev/watchdog (5s) от CPU-голодания
-    wd_pid=$(pidof watchdog 2>/dev/null | awk '{print $1}' || true)
-    if [ -n "$wd_pid" ]; then
-        chrt -f -p 50 "$wd_pid" >/dev/null 2>&1 || renice -n -15 "$wd_pid" >/dev/null 2>&1 || true
-    fi
     host=$(resolve_porfiriy_host)
     export PORFIRIY_HOST="$host"
     export PORFIRIY_WS_PORT="8765"
     export PORFIRIY_MODELS_DIR="$base/models"
     export PYTHONPATH="$base/site"
     amixer set 'Music' 100% >/dev/null 2>&1 || true
-    amixer set 'SY6045S Master' 255 >/dev/null 2>&1 || true
     rm -f "$pidfile" "$base/stationd.pid" "$base/stationd.log"
     if [ -f "$logfile" ]; then
         sz=$(wc -c < "$logfile" 2>/dev/null || echo 0)
@@ -86,7 +80,6 @@ stop() {
         fi
         rm -f "$pidfile"
         amixer set 'Music' 100% >/dev/null 2>&1 || true
-    amixer set 'SY6045S Master' 255 >/dev/null 2>&1 || true
         echo "porfiriy-stationd stopped"
     else
         rm -f "$pidfile"

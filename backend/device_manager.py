@@ -45,7 +45,6 @@ DEFAULT_DEVICE_CONFIG = {
     "silence_threshold_energy": 180,
     "barge_in_threshold_rms": None,
     "enable_ducking": True,
-    "led_enabled": True,
     "led_brightness": 50,
     "led_color_idle": "#000000",
     "led_color_listen": "#0000ff",
