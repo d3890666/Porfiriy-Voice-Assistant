@@ -1289,6 +1289,21 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                 except Exception:
                     pass
 
+    def _build_station_ctx(has_history: bool = False) -> str:
+        continuity_note = (
+            "\n- Conversation Continuity: Prior turns from the last 5 minutes may appear in history. "
+            "If the user continues that topic, answer seamlessly; if the user switches to a completely unrelated topic, answer the new request directly without forcing old context."
+            if has_history
+            else ""
+        )
+        return (
+            "### HARDWARE & SATELLITE CONTEXT:\n"
+            "- Device Type: Yandex Station 2 (Native Local openWakeWord + WebSocket Live Audio Stream).\n"
+            "- Acoustic Input: Real-time 16kHz PCM stream directly from Station microphones (after DC-blocker & AEC).\n"
+            "- Speech Directive: Output strictly spoken, natural Russian. 1-2 concise spoken sentences."
+            f"{continuity_note}"
+        )
+
     async def _prewarm_session(delay_s: float = 0.8) -> None:
         if delay_s > 0:
             await asyncio.sleep(delay_s)
@@ -1306,7 +1321,8 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
             area_w = (dev_w or {}).get("area_name")
             prompt_w = await build_system_prompt(
                 opts_w, ha_api_singleton, dev=dev_w, area_name=area_w,
-                mode="satellite", include_timestamp=False, compact_plugins=True,
+                mode="satellite", extra_context=_build_station_ctx(False),
+                include_timestamp=False, compact_plugins=True,
             )
             p_hash = hashlib.sha256(prompt_w.encode("utf-8", "ignore")).hexdigest()[:16]
             model_w = str(opts_w.get("gemini_model") or DEFAULT_GEMINI_MODEL)
@@ -1435,23 +1451,12 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
             limit=6,
             ttl_seconds=300,
         )
-        continuity_note = (
-            "\n- Conversation Continuity: Prior turns from the last 5 minutes may appear in history. "
-            "If the user continues that topic, answer seamlessly; if the user switches to a completely unrelated topic, answer the new request directly without forcing old context."
-            if recent_voice_msgs
-            else ""
-        )
-        station_ctx = (
-            "### HARDWARE & SATELLITE CONTEXT:\n"
-            "- Device Type: Yandex Station 2 (Native Local openWakeWord + WebSocket Live Audio Stream).\n"
-            "- Acoustic Input: Real-time 16kHz PCM stream directly from Station microphones (after DC-blocker & AEC).\n"
-            "- Speech Directive: Output strictly spoken, natural Russian. 1-2 concise spoken sentences."
-            f"{continuity_note}"
-        )
+        station_ctx = _build_station_ctx(bool(recent_voice_msgs))
         t_start = time.monotonic()
         full_prompt = await build_system_prompt(
             options,
             ha_api,
+            dev=device_manager.get_device(client_mac),
             area_name=area_name,
             mode="satellite",
             extra_context=station_ctx,
@@ -1737,7 +1742,6 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                                 turn_complete=True,
                             )
                             eos_sent_event.set()
-                            _start_thinking_filler()
                             logger.info(
                                 f"[YANDEX-WS] {tag}Sent atomic WAV turn_complete=True "
                                 f"(turn={turn_idx + 1}, {len(wav_turn)} bytes, {dur_s:.2f}s, turns={len(turns_payload)}) ({client_mac})"
