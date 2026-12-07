@@ -698,8 +698,13 @@ class NonBlockingAudioPlayer:
 
     def _ensure_proc(self):
         if self._proc is None or self._proc.poll() is not None:
+            aplay_cmd = (
+                ["/data/opt/shairport-sync/bin/aplay64", "-t", "raw", "-f", "S16_LE", "-c", "1", "-r", "24000", "-q"]
+                if os.path.exists("/data/opt/shairport-sync/bin/aplay64")
+                else ["aplay", "-D", "default", "-t", "raw", "-f", "S16_LE", "-c", "1", "-r", "24000", "-q"]
+            )
             self._proc = subprocess.Popen(
-                ["aplay", "-D", "default", "-t", "raw", "-f", "S16_LE", "-c", "1", "-r", "24000", "-q"],
+                aplay_cmd,
                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
         return self._proc
@@ -1060,7 +1065,7 @@ async def run_daemon():
                     "ssid": cur_ssid,
                     "device_type": "yandex_station",
                     "name": "Яндекс Станция (Нативный Порфирий)",
-                    "firmware": "stationd-1.13",
+                    "firmware": "stationd-1.14",
                     "config": local_cfg,
                 }))
                 print("[STATIOND] Registered on Porfiriy server. Starting ALSA hw:0,2 capture...", flush=True)

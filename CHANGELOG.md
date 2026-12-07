@@ -1,5 +1,10 @@
 # Журнал изменений (Changelog)
 
+## 0.0.261
+- **Совместимость 64-битного `shairport-sync` и голоса Порфирия (`porfiriy_stationd.py`, `stationd-1.14`)**:
+  - Устранён конфликт 32-бит/64-бит ALSA `dmix` shared memory (`unable to create IPC shm instance`): `NonBlockingAudioPlayer` автоматически использует 64-битный `/data/opt/shairport-sync/bin/aplay64` поверх общего `sps_dmix_spk` (при наличии), с fallback на системный `aplay -D default`.
+- Синхронизация версий до `0.0.261`.
+
 ## 0.0.260
 - **Защита от само-остановки AirPlay в Music Assistant и прямое WS-управление громкостью `ALSA Master`**:
   - В `station_ducking.py`, `web_server.py`, `tool_executor.py` и `fast_commands.py` отключена взаимная остановка `[MUTUAL PLAYBACK]`, если к Станции привязан AirPlay-плеер MA (`"airplay" in entity_id`).
