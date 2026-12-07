@@ -220,5 +220,21 @@ class PresenceProxyManager:
             "source_states": {s: self._source_states.get(s, "unknown") for s in sources},
         }
 
+    def is_anyone_home(self) -> bool:
+        """Возвращает True, если хотя бы один пользователь с настроенными трекерами дома (или если трекеры ни у кого не настроены)."""
+        if not self.db:
+            return True
+        try:
+            users = self.db.list_users(active_only=True)
+        except Exception:
+            return True
+        configured = [
+            u for u in (users or [])
+            if any(str(s).strip() for s in (u.get("ha_trackers") or []))
+        ]
+        if not configured:
+            return True
+        return any(self._user_states.get(str(u.get("id") or "").strip()) == "home" for u in configured)
+
 
 presence_proxy_singleton = PresenceProxyManager()

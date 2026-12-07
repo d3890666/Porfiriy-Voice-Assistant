@@ -1252,6 +1252,10 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
 
     import contextlib
     import hashlib
+    try:
+        from presence_proxy import presence_proxy_singleton as _presence_proxy
+    except ImportError:
+        _presence_proxy = None
     _WARM_TTL_S = 240.0
     warm_lock = asyncio.Lock()
     warm_state: Dict[str, Any] = {
@@ -1262,6 +1266,14 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
         "created_at": 0.0,
     }
     warm_task: Optional[asyncio.Task] = None
+    warm_keeper_task: Optional[asyncio.Task] = None
+
+    def _should_keep_warm(opts_w: dict) -> bool:
+        if quiet_mode_singleton and quiet_mode_singleton.is_active(opts_w):
+            return False
+        if _presence_proxy is not None and not _presence_proxy.is_anyone_home():
+            return False
+        return True
 
     async def _close_warm_session() -> None:
         async with warm_lock:
@@ -1284,6 +1296,9 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
             return
         try:
             opts_w = get_options()
+            if not _should_keep_warm(opts_w):
+                await _close_warm_session()
+                return
             api_key_w = get_active_api_key((opts_w.get("gemini_api_key") or "").strip())
             if not api_key_w:
                 return
@@ -1347,6 +1362,26 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
             warm_task.cancel()
         warm_task = asyncio.create_task(_prewarm_session(delay_s))
 
+    async def _warm_keeper_loop() -> None:
+        try:
+            while True:
+                await asyncio.sleep(60.0)
+                if session_active:
+                    continue
+                opts_k = get_options()
+                if not _should_keep_warm(opts_k):
+                    if warm_state.get("session") is not None:
+                        await _close_warm_session()
+                        logger.info(f"[YANDEX-WS] Closed warm session for {client_mac} (night quiet mode or nobody home)")
+                    continue
+                age = time.monotonic() - float(warm_state.get("created_at") or 0.0)
+                if warm_state.get("session") is None or age >= (_WARM_TTL_S - 45.0):
+                    await _prewarm_session(delay_s=0.0)
+        except asyncio.CancelledError:
+            pass
+        except Exception as e_wk:
+            logger.debug(f"[YANDEX-WS] Warm keeper loop note for {client_mac}: {e_wk}")
+
     # Сразу отправляем Станции актуальный конфиг (openWakeWord + DSP + LED + ночной порог если активен тихий режим)
     try:
         opts_init = get_options()
@@ -1358,6 +1393,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
     except Exception:
         pass
     _schedule_prewarm(0.8)
+    warm_keeper_task = asyncio.create_task(_warm_keeper_loop())
 
     async def _run_gemini_session(my_sid: int):
         nonlocal session_active, audio_queue, gemini_is_speaking, gemini_responded
@@ -2305,6 +2341,8 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
         logger.error(f"[YANDEX-WS] Error for {client_mac}: {e}")
     finally:
         _cancel_eos_watchdog()
+        if warm_keeper_task and not warm_keeper_task.done():
+            warm_keeper_task.cancel()
         if warm_task and not warm_task.done():
             warm_task.cancel()
         await _close_warm_session()
