@@ -1283,7 +1283,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
             return
         try:
             opts_w = get_options()
-            api_key_w = get_active_gemini_key(opts_w)
+            api_key_w = get_active_api_key((opts_w.get("gemini_api_key") or "").strip())
             if not api_key_w:
                 return
             dev_w = device_manager.get_device(client_mac)
