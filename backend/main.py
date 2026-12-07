@@ -1308,20 +1308,14 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
             t0_w = time.monotonic()
             gc_w = GeminiProxyClient(
                 api_key=api_key_w,
+                system_prompt=prompt_w,
+                ha_api=ha_api_singleton,
+                voice_name=opts_w.get("voice_name", "Charon"),
                 model=model_w,
-                system_instruction=prompt_w,
-                voice_name=opts_w.get("gemini_voice", "Puck"),
-                vad_silence_ms=int(opts_w.get("vad_silence_duration_ms", 1200)),
-                vad_prefix_padding_ms=int(opts_w.get("vad_prefix_padding_ms", 500)),
-                vad_start_sensitivity=str(opts_w.get("vad_start_sensitivity", "LOW")),
-                vad_end_sensitivity=str(opts_w.get("vad_end_sensitivity", "LOW")),
-                enable_ha_tools=True,
-                enable_google_search=bool(opts_w.get("enable_google_search", False)),
-                disable_auto_vad=True,
-                api_version="v1beta",
-                blocking_tools=True,
-                no_interruption=True,
-                turn_includes_only_activity=True,
+                enable_google_search=opts_w.get("enable_google_search", True),
+                vad_silence_duration_ms=int(opts_w.get("vad_silence_duration_ms", 600)),
+                response_modalities=["AUDIO"],
+                manual_vad=True,
             )
             stack_w = contextlib.AsyncExitStack()
             sess_w = await stack_w.enter_async_context(gc_w.connect())
