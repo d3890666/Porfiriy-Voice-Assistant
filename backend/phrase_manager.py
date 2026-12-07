@@ -16,16 +16,16 @@ logger = logging.getLogger("phrases")
 
 FALLBACK_PHRASE_CATALOG: Dict[str, List[str]] = {
     "thinking": [
-        "Секунду, перевариваю.",
-        "Дай подумать.",
-        "Обрабатываю запрос.",
-        "Сейчас раскопаю.",
-        "Терпение, смотрю.",
-        "Минутку, сверяюсь.",
-        "Уже ищу.",
-        "Проверяю факты.",
-        "Держи паузу.",
-        "Секунду, уточняю.",
+        "Надо уточнить.",
+        "Сейчас уточню.",
+        "Посмотрю в интернете.",
+        "Секунду, проверю в сети.",
+        "Сейчас посмотрю.",
+        "Момент, уточняю.",
+        "Сейчас найду.",
+        "Проверю в интернете.",
+        "Секунду, загляну в сеть.",
+        "Уточняю информацию.",
     ],
     "network_error": ["Канал отвалился.", "Облако молчит.", "Связь пропала."],
     "device_error": ["Железо не отвечает.", "Устройство зависло.", "Сбой команды."],
@@ -41,8 +41,8 @@ TASK:
 Generate a JSON dictionary of short spoken Russian phrases that you will speak aloud through the smart speaker during operational pauses and technical hiccups.
 
 CATEGORIES:
-1. "thinking" (Generate 10 DISTINCT, varied variants): Spoken when a complex query, search, or tool call takes longer than 5 seconds.
-   Context: Brief, varied, ironically calm or witty pause-fillers while you compute or look up the answer. Make all 10 clearly different in wording and rhythm so they never feel repetitive.
+1. "thinking" (Generate 10 DISTINCT, varied variants): Spoken when looking up information online or running a web search/tool call.
+   Context: Simple, natural, calm everyday Russian phrases meaning "I need to check / look this up online" (e.g. "Надо уточнить.", "Сейчас уточню.", "Посмотрю в интернете.", "Секунду, проверю в сети."). Strictly NO cringe, NO jokes, NO sci-fi clichés, NO sarcasm or pretentious metaphors. Keep each phrase 2 to 4 words (< 1.3 seconds).
 2. "network_error" (Generate 3 unique variants): Spoken when the external Google Live API or network connection drops, times out, or fails.
    Context: Cynical reaction to the failure of external channels or cloud infrastructure.
 3. "device_error" (Generate 3 unique variants): Spoken when a physical smart home device (switch, cover, light) fails to respond in Home Assistant.
@@ -87,7 +87,7 @@ class PhraseManager:
         self._generating_lock = asyncio.Lock()
 
     def _hash_persona(self, persona: str, voice_name: str) -> str:
-        s = f"{persona.strip()}||{voice_name.strip()}"
+        s = f"{persona.strip()}||{voice_name.strip()}||v2_net_lookup"
         return hashlib.sha256(s.encode("utf-8")).hexdigest()
 
     def load_from_cache(self) -> bool:

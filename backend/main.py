@@ -230,7 +230,7 @@ async def handle_client(websocket):
 
                 async def _watchdog():
                     try:
-                        thinking_delay = float(options.get("thinking_timeout_s", 5.0))
+                        thinking_delay = float(options.get("thinking_timeout_s", 2.5))
                         await asyncio.sleep(thinking_delay)
                         if session_state.get("is_thinking") and not session_state.get("first_audio_sent"):
                             phrase = phrase_manager.get_phrase("thinking")
@@ -1477,44 +1477,52 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
 
         thinking_filler_task: Optional[asyncio.Task] = None
         thinking_filler_started = False
+        thinking_filler_played = False
+
+        async def _play_thinking_filler_now() -> None:
+            nonlocal thinking_filler_played
+            if (
+                thinking_filler_played
+                or not session_active
+                or gemini_is_speaking
+                or turn_state.get("earcon_played")
+                or quiet_active
+                or turn_voice_gain <= 0.0
+                or turn_discarded_silent
+            ):
+                return
+            phrase = phrase_manager.get_phrase("thinking")
+            if phrase:
+                thinking_filler_played = True
+                await phrase_manager.play_phrase(
+                    websocket,
+                    phrase,
+                    volume=turn_voice_gain,
+                    cancel_check=lambda: (
+                        gemini_is_speaking
+                        or not session_active
+                        or bool(turn_state.get("earcon_played"))
+                    ),
+                    send_speaking_event=False,
+                )
 
         def _start_thinking_filler() -> None:
             nonlocal thinking_filler_task, thinking_filler_started
-            if thinking_filler_started:
+            if thinking_filler_started or thinking_filler_played:
                 return
             thinking_filler_started = True
-            delay_s = float(options.get("thinking_timeout_s", 5.0) or 5.0)
+            delay_s = float(options.get("thinking_timeout_s", 2.5) or 2.5)
             if delay_s <= 0:
                 return
 
             async def _filler():
                 try:
                     await asyncio.sleep(delay_s)
-                    if (
-                        not session_active
-                        or gemini_is_speaking
-                        or turn_state.get("earcon_played")
-                        or quiet_active
-                        or turn_voice_gain <= 0.0
-                        or turn_discarded_silent
-                    ):
-                        return
-                    phrase = phrase_manager.get_phrase("thinking")
-                    if phrase:
+                    if not thinking_filler_played and session_active and not gemini_is_speaking and not turn_state.get("earcon_played") and not quiet_active and turn_voice_gain > 0.0 and not turn_discarded_silent:
                         logger.info(
                             f"[YANDEX-WS] Response wait > {delay_s:.1f}s ({client_mac}): playing thinking filler..."
                         )
-                        await phrase_manager.play_phrase(
-                            websocket,
-                            phrase,
-                            volume=turn_voice_gain,
-                            cancel_check=lambda: (
-                                gemini_is_speaking
-                                or not session_active
-                                or bool(turn_state.get("earcon_played"))
-                            ),
-                            send_speaking_event=False,
-                        )
+                        await _play_thinking_filler_now()
                 except asyncio.CancelledError:
                     pass
                 except Exception as ex_f:
@@ -1772,6 +1780,12 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                                             return False
 
                                     for fc in response.tool_call.function_calls:
+                                        if (
+                                            fc.name in ("web_search", "ask_big_model", "compare_prices", "cian_search", "cian_card", "mail_search", "inspect_camera")
+                                            or fc.name.startswith(("yandex_maps_", "kinowatch_", "search_"))
+                                        ):
+                                            await _stop_thinking_filler()
+                                            asyncio.create_task(_play_thinking_filler_now())
                                         tool_res = await tool_executor.execute(
                                             fc.name,
                                             dict(fc.args) if fc.args else {},
