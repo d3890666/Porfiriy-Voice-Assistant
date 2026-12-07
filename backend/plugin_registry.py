@@ -114,12 +114,20 @@ class PluginRegistry:
         self._tool_owner_map = new_map
         return specs
 
-    def get_active_prompt_sections(self, options: Dict[str, Any]) -> str:
+    def get_active_prompt_sections(
+        self,
+        options: Dict[str, Any],
+        compact_long: bool = False,
+        max_inline_chars: int = 450,
+    ) -> str:
         sections: List[str] = []
+        compact_refs: List[str] = []
         providers = self.db.list_providers(mask_secrets=False, enabled_only=True)
         for prov in providers:
             pid = prov["id"]
             kind = prov["kind"]
+            title = str(prov.get("title") or pid)
+            snippet = ""
             if kind == "builtin":
                 plugin = self._builtins.get(pid)
                 if not plugin:
@@ -129,13 +137,12 @@ class PluginRegistry:
                 except Exception as e:
                     logger.warning(f"Plugin {pid} get_prompt_snippet error: {e}")
                     continue
-                if snippet:
-                    sections.append(snippet)
             else:
                 cfg = prov.get("config") or {}
                 hint = (cfg.get("prompt_hint") or "").strip()
+                parts_ext = []
                 if hint:
-                    sections.append(f"### EXTERNAL PROVIDER ({prov['title']})\n{hint}")
+                    parts_ext.append(f"### EXTERNAL PROVIDER ({title})\n{hint}")
                 if pid == "mcp.marketplaces":
                     enabled_tools = cfg.get("enabled_tools") or []
                     if isinstance(enabled_tools, str):
@@ -144,12 +151,73 @@ class PluginRegistry:
                         str(t.get("name") or "").strip() for t in (prov.get("cached_tools") or [])
                     }
                     if "cian_search" in tool_names:
-                        sections.append(
+                        parts_ext.append(
                             "### REAL ESTATE SEARCH (CIAN):\n"
                             "- For requests about buying, renting (long-term or daily), or market prices of apartments/houses/rooms, "
                             "prioritize calling `cian_search` (and `cian_card` for details) instead of generic `web_search`."
                         )
+                snippet = "\n\n".join(parts_ext).strip()
+
+            if not snippet:
+                continue
+            if compact_long and len(snippet) > max_inline_chars:
+                t_names = [
+                    str(t.get("name") or "").strip()
+                    for t in (prov.get("cached_tools") or [])
+                    if t.get("name")
+                ][:6]
+                t_hint = f" tools=[{', '.join(t_names)}]" if t_names else ""
+                compact_refs.append(
+                    f"- {pid} ({title}){t_hint}: call get_domain_instructions(domain='{pid}') before using its tools if you need detailed rules/formatting."
+                )
+            else:
+                sections.append(snippet)
+
+        if compact_refs:
+            sections.append("### ON-DEMAND DOMAIN INSTRUCTIONS (call get_domain_instructions when needed):\n" + "\n".join(compact_refs))
         return "\n\n".join(sections)
+
+    def get_domain_instructions(self, domain: str, options: Optional[Dict[str, Any]] = None) -> str:
+        q = str(domain or "").strip().lower()
+        if not q:
+            return "Specify domain (e.g. 'mcp.marketplaces', 'builtin.mail_imap', 'builtin.kinowatch', 'builtin.keenetic', 'builtin.yandex_maps')."
+        opts = options or {}
+        providers = self.db.list_providers(mask_secrets=False, enabled_only=True)
+        matched = None
+        for prov in providers:
+            pid = str(prov["id"]).lower()
+            title = str(prov.get("title") or "").lower()
+            tool_names = [str(t.get("name") or "").lower() for t in (prov.get("cached_tools") or [])]
+            if q == pid or q in pid or q in title or any(q in tn for tn in tool_names):
+                matched = prov
+                break
+        if not matched:
+            return f"No active provider matched '{domain}'."
+        pid = matched["id"]
+        if matched["kind"] == "builtin":
+            plugin = self._builtins.get(pid)
+            if not plugin:
+                return f"Provider '{pid}' has no builtin handler."
+            return (plugin.get_prompt_snippet(self.db, matched, opts) or "").strip() or f"No extra instructions for '{pid}'."
+        cfg = matched.get("config") or {}
+        out = []
+        hint = (cfg.get("prompt_hint") or "").strip()
+        if hint:
+            out.append(f"### EXTERNAL PROVIDER ({matched['title']})\n{hint}")
+        if pid == "mcp.marketplaces":
+            enabled_tools = cfg.get("enabled_tools") or []
+            if isinstance(enabled_tools, str):
+                enabled_tools = [x.strip() for x in enabled_tools.split(",") if x.strip()]
+            tool_names = set(enabled_tools) if enabled_tools else {
+                str(t.get("name") or "").strip() for t in (matched.get("cached_tools") or [])
+            }
+            if "cian_search" in tool_names:
+                out.append(
+                    "### REAL ESTATE SEARCH (CIAN):\n"
+                    "- For requests about buying, renting (long-term or daily), or market prices of apartments/houses/rooms, "
+                    "prioritize calling `cian_search` (and `cian_card` for details) instead of generic `web_search`."
+                )
+        return "\n\n".join(out).strip() or f"No extra instructions for '{pid}'."
 
     def handles_tool(self, tool_name: str) -> bool:
         if tool_name in self._tool_owner_map:

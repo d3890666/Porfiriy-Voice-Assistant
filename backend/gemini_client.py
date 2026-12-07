@@ -427,6 +427,24 @@ class GeminiProxyClient:
                 base_decls.append(big_tool)
                 declared_names.add("ask_big_model")
 
+            dom_tool = _make_decl(
+                name="get_domain_instructions",
+                description=(
+                    "Load detailed instructions/rules for a specific plugin or MCP domain "
+                    "(e.g. 'mcp.marketplaces', 'builtin.mail_imap', 'builtin.kinowatch', 'builtin.keenetic', 'builtin.yandex_maps') "
+                    "when needed before calling its tools."
+                ),
+                parameters=types.Schema(
+                    type="OBJECT",
+                    properties={
+                        "domain": types.Schema(type="STRING", description="Provider/plugin ID or domain keyword"),
+                    },
+                    required=["domain"],
+                ),
+            )
+            base_decls.append(dom_tool)
+            declared_names.add("get_domain_instructions")
+
             if (
                 _opts.get("serper_api_key")
                 or _opts.get("web_search_model")

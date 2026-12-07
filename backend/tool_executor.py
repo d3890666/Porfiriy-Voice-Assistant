@@ -219,6 +219,13 @@ class ToolExecutor:
                 tool_logger.debug(f"[VOICEPRINT] Guard check note: {e_vp_g}")
 
         try:
+            if name == "get_domain_instructions":
+                domain = str(args.get("domain") or "").strip()
+                if plugin_registry_singleton:
+                    inst = plugin_registry_singleton.get_domain_instructions(domain, options)
+                    return {"status": "ok", "domain": domain, "instructions": inst}
+                return {"status": "error", "error": "Plugin registry unavailable"}
+
             if name == "call_ha_service":
                 domain = args.get("domain")
                 service = args.get("service")

@@ -1,6 +1,9 @@
 import datetime
+import hashlib
+import json
 import logging
-from typing import Any, Dict, List, Optional
+import time
+from typing import Any, Dict, List, Optional, Tuple
 
 try:
     from .db import db_singleton
@@ -17,6 +20,9 @@ except ImportError:
         quiet_mode_singleton = None
 
 logger = logging.getLogger("prompt_builder")
+
+_PROMPT_CACHE: Dict[str, Tuple[float, str]] = {}
+_PROMPT_CACHE_TTL_S = 30.0
 
 
 def resolve_target_player(dev: Optional[Dict[str, Any]], options: Dict[str, Any]) -> str:
@@ -113,8 +119,39 @@ async def build_system_prompt(
     area_name: Optional[str] = None,
     mode: str = "satellite",
     extra_context: str = "",
+    include_timestamp: bool = True,
+    compact_plugins: bool = False,
 ) -> str:
-    """Единая сборка системного промпта Порфирия для всех клиентов (ESP32, PC Streamer, Яндекс Станция)."""
+    """Единая сборка системного промпта Порфирия с TTL-кэшем (30с) и опциональным compact_plugins."""
+    resolved_area = area_name or ((dev or {}).get("area_name") if isinstance(dev, dict) else None) or "Не указана"
+    target_player = resolve_target_player(dev, options)
+    quiet_active = bool(quiet_mode_singleton and quiet_mode_singleton.is_active(options))
+    opt_sig_src = json.dumps(
+        {
+            k: options.get(k)
+            for k in (
+                "prompt_persona", "system_prompt", "prompt_users",
+                "prompt_smart_home", "prompt_general",
+                "quiet_mode_volume",
+            )
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+        default=str,
+    )
+    cache_key = hashlib.sha256(
+        f"{mode}|{resolved_area}|{target_player}|{quiet_active}|{compact_plugins}|{extra_context}|{opt_sig_src}".encode("utf-8", "ignore")
+    ).hexdigest()[:24]
+
+    cached = _PROMPT_CACHE.get(cache_key)
+    now_mono = time.monotonic()
+    if cached and (now_mono - cached[0]) < _PROMPT_CACHE_TTL_S:
+        base_prompt = cached[1]
+        if not include_timestamp:
+            return base_prompt
+        now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S (%A)")
+        return f"{base_prompt}\n\n### CURRENT LOCAL DATE & TIME:\n{now_str}"
+
     persona = options.get("prompt_persona", "") or options.get("system_prompt", "")
     db_users = ""
     if db_singleton:
@@ -132,8 +169,6 @@ async def build_system_prompt(
     users = db_users or options.get("prompt_users", "")
     smart_home = options.get("prompt_smart_home", "")
     general = options.get("prompt_general", "")
-    resolved_area = area_name or ((dev or {}).get("area_name") if isinstance(dev, dict) else None) or "Не указана"
-    target_player = resolve_target_player(dev, options)
 
     if mode == "station_openai":
         entities_prompt = ""
@@ -212,7 +247,7 @@ async def build_system_prompt(
 
     if plugin_registry_singleton:
         try:
-            plugin_sections = plugin_registry_singleton.get_active_prompt_sections(options)
+            plugin_sections = plugin_registry_singleton.get_active_prompt_sections(options, compact_long=compact_plugins)
             if plugin_sections and plugin_sections.strip():
                 parts.append(plugin_sections.strip())
         except Exception as e:
@@ -247,25 +282,16 @@ async def build_system_prompt(
         parts.append(extra_context.strip())
 
     parts.append(
-        "### PERSISTENT SCHEDULER & AUTOMATIONS (schedule_create, schedule_list, schedule_manage):\n"
-        "- Use `schedule_create` whenever the user asks for countdown timers ('поставь таймер на 5 минут' -> `direct_tool` + `alarm_chime`), "
-        "delayed Telegram notifications ('через 10 секунд напиши в телегу...' -> `direct_tool` + `send_to_telegram`), "
-        "delayed device actions (`direct_tool` + `call_ha_service`), recurring price/release watchers or daily briefings (`ai_prompt`), "
-        "or Home Assistant event triggers ('когда Денис вернётся домой и не уйдёт 5 минут' -> `ha_event` with `ha_tracker`, `to_state='home'`, `for_seconds=300`).\n"
-        "- Use `schedule_list` and `schedule_manage` to check, pause, resume, run, or cancel timers and scheduled tasks."
+        "### SCHEDULER (schedule_create, schedule_list, schedule_manage):\n"
+        "- Timers/delayed actions: `schedule_create` (`direct_tool` + `alarm_chime`/`call_ha_service`/`send_to_telegram`); recurring/watchers: `ai_prompt` or `ha_event`. Check/cancel: `schedule_list`/`schedule_manage`."
     )
 
     parts.append(
-        "### FACTUAL VERIFICATION & TEMPORAL ACCURACY:\n"
-        "- Timeliness is an essential property of truth. Always evaluate dates, schedules, statuses, prices, and versions against CURRENT LOCAL DATE & TIME below.\n"
-        "- Never present an outdated snippet as current reality. If search results conflict or suggest something is closed/ended/unavailable when the user asks about now or the near future, "
-        "run one targeted follow-up `web_search` to verify whether it was extended, moved, or updated before giving a final verdict."
+        "### FACTUAL ACCURACY:\n"
+        "- Evaluate dates, prices, and statuses against CURRENT LOCAL DATE & TIME. Never present outdated snippets as current; run one follow-up `web_search` if results conflict."
     )
 
-    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S (%A)")
-    parts.append(f"### CURRENT LOCAL DATE & TIME:\n{now_str}")
-
-    if quiet_mode_singleton and quiet_mode_singleton.is_active(options):
+    if quiet_active:
         parts.append(
             "### QUIET NIGHT MODE (ACTIVE NOW):\n"
             "- Night quiet mode is currently active (people may be asleep; accidental false wake triggers are possible).\n"
@@ -274,4 +300,9 @@ async def build_system_prompt(
             "- If there IS a clear request (e.g. 'подними шторы', 'сколько времени', 'выключи розетку'), execute it immediately, calmly, and concisely."
         )
 
-    return "\n\n".join(parts)
+    base_prompt = "\n\n".join(parts)
+    _PROMPT_CACHE[cache_key] = (time.monotonic(), base_prompt)
+    if not include_timestamp:
+        return base_prompt
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S (%A)")
+    return f"{base_prompt}\n\n### CURRENT LOCAL DATE & TIME:\n{now_str}"

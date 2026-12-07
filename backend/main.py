@@ -1249,6 +1249,109 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
         except Exception:
             pass
 
+    import contextlib
+    import hashlib
+    _WARM_TTL_S = 240.0
+    warm_lock = asyncio.Lock()
+    warm_state: Dict[str, Any] = {
+        "stack": None,
+        "session": None,
+        "prompt_hash": "",
+        "model": "",
+        "created_at": 0.0,
+    }
+    warm_task: Optional[asyncio.Task] = None
+
+    async def _close_warm_session() -> None:
+        async with warm_lock:
+            st = warm_state.get("stack")
+            warm_state["stack"] = None
+            warm_state["session"] = None
+            warm_state["prompt_hash"] = ""
+            warm_state["model"] = ""
+            warm_state["created_at"] = 0.0
+            if st is not None:
+                try:
+                    await st.aclose()
+                except Exception:
+                    pass
+
+    async def _prewarm_session(delay_s: float = 0.8) -> None:
+        if delay_s > 0:
+            await asyncio.sleep(delay_s)
+        if session_active:
+            return
+        try:
+            opts_w = get_options()
+            api_key_w = get_active_gemini_key(opts_w)
+            if not api_key_w:
+                return
+            dev_w = device_manager.get_device(client_mac)
+            area_w = (dev_w or {}).get("area_name")
+            prompt_w = await build_system_prompt(
+                opts_w, ha_api_singleton, dev=dev_w, area_name=area_w,
+                mode="satellite", include_timestamp=False, compact_plugins=True,
+            )
+            p_hash = hashlib.sha256(prompt_w.encode("utf-8", "ignore")).hexdigest()[:16]
+            model_w = str(opts_w.get("gemini_model") or DEFAULT_GEMINI_MODEL)
+            async with warm_lock:
+                if (
+                    warm_state.get("session") is not None
+                    and warm_state.get("prompt_hash") == p_hash
+                    and warm_state.get("model") == model_w
+                    and (time.monotonic() - float(warm_state.get("created_at") or 0.0)) < (_WARM_TTL_S - 30.0)
+                ):
+                    return
+            await _close_warm_session()
+            if session_active:
+                return
+            t0_w = time.monotonic()
+            gc_w = GeminiProxyClient(
+                api_key=api_key_w,
+                model=model_w,
+                system_instruction=prompt_w,
+                voice_name=opts_w.get("gemini_voice", "Puck"),
+                vad_silence_ms=int(opts_w.get("vad_silence_duration_ms", 1200)),
+                vad_prefix_padding_ms=int(opts_w.get("vad_prefix_padding_ms", 500)),
+                vad_start_sensitivity=str(opts_w.get("vad_start_sensitivity", "LOW")),
+                vad_end_sensitivity=str(opts_w.get("vad_end_sensitivity", "LOW")),
+                enable_ha_tools=True,
+                enable_google_search=bool(opts_w.get("enable_google_search", False)),
+                disable_auto_vad=True,
+                api_version="v1beta",
+                blocking_tools=True,
+                no_interruption=True,
+                turn_includes_only_activity=True,
+            )
+            stack_w = contextlib.AsyncExitStack()
+            sess_w = await stack_w.enter_async_context(gc_w.connect())
+            async with warm_lock:
+                if session_active:
+                    try:
+                        await stack_w.aclose()
+                    except Exception:
+                        pass
+                    return
+                warm_state["stack"] = stack_w
+                warm_state["session"] = sess_w
+                warm_state["prompt_hash"] = p_hash
+                warm_state["model"] = model_w
+                warm_state["created_at"] = time.monotonic()
+            logger.info(
+                f"[YANDEX-WS] Pre-warmed Gemini Live session ready for {client_mac} "
+                f"(prompt_chars={len(prompt_w)}, connect={time.monotonic() - t0_w:.2f}s)"
+            )
+        except asyncio.CancelledError:
+            pass
+        except Exception as e_w:
+            logger.debug(f"[YANDEX-WS] Pre-warm skipped for {client_mac}: {e_w}")
+
+    def _schedule_prewarm(delay_s: float = 0.8) -> None:
+        nonlocal warm_task
+        if warm_task and not warm_task.done():
+            warm_task.cancel()
+        warm_task = asyncio.create_task(_prewarm_session(delay_s))
+
     # Сразу отправляем Станции актуальный конфиг (openWakeWord + DSP + LED + ночной порог если активен тихий режим)
     try:
         opts_init = get_options()
@@ -1259,6 +1362,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
         quiet_mode_singleton.record_pushed_threshold(client_mac, init_cfg["ww_threshold"])
     except Exception:
         pass
+    _schedule_prewarm(0.8)
 
     async def _run_gemini_session(my_sid: int):
         nonlocal session_active, audio_queue, gemini_is_speaking, gemini_responded
@@ -1291,6 +1395,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
             session_active = False
             device_manager.set_device_state(client_mac, "idle")
             await _send_json({"type": "state", "state": "idle"})
+            _schedule_prewarm(1.0)
             return
 
         recent_voice_msgs = db_singleton.get_recent_dialogue(
@@ -1314,7 +1419,13 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
         )
         t_start = time.monotonic()
         full_prompt = await build_system_prompt(
-            options, ha_api, area_name=area_name, mode="satellite", extra_context=station_ctx
+            options,
+            ha_api,
+            area_name=area_name,
+            mode="satellite",
+            extra_context=station_ctx,
+            include_timestamp=False,
+            compact_plugins=True,
         )
         t_prompt = time.monotonic() - t_start
 
@@ -1446,14 +1557,41 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                 if fb_hist:
                     eff_prompt = f"{full_prompt}\n\n{fb_hist}"
 
-            gemini_client = _make_station_gemini(eff_prompt, model_override=model_override)
             t_conn = time.monotonic()
             tag = "[RETRY] " if replay_chunks is not None else ""
-            async with gemini_client.connect() as session:
+            cur_model = str(model_override or options.get("gemini_model") or DEFAULT_GEMINI_MODEL)
+            cur_hash = hashlib.sha256(eff_prompt.encode("utf-8", "ignore")).hexdigest()[:16]
+            warm_stack_used = None
+            warm_sess_used = None
+            if replay_chunks is None and model_override is None and use_native_turns:
+                async with warm_lock:
+                    if (
+                        warm_state.get("session") is not None
+                        and warm_state.get("model") == cur_model
+                        and warm_state.get("prompt_hash") == cur_hash
+                        and (time.monotonic() - float(warm_state.get("created_at") or 0.0)) < _WARM_TTL_S
+                    ):
+                        warm_stack_used = warm_state["stack"]
+                        warm_sess_used = warm_state["session"]
+                        warm_state["stack"] = None
+                        warm_state["session"] = None
+                        warm_state["prompt_hash"] = ""
+                        warm_state["model"] = ""
+                        warm_state["created_at"] = 0.0
+
+            async with contextlib.AsyncExitStack() as run_stack:
+                if warm_sess_used is not None and warm_stack_used is not None:
+                    session = warm_sess_used
+                    run_stack.push_async_callback(warm_stack_used.aclose)
+                    conn_mode = "WARM"
+                else:
+                    gemini_client = _make_station_gemini(eff_prompt, model_override=model_override)
+                    session = await run_stack.enter_async_context(gemini_client.connect())
+                    conn_mode = "COLD"
                 q_backlog = len(replay_chunks) if replay_chunks is not None else (audio_queue.qsize() if audio_queue else 0)
                 logger.info(
-                    f"[YANDEX-WS] {tag}Gemini connected for {client_mac} "
-                    f"(prompt={t_prompt:.2f}s, connect={time.monotonic() - t_conn:.2f}s, backlog={q_backlog} chunks, hist={len(recent_voice_msgs)})"
+                    f"[YANDEX-WS] {tag}Gemini connected [{conn_mode}] for {client_mac} "
+                    f"(prompt={t_prompt:.2f}s, prompt_chars={len(eff_prompt)}, connect={time.monotonic() - t_conn:.2f}s, backlog={q_backlog} chunks, hist={len(recent_voice_msgs)})"
                 )
 
                 for turn_idx in range(5):
@@ -1516,7 +1654,11 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                             )
 
                             wav_turn = pcm16_to_wav(raw_turn_pcm, sample_rate=16000)
-                            cur_parts = [types.Part.from_bytes(data=wav_turn, mime_type="audio/wav")]
+                            now_ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S (%A)")
+                            cur_parts = [
+                                types.Part.from_text(text=f"[CURRENT LOCAL DATE & TIME: {now_ts}]"),
+                                types.Part.from_bytes(data=wav_turn, mime_type="audio/wav"),
+                            ]
                             try:
                                 from voiceprint import voiceprint_singleton
                                 if voiceprint_singleton.has_enrolled_users() and voiceprint_singleton.is_model_ready():
@@ -2154,6 +2296,9 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
         logger.error(f"[YANDEX-WS] Error for {client_mac}: {e}")
     finally:
         _cancel_eos_watchdog()
+        if warm_task and not warm_task.done():
+            warm_task.cancel()
+        await _close_warm_session()
         session_active = False
         if session_task and not session_task.done():
             session_task.cancel()
