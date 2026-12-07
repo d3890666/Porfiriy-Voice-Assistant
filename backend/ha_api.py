@@ -184,43 +184,41 @@ class HomeAssistantAPI:
                 return ""
                 
             lines = []
+            exposed_meta = await self.get_exposed_entities_metadata()
+            exposed_domains = {eid.split(".", 1)[0] for eid in (exposed_meta or {}) if "." in eid}
             excluded_domains = {
-                "conversation", "persistent_notification", "recorder", "system_log", 
-                "logger", "homeassistant", "frontend", "ffmpeg", "hassio"
+                "conversation", "persistent_notification", "recorder", "system_log",
+                "logger", "homeassistant", "frontend", "ffmpeg", "hassio",
+                "music_assistant", "mass", "camera", "script", "automation",
+                "weather", "todo", "notify", "assist_satellite", "tts", "stt",
+                "cloud", "backup", "update", "ai_task", "esphome", "mqtt", "zha",
             }
-            
+            excluded_prefixes = ("keenetic", "telegram", "zwave", "google_generative_ai", "openai", "open_router")
+
             for domain, domain_services in services.items():
-                if domain in excluded_domains or not isinstance(domain_services, dict):
+                if domain in excluded_domains or domain.startswith(excluded_prefixes) or not isinstance(domain_services, dict):
+                    continue
+                is_transport = any(k in domain.lower() for k in ("transport", "bus", "metro", "transit"))
+                if not (is_transport or domain in exposed_domains):
                     continue
                 for s_name, s_info in domain_services.items():
                     if not isinstance(s_info, dict):
                         continue
-                    # Действие поддерживает возврат данных (response) или относится к транспорту
-                    is_transport = any(k in domain.lower() for k in ("transport", "bus", "metro", "transit"))
                     if "response" in s_info or is_transport:
-                        desc = s_info.get("description") or s_info.get("name") or "Action with data response"
+                        short_desc = str(s_info.get("description") or s_info.get("name") or "").strip().replace("\n", " ")[:90]
                         fields = s_info.get("fields", {})
-                        param_strs = []
+                        param_names = []
                         if isinstance(fields, dict):
                             for fname, fdesc in fields.items():
-                                if not isinstance(fdesc, dict):
-                                    param_strs.append(fname)
-                                    continue
-                                req = " (required)" if fdesc.get("required") else ""
-                                eg = f", e.g. {fdesc.get('example')}" if fdesc.get("example") is not None else ""
-                                p_desc = fdesc.get("description", "")
-                                if p_desc:
-                                    param_strs.append(f"{fname}{req}: {p_desc}{eg}")
-                                else:
-                                    param_strs.append(f"{fname}{req}{eg}")
-                        params_line = f" Parameters: {'; '.join(param_strs)}" if param_strs else ""
-                        lines.append(f"- Action: `{domain}.{s_name}` | {desc}.{params_line}")
-            
+                                req = "*" if isinstance(fdesc, dict) and fdesc.get("required") else ""
+                                param_names.append(f"{fname}{req}")
+                        sig = f"{domain}.{s_name}({', '.join(param_names)})"
+                        lines.append(f"- `{sig}` — {short_desc}" if short_desc else f"- `{sig}`")
+
             if lines:
                 return (
-                    "### AVAILABLE HOME ASSISTANT DATA ACTIONS:\n"
-                    "You can call these actions via `call_ha_service` to fetch live data (e.g. transport arrivals, weather, calendar). "
-                    "When called, provide the parameters specified below:\n" + "\n".join(lines)
+                    "### HOME ASSISTANT DATA ACTIONS (`call_ha_service`):\n"
+                    + "\n".join(lines)
                 )
             return ""
         except Exception as e:
