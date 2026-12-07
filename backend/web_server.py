@@ -324,16 +324,6 @@ class WebServer:
                 installed_ver = d.get("firmware") or cfg.get("quasar_version") or ""
                 d["firmware"] = installed_ver
                 d["has_update"] = bool(not installed_ver or installed_ver != bundled_quasar_ver)
-
-                saved_vol = self.ducking_manager.get_saved_volume(d["mac"])
-                if saved_vol is not None:
-                    cfg["speaker_volume"] = saved_vol
-                else:
-                    player = StationDuckingManager.resolve_station_player(d, opts)
-                    st = states_by_id.get(player)
-                    vol_lvl = st.get("attributes", {}).get("volume_level") if isinstance(st, dict) else None
-                    if vol_lvl is not None:
-                        cfg["speaker_volume"] = round(float(vol_lvl), 2)
                     
         return web.json_response({"devices": devices})
 
@@ -357,18 +347,6 @@ class WebServer:
                 if dev and dev.get("device_type") == "yandex_station":
                     vol_level = max(0.0, min(1.0, round(float(data["speaker_volume"]), 2)))
                     data["speaker_volume"] = vol_level
-                    opts = self.options_callback() if self.options_callback else {}
-                    player = StationDuckingManager.resolve_station_player(dev, opts)
-                    if player and self.ha_api:
-                        self.ducking_manager.set_explicit_volume(mac, vol_level)
-                        logger.info(f"[CARD VOLUME] Setting {player} volume to {vol_level} from station card {mac}")
-                        await self.ha_api.call_service("media_player", "volume_set", {
-                            "entity_id": player,
-                            "volume_level": vol_level
-                        })
-                    if self.quasar_manager:
-                        target_pct = int(round(vol_level * 100))
-                        self.quasar_manager.set_station_hw_volume(dev, target_pct)
             success = await self.device_manager.update_device_config(mac, data)
             return web.json_response({"success": success})
         except Exception as e:

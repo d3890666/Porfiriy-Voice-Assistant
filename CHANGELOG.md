@@ -1,5 +1,10 @@
 # Журнал изменений (Changelog)
 
+## 0.0.262
+- **Полное разделение громкости голоса и музыки на Яндекс Станции (`audio_utils.py`, `web_server.py`, `app.js`)**:
+  - Ползунок `🗣️ Громкость голоса` (`speaker_volume`) на карточке Станции полностью отвязан от музыкального плеера HA и `ALSA Master`, и теперь масштабирует исключительно голос Порфирия и earcons в `compute_response_voice_gain()`.
+- Синхронизация версий до `0.0.262`.
+
 ## 0.0.261
 - **Совместимость 64-битного `shairport-sync` и голоса Порфирия (`porfiriy_stationd.py`, `stationd-1.14`)**:
   - Устранён конфликт 32-бит/64-бит ALSA `dmix` shared memory (`unable to create IPC shm instance`): `NonBlockingAudioPlayer` автоматически использует 64-битный `/data/opt/shairport-sync/bin/aplay64` поверх общего `sps_dmix_spk` (при наличии), с fallback на системный `aplay -D default`.

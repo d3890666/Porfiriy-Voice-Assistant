@@ -85,10 +85,17 @@ def compute_response_voice_gain(
     options: Dict[str, Any],
     quiet_active: bool,
 ) -> float:
-    """Итоговый коэффициент громкости ответа с учётом адаптивной громкости колонки и ночного тихого режима."""
-    gain = 1.0
+    """Итоговый коэффициент громкости ответа с учётом speaker_volume, адаптивной громкости и ночного тихого режима."""
+    base_vol = 0.5
+    if isinstance(dev_cfg, dict) and dev_cfg.get("speaker_volume") is not None:
+        try:
+            base_vol = max(0.0, min(1.0, float(dev_cfg["speaker_volume"])))
+        except (TypeError, ValueError):
+            base_vol = 0.5
+    gain = base_vol
     if isinstance(dev_cfg, dict) and dev_cfg.get("adaptive_volume_enabled"):
-        gain = compute_adaptive_voice_gain(speech_dbfs, str(dev_cfg.get("adaptive_volume_mode") or "medium"))
+        adapt = compute_adaptive_voice_gain(speech_dbfs, str(dev_cfg.get("adaptive_volume_mode") or "medium"))
+        gain = base_vol * adapt
     if quiet_active:
         q_vol = max(0.0, min(1.0, float((options or {}).get("quiet_mode_volume", 0.30))))
         gain = 0.0 if q_vol <= 0.0 else min(gain, q_vol)
