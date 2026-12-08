@@ -730,11 +730,15 @@ class ToolExecutor:
                                 f"РЕЗУЛЬТАТЫ ПОИСКА:\n{raw_snippets[:12000]}"
                             )
                             try:
-                                v_res = await big_model_pool_singleton.run_text_task(
-                                    verify_prompt,
-                                    options,
-                                    enable_google_search=False,
-                                    preferred_model=pref_model,
+                                v_res = await asyncio.wait_for(
+                                    big_model_pool_singleton.run_text_task(
+                                        verify_prompt,
+                                        options,
+                                        enable_google_search=False,
+                                        preferred_model=pref_model,
+                                        timeout_s=6.0,
+                                    ),
+                                    timeout=8.0,
                                 )
                                 if v_res.get("success") and (v_res.get("text") or "").strip():
                                     answer_txt = v_res["text"].strip()
@@ -743,7 +747,7 @@ class ToolExecutor:
                                         f"Web search fact-checked via {verified_by} ({len(answer_txt)} chars)"
                                     )
                             except Exception as v_ex:
-                                tool_logger.warning(f"Web search fact-check skipped: {v_ex}")
+                                tool_logger.warning(f"Web search fact-check skipped (using raw Serper): {v_ex}")
 
                         try:
                             db_singleton.save_rich_result(
