@@ -1970,16 +1970,38 @@ function populateGlobalSettingsForm() {
   setVal('cfg-prompt-smart-home', getPromptVal('prompt_smart_home', 'smart-home'));
   setVal('cfg-prompt-general', getPromptVal('prompt_general', 'general'));
 
-  // Настройки серверного вейкворда (openWakeWord)
-  const wwSrvEnabled = globalOptions.ww_server_enabled !== false;
+  // Настройки серверного вейкворда (LiveKit v2 / openWakeWord)
+  const wwSrvEnabled = Boolean(globalOptions.ww_server_enabled);
   const wwSrvChk = document.getElementById('cfg-ww-server-enabled');
   if (wwSrvChk) wwSrvChk.checked = wwSrvEnabled;
   toggleAccordionByCheckbox('acc-ww-server', wwSrvEnabled);
+
+  if (globalOptions.ww_server_model_path) {
+    setVal('cfg-ww-model-path', globalOptions.ww_server_model_path);
+  }
 
   const wwThresh = globalOptions.ww_server_threshold !== undefined ? globalOptions.ww_server_threshold : 0.94;
   setVal('cfg-ww-threshold', wwThresh);
   const valWw = document.getElementById('val-ww-server-threshold');
   if (valWw) valWw.innerText = parseFloat(wwThresh).toFixed(2);
+
+  const wwVad = globalOptions.ww_server_vad_threshold !== undefined ? globalOptions.ww_server_vad_threshold : 0.35;
+  setVal('cfg-ww-server-vad-threshold', wwVad);
+  const valWwVad = document.getElementById('val-ww-server-vad-threshold');
+  if (valWwVad) valWwVad.innerText = parseFloat(wwVad).toFixed(2);
+
+  const wwPat = globalOptions.ww_server_patience !== undefined ? globalOptions.ww_server_patience : 2;
+  setVal('cfg-ww-server-patience', wwPat);
+  const valWwPat = document.getElementById('val-ww-server-patience');
+  if (valWwPat) valWwPat.innerText = String(wwPat);
+
+  const wwCapChk = document.getElementById('cfg-ww-server-capture-enabled');
+  if (wwCapChk) wwCapChk.checked = Boolean(globalOptions.ww_server_capture_enabled);
+
+  const wwCapThr = globalOptions.ww_server_capture_threshold !== undefined ? globalOptions.ww_server_capture_threshold : 0.55;
+  setVal('cfg-ww-server-capture-threshold', wwCapThr);
+  const valWwCap = document.getElementById('val-ww-server-capture-threshold');
+  if (valWwCap) valWwCap.innerText = parseFloat(wwCapThr).toFixed(2);
   if (typeof updateMonitorThreshold === 'function') {
     updateMonitorThreshold(parseFloat(wwThresh));
   }
@@ -2183,6 +2205,10 @@ async function saveGlobalSettings(e) {
       prompt_smart_home: document.getElementById('cfg-prompt-smart-home')?.value || '',
       prompt_general: document.getElementById('cfg-prompt-general')?.value || '',
       ww_server_threshold: parseFloat(document.getElementById('cfg-ww-threshold')?.value || 0.94),
+      ww_server_vad_threshold: parseFloat(document.getElementById('cfg-ww-server-vad-threshold')?.value ?? 0.35),
+      ww_server_patience: parseInt(document.getElementById('cfg-ww-server-patience')?.value || 2, 10),
+      ww_server_capture_enabled: document.getElementById('cfg-ww-server-capture-enabled')?.checked || false,
+      ww_server_capture_threshold: parseFloat(document.getElementById('cfg-ww-server-capture-threshold')?.value || 0.55),
       openai_api_enabled: document.getElementById('cfg-openai-api-enabled')?.checked !== false,
       openai_api_port: parseInt(document.getElementById('cfg-openai-api-port')?.value || 8000),
       earcon_volume_enabled: document.getElementById('cfg-earcon-volume-enabled')?.checked !== false,
@@ -2451,11 +2477,17 @@ window.startWwMonitorPolling = function() {
       const engineBadge = document.getElementById('ww-engine-status-badge');
       if (engineBadge && data.__engine__) {
         const eng = data.__engine__;
-        if (eng.is_ready) {
+        if (eng.enabled === false) {
+          engineBadge.style.background = 'rgba(139, 148, 158, 0.15)';
+          engineBadge.style.color = '#8b949e';
+          engineBadge.innerText = '⏸️ Отключён в настройках';
+          engineBadge.title = 'Включите тумблер серверного вейкворда выше для запуска';
+        } else if (eng.is_ready) {
+          const backendLabel = eng.backend_mode === 'livekit_v2' ? 'LiveKit v2' : 'OWW';
           engineBadge.style.background = 'rgba(46, 160, 67, 0.15)';
           engineBadge.style.color = '#3fb950';
-          engineBadge.innerText = `🟢 Модель: ${eng.model_name || 'porfiriy'} активна`;
-          engineBadge.title = 'Серверный детектор openWakeWord успешно загружен и готов';
+          engineBadge.innerText = `🟢 ${backendLabel}: ${eng.model_name || 'porfiriy'} • ${eng.vad_ready ? 'VAD ✓' : 'без VAD'}`;
+          engineBadge.title = 'Серверный детектор вейкворда успешно загружен и готов';
         } else {
           engineBadge.style.background = 'rgba(248, 81, 73, 0.15)';
           engineBadge.style.color = '#f85149';

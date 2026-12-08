@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Порфирий — Управление парком колонок</title>
-  <link rel="stylesheet" href="static/style.css?v=0.0.272">
+  <link rel="stylesheet" href="static/style.css?v=0.0.273">
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -20,7 +20,7 @@
         </div>
         <div>
           <h1 class="brand-title">ПОРФИРИЙ</h1>
-          <p class="brand-subtitle">Голосовой алгоритмический следователь • <span id="app-version">v0.0.272</span></p>
+          <p class="brand-subtitle">Голосовой алгоритмический следователь • <span id="app-version">v0.0.273</span></p>
         </div>
       </div>
       
@@ -829,7 +829,7 @@
             <summary class="settings-accordion-summary">
               <div class="settings-accordion-title">
                 <span class="settings-accordion-chevron">▶</span>
-                <span>🎙️ Серверный вейкворд (openWakeWord ONNX)</span>
+                <span>🎙️ Серверный вейкворд (LiveKit v2 / openWakeWord ONNX)</span>
                 <span class="settings-accordion-sub">Только для ПК-стримера / ESP32 в серверном режиме</span>
               </div>
               <label class="switch" style="margin: 0;" onclick="event.stopPropagation();" title="Включить / отключить серверный openWakeWord (экономия RAM/CPU если используется только нативный wakeword на Станции)">
@@ -851,8 +851,58 @@
 
                 <div class="form-field full-width">
                   <label for="cfg-ww-threshold">Глобальный порог срабатывания: <span id="val-ww-server-threshold">0.94</span></label>
-                  <input type="range" id="cfg-ww-threshold" name="ww_server_threshold" min="0.30" max="1.00" step="0.01" value="0.94" oninput="document.getElementById('val-ww-server-threshold').innerText = parseFloat(this.value).toFixed(2); updateMonitorThreshold(parseFloat(this.value));">
+                  <input type="range" id="cfg-ww-threshold" name="ww_server_threshold" min="0.05" max="1.00" step="0.01" value="0.94" oninput="document.getElementById('val-ww-server-threshold').innerText = parseFloat(this.value).toFixed(2); updateMonitorThreshold(parseFloat(this.value));">
                 </div>
+
+                <!-- Анти-ложняки серверного вейкворда -->
+                <div class="form-field full-width" style="background: rgba(52, 211, 153, 0.04); border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; padding: 10px 12px;">
+                  <div style="font-size: 12.5px; font-weight: 600; color: #34d399; margin-bottom: 8px;">🛡️ Защита от ложных срабатываний</div>
+                  <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; font-size: 12px;">
+                    <div>
+                      <label for="cfg-ww-server-vad-threshold" style="display:flex; justify-content:space-between; margin-bottom:4px;">
+                        <span>🗣️ Порог Silero VAD (0 = выкл):</span>
+                        <span id="val-ww-server-vad-threshold" style="font-family:monospace; color:#34d399;">0.35</span>
+                      </label>
+                      <input type="range" id="cfg-ww-server-vad-threshold" name="ww_server_vad_threshold" min="0" max="0.9" step="0.05" value="0.35" oninput="document.getElementById('val-ww-server-vad-threshold').innerText = parseFloat(this.value).toFixed(2)">
+                    </div>
+                    <div>
+                      <label for="cfg-ww-server-patience" style="display:flex; justify-content:space-between; margin-bottom:4px;">
+                        <span>⏱️ Patience (чанков по 80 мс):</span>
+                        <span id="val-ww-server-patience" style="font-family:monospace; color:#34d399;">2</span>
+                      </label>
+                      <input type="range" id="cfg-ww-server-patience" name="ww_server_patience" min="1" max="6" step="1" value="2" oninput="document.getElementById('val-ww-server-patience').innerText = this.value">
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Сбор звуков серверного вейкворда -->
+                <details class="form-field full-width" style="background: rgba(251, 191, 36, 0.04); border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; padding: 8px 12px;" ontoggle="if(this.open) loadWwCaptures('')">
+                  <summary style="cursor: pointer; font-size: 12.5px; font-weight: 600; color: #fbbf24;">🧪 Сбор звуков вейкворда (для обучения)</summary>
+                  <div style="margin-top: 10px; display: flex; flex-direction: column; gap: 10px; font-size: 12px;">
+                    <label style="display:flex; align-items:center; gap:7px; cursor:pointer; margin:0; color:#f1f5f9;">
+                      <input type="checkbox" id="cfg-ww-server-capture-enabled" name="ww_server_capture_enabled">
+                      <span>🎙️ Записывать 3с клипы (триггеры и near-miss) на сервер HA</span>
+                    </label>
+                    <div>
+                      <label for="cfg-ww-server-capture-threshold" style="display:flex; justify-content:space-between; margin-bottom:4px;">
+                        <span>🎚️ Порог захвата near-miss:</span>
+                        <span id="val-ww-server-capture-threshold" style="font-family:monospace; color:#fbbf24;">0.55</span>
+                      </label>
+                      <input type="range" id="cfg-ww-server-capture-threshold" name="ww_server_capture_threshold" min="0.05" max="0.99" step="0.01" value="0.55" oninput="document.getElementById('val-ww-server-capture-threshold').innerText = parseFloat(this.value).toFixed(2)">
+                    </div>
+                    <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.08);">
+                      <span id="ww-cap-stats-" style="font-size: 11px; color: #cbd5e1; font-family: monospace;">Собрано: —</span>
+                      <div style="display: flex; gap: 6px;">
+                        <button type="button" class="btn btn-secondary btn-sm" onclick="loadWwCaptures('')" style="font-size: 11px; padding: 3px 8px;">🔄</button>
+                        <button type="button" class="btn btn-secondary btn-sm" onclick="downloadWwCapturesArchive('')" style="font-size: 11px; padding: 3px 8px; color: #34d399; border-color: rgba(52, 211, 153, 0.4);">📦 Архив (.zip)</button>
+                        <button type="button" class="btn btn-secondary btn-sm" onclick="clearWwCaptures('')" style="font-size: 11px; padding: 3px 8px; color: #fca5a5; border-color: rgba(239, 68, 68, 0.35);">🗑️</button>
+                      </div>
+                    </div>
+                    <div id="ww-cap-list-" style="max-height: 190px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; background: #0d1117; border: 1px solid #30363d; border-radius: 6px; padding: 6px;">
+                      <span style="color: #8b949e; font-size: 11px;">Загрузка записей...</span>
+                    </div>
+                  </div>
+                </details>
 
                 <div class="form-field full-width" style="margin-top: 4px; background: rgba(0, 0, 0, 0.35); border: 1px solid rgba(88, 166, 255, 0.25); border-radius: 10px; padding: 16px; box-sizing: border-box;">
                   <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
@@ -1422,6 +1472,6 @@
 
   <div id="toast" class="toast">Успешно обновлено</div>
 
-  <script src="static/app.js?v=0.0.272"></script>
+  <script src="static/app.js?v=0.0.273"></script>
 </body>
 </html>

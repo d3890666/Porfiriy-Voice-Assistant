@@ -3213,6 +3213,51 @@ async def _memory_cleanup_loop():
         await asyncio.sleep(6 * 3600)
 
 
+def sync_ww_engine(opts: dict) -> None:
+    """Создаёт, обновляет или выгружает серверный WakeWordEngine согласно настройкам."""
+    global ww_engine
+    enabled = bool(opts.get("ww_server_enabled", False))
+    if not enabled:
+        if ww_engine is not None:
+            ww_engine = None
+            logger.info("[WW] Server-side wake word engine unloaded (disabled in settings).")
+        return
+
+    model_path = str(opts.get("ww_server_model_path") or _WW_MODEL_PATH).strip() or _WW_MODEL_PATH
+    thr = float(opts.get("ww_server_threshold", _WW_DEFAULT_THRESHOLD))
+    vad_thr = float(opts.get("ww_server_vad_threshold", 0.35))
+    patience = int(opts.get("ww_server_patience", 2))
+    cap_on = bool(opts.get("ww_server_capture_enabled", False))
+    cap_thr = float(opts.get("ww_server_capture_threshold", 0.55))
+
+    if ww_engine is None:
+        ww_engine = WakeWordEngine(
+            model_path=model_path,
+            threshold=thr,
+            vad_threshold=vad_thr,
+            patience=patience,
+            capture_enabled=cap_on,
+            capture_threshold=cap_thr,
+        )
+        if ww_engine.is_ready:
+            logger.info(
+                f"[WW] Server-side wake word engine ready (mode={ww_engine.backend_mode}, "
+                f"threshold={thr}, vad={vad_thr}, patience={patience})."
+            )
+        else:
+            logger.warning(f"[WW] Server-side wake word engine NOT ready: {ww_engine.last_error}")
+    else:
+        if model_path != ww_engine.model_path:
+            ww_engine.reload_model(model_path)
+        ww_engine.update_settings(
+            threshold=thr,
+            vad_threshold=vad_thr,
+            patience=patience,
+            capture_enabled=cap_on,
+            capture_threshold=cap_thr,
+        )
+
+
 async def main():
     port = 8765
     logger.info(f"Porfiriy Backend Server starting on ws://0.0.0.0:{port} ...")
@@ -3254,18 +3299,8 @@ async def main():
     telegram_gateway = TelegramBotGateway(ha_api_singleton, tool_executor, get_options, device_manager=device_manager)
     asyncio.create_task(telegram_gateway.start())
 
-    # 1. Инициализация серверного WakeWordEngine (openWakeWord ONNX)
-    global ww_engine
-    ww_threshold_global = float(options.get("ww_server_threshold", _WW_DEFAULT_THRESHOLD))
-    if options.get("ww_server_enabled", True):
-        ww_engine = WakeWordEngine(model_path=_WW_MODEL_PATH, threshold=ww_threshold_global)
-        if ww_engine.is_ready:
-            logger.info(f"[WW] Server-side wake word engine ready (threshold={ww_threshold_global}).")
-        else:
-            logger.warning("[WW] Server-side wake word engine NOT ready. Check porfiriy.onnx and openwakeword install.")
-    else:
-        ww_engine = None
-        logger.info("[WW] Server-side wake word engine disabled in settings (saving RAM/CPU).")
+    # 1. Инициализация серверного WakeWordEngine (LiveKit v2 / openWakeWord ONNX)
+    sync_ww_engine(options)
 
     # 2. Запуск MQTT Discovery Manager и менеджера тихого режима
     ha_api = ha_api_singleton
@@ -3290,6 +3325,7 @@ async def main():
         models_callback=get_available_models,
         refresh_models_callback=refresh_available_models,
         ww_engine_callback=lambda: ww_engine,
+        ww_engine_sync_callback=sync_ww_engine,
         port=8099
     )
     asyncio.create_task(web_server.start())

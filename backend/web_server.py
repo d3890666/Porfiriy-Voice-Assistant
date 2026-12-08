@@ -71,7 +71,7 @@ except ImportError:
     from plugins.yandex_maps import YandexMapsPlugin
 
 class WebServer:
-    def __init__(self, device_manager, ha_api, options_callback, options_save_callback: Optional[Callable[[Dict[str, Any]], None]] = None, phrase_manager=None, models_callback: Optional[Callable[[], List[Dict[str, Any]]]] = None, refresh_models_callback=None, ww_engine_callback=None, port: int = 8099):
+    def __init__(self, device_manager, ha_api, options_callback, options_save_callback: Optional[Callable[[Dict[str, Any]], None]] = None, phrase_manager=None, models_callback: Optional[Callable[[], List[Dict[str, Any]]]] = None, refresh_models_callback=None, ww_engine_callback=None, ww_engine_sync_callback=None, port: int = 8099):
         self.device_manager = device_manager
         self.ha_api = ha_api
         self.options_callback = options_callback
@@ -80,6 +80,7 @@ class WebServer:
         self.models_callback = models_callback
         self.refresh_models_callback = refresh_models_callback
         self.ww_engine_callback = ww_engine_callback  # () -> WakeWordEngine | None
+        self.ww_engine_sync_callback = ww_engine_sync_callback  # (opts: dict) -> None
         self.port = port
         self.app = web.Application()
         self.sse_queues = set()
@@ -506,7 +507,8 @@ class WebServer:
                 "prompt_smart_home", "prompt_general",
                 "ducking_mode", "enable_media_ducking", "ducking_volume_factor", "default_media_player",
                 "ma_api_key", "regenerate_phrases",
-                "ww_server_threshold",
+                "ww_server_threshold", "ww_server_model_path", "ww_server_vad_threshold",
+                "ww_server_patience", "ww_server_capture_enabled", "ww_server_capture_threshold",
                 "openai_api_enabled", "openai_api_port", "openai_api_key", "default_airplay_player",
                 "earcon_volume_enabled", "earcon_volume_preset",
                 "earcon_smarthome_enabled", "earcon_smarthome_preset", "earcon_wake_preset",
@@ -552,16 +554,28 @@ class WebServer:
                             pass
                     elif field == "ww_server_threshold":
                         try:
-                            new_thr = max(0.5, min(1.0, float(val)))
+                            new_thr = max(0.05, min(1.0, float(val)))
                             updated_opts[field] = new_thr
-                            # Hot-reload в WakeWordEngine
-                            if self.ww_engine_callback:
-                                engine = self.ww_engine_callback()
-                                if engine:
-                                    engine.set_threshold(new_thr)
                         except (ValueError, TypeError):
                             pass
-                    elif field in ["enable_google_search", "enable_barge_in", "regenerate_phrases", "openai_api_enabled", "big_models_enabled", "earcon_volume_enabled", "earcon_smarthome_enabled", "earcon_eos_enabled", "quiet_mode_enabled", "quiet_mode_mute_wake_earcon", "normalize_numbers_enabled", "ww_server_enabled"]:
+                    elif field == "ww_server_vad_threshold":
+                        try:
+                            updated_opts[field] = max(0.0, min(0.9, float(val)))
+                        except (ValueError, TypeError):
+                            pass
+                    elif field == "ww_server_patience":
+                        try:
+                            updated_opts[field] = max(1, min(6, int(val)))
+                        except (ValueError, TypeError):
+                            pass
+                    elif field == "ww_server_capture_threshold":
+                        try:
+                            updated_opts[field] = max(0.05, min(0.99, float(val)))
+                        except (ValueError, TypeError):
+                            pass
+                    elif field == "ww_server_model_path":
+                        updated_opts[field] = str(val or "porfiriy.onnx").strip() or "porfiriy.onnx"
+                    elif field in ["enable_google_search", "enable_barge_in", "regenerate_phrases", "openai_api_enabled", "big_models_enabled", "earcon_volume_enabled", "earcon_smarthome_enabled", "earcon_eos_enabled", "quiet_mode_enabled", "quiet_mode_mute_wake_earcon", "normalize_numbers_enabled", "ww_server_enabled", "ww_server_capture_enabled"]:
                         updated_opts[field] = bool(val)
                     elif field == "quiet_mode_entities":
                         if isinstance(val, list):
@@ -609,6 +623,12 @@ class WebServer:
             # 1. Мгновенно сохраняем в памяти бэкенда (Hot Reload) и локальный файл
             if self.options_save_callback:
                 self.options_save_callback(updated_opts)
+
+            if self.ww_engine_sync_callback and any(k.startswith("ww_server_") for k in data):
+                try:
+                    self.ww_engine_sync_callback(updated_opts)
+                except Exception as e_ww_sync:
+                    logger.warning(f"[WW] Engine sync error: {e_ww_sync}")
             asyncio.create_task(quiet_mode_singleton.on_config_changed())
             
             # 2. Синхронизируем с Home Assistant Supervisor API только те поля, что объявлены в schema config.yaml
@@ -775,9 +795,13 @@ class WebServer:
                     "is_online": bool(dev.get("is_online", False))
                 }
 
+        ww_enabled = bool((self.options_callback() or {}).get("ww_server_enabled", False)) if self.options_callback else False
         engine_info = {
+            "enabled": ww_enabled,
             "is_ready": False,
             "model_name": None,
+            "backend_mode": None,
+            "vad_ready": False,
             "error": None
         }
         if self.ww_engine_callback:
@@ -785,8 +809,11 @@ class WebServer:
                 engine = self.ww_engine_callback()
                 if engine:
                     engine_info = {
+                        "enabled": ww_enabled,
                         "is_ready": bool(engine.is_ready),
                         "model_name": getattr(engine, "model_name", None),
+                        "backend_mode": getattr(engine, "backend_mode", None),
+                        "vad_ready": bool(getattr(engine, "vad_ready", False)),
                         "error": getattr(engine, "last_error", None)
                     }
             except Exception:
@@ -1176,7 +1203,11 @@ class WebServer:
             size = os.path.getsize(save_path)
             logger.info(f"[WW] Uploaded new model: '{save_path}' ({size} bytes)")
 
-            # Перезагружаем движок с новой моделью
+            # Сохраняем путь модели и перезагружаем движок, если серверный вейкворд включён
+            if self.options_callback and self.options_save_callback:
+                opts_up = dict(self.options_callback() or {})
+                opts_up["ww_server_model_path"] = save_path
+                self.options_save_callback(opts_up)
             if self.ww_engine_callback:
                 engine = self.ww_engine_callback()
                 if engine:
