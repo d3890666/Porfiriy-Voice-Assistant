@@ -1771,9 +1771,11 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                             )
 
                             wav_turn = pcm16_to_wav(raw_turn_pcm, sample_rate=16000)
-                            now_ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S (%A)")
+                            _ru_days = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")
+                            now_dt = datetime.datetime.now()
+                            now_ts = f"{now_dt.strftime('%Y-%m-%d %H:%M:%S')} ({_ru_days[now_dt.weekday()]})"
                             cur_parts = [
-                                types.Part.from_text(text=f"[CURRENT LOCAL DATE & TIME: {now_ts}]"),
+                                types.Part.from_text(text=f"[Текущее местное время: {now_ts}]"),
                                 types.Part.from_bytes(data=wav_turn, mime_type="audio/wav"),
                             ]
                             try:
@@ -1790,13 +1792,15 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                                                 "score": vp.get("score", 0.0),
                                                 "confident": True,
                                             }
+                                            g_raw = str(u_obj.get("gender") or "unknown").lower()
+                                            g_ru = "мужской род" if g_raw == "male" else ("женский род" if g_raw == "female" else "род не уточнён")
                                             cur_parts.insert(0, types.Part.from_text(
-                                                text=f"[SYSTEM: CURRENT SPEAKER IDENTIFIED BY VOICEPRINT: {u_obj['name']} (user_id='{u_obj['id']}', gender='{u_obj.get('gender', 'unknown')}'). Address them naturally by name and matching Russian gender.]"
+                                                text=f"[Спикер опознан по голосу: {u_obj['name']} ({g_ru}). Обращайся естественно по имени в нужном роде.]"
                                             ))
                                     if not turn_state.get("speaker"):
                                         turn_state["speaker"] = {"confident": False, "score": vp.get("score", 0.0)}
                                         cur_parts.insert(0, types.Part.from_text(
-                                            text="[SYSTEM: CURRENT SPEAKER: unknown/guest (voice not recognized). Answer neutrally without guessing a name or assuming gender.]"
+                                            text="[Спикер: гость/не опознан. Отвечай нейтрально, без имени, без фамильярностей и без мата.]"
                                         ))
                                     logger.info(f"[VOICEPRINT] Station speaker (WAV) for {client_mac}: {turn_state['speaker']}")
                                     if turn_idx > 0 and bool(dev_cfg_now.get("follow_up_voiceprint_filter", False)):
