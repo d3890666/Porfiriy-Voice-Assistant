@@ -1800,7 +1800,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                                     if not turn_state.get("speaker"):
                                         turn_state["speaker"] = {"confident": False, "score": vp.get("score", 0.0)}
                                         cur_parts.insert(0, types.Part.from_text(
-                                            text="[Спикер: гость/не опознан. Отвечай нейтрально, без имени, без фамильярностей и без мата.]"
+                                            text="[Спикер не опознан по голосу: сохраняй ироничный стиль Порфирия, но без имени, без фамильярностей и без мата.]"
                                         ))
                                     logger.info(f"[VOICEPRINT] Station speaker (WAV) for {client_mac}: {turn_state['speaker']}")
                                     if turn_idx > 0 and bool(dev_cfg_now.get("follow_up_voiceprint_filter", False)):

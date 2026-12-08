@@ -351,7 +351,7 @@ class VoiceprintEngine:
         self._centroids_cache = centroids
         return centroids
 
-    def identify(self, pcm16_bytes: bytes, threshold: float = 0.62, margin: float = 0.06) -> Dict[str, Any]:
+    def identify(self, pcm16_bytes: bytes, threshold: float = 0.55, margin: float = 0.06) -> Dict[str, Any]:
         centroids = self._get_centroids()
         if not centroids:
             return {"confident": False, "user_id": "", "score": 0.0, "reason": "no_profiles"}
