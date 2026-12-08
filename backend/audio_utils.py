@@ -72,11 +72,26 @@ def measure_speech_dbfs(pcm_data: bytes, sample_rate: int = 16000) -> float:
     return rms_to_dbfs(p80)
 
 
-def compute_adaptive_voice_gain(speech_dbfs: float, mode: str = "medium") -> float:
-    """Адаптивный коэффициент громкости ответа <= 1.0 (только ослабление, никогда не усиливает выше шкалы колонки)."""
+def compute_adaptive_voice_gain(
+    speech_dbfs: float,
+    mode: str = "medium",
+    ambient_dbfs: Optional[float] = None,
+) -> float:
+    """Адаптивный коэффициент громкости с учётом громкости речи, фонового шума и приоритета шёпота."""
     min_g, max_g = ADAPTIVE_VOLUME_MODES.get((mode or "medium").strip().lower(), ADAPTIVE_VOLUME_MODES["medium"])
-    t = max(0.0, min(1.0, (float(speech_dbfs) + 36.0) / 22.0))
-    return round(min_g + t * (max_g - min_g), 2)
+    t_speech = max(0.0, min(1.0, (float(speech_dbfs) + 38.0) / 24.0))
+    if ambient_dbfs is not None:
+        t_ambient = max(0.0, min(1.0, (float(ambient_dbfs) + 55.0) / 27.0))
+        if float(speech_dbfs) < -34.0:
+            eff_t = t_speech
+            boost = 1.0
+        else:
+            eff_t = max(t_speech, 0.75 * t_ambient)
+            boost = 1.0 + 0.18 * max(0.0, (t_ambient - 0.65) / 0.35)
+    else:
+        eff_t = t_speech
+        boost = 1.0
+    return round((min_g + eff_t * (max_g - min_g)) * boost, 2)
 
 
 def compute_response_voice_gain(
@@ -84,8 +99,9 @@ def compute_response_voice_gain(
     dev_cfg: Dict[str, Any],
     options: Dict[str, Any],
     quiet_active: bool,
+    ambient_dbfs: Optional[float] = None,
 ) -> float:
-    """Итоговый коэффициент громкости ответа с учётом speaker_volume, адаптивной громкости и ночного тихого режима."""
+    """Итоговый коэффициент громкости ответа с учётом speaker_volume, адаптивной громкости, фона и ночного режима."""
     base_vol = 0.5
     if isinstance(dev_cfg, dict) and dev_cfg.get("speaker_volume") is not None:
         try:
@@ -94,12 +110,67 @@ def compute_response_voice_gain(
             base_vol = 0.5
     gain = base_vol
     if isinstance(dev_cfg, dict) and dev_cfg.get("adaptive_volume_enabled"):
-        adapt = compute_adaptive_voice_gain(speech_dbfs, str(dev_cfg.get("adaptive_volume_mode") or "medium"))
+        adapt = compute_adaptive_voice_gain(
+            speech_dbfs,
+            str(dev_cfg.get("adaptive_volume_mode") or "medium"),
+            ambient_dbfs=None if quiet_active else ambient_dbfs,
+        )
         gain = base_vol * adapt
     if quiet_active:
         q_vol = max(0.0, min(1.0, float((options or {}).get("quiet_mode_volume", 0.30))))
         gain = 0.0 if q_vol <= 0.0 else min(gain, q_vol)
     return round(max(0.0, min(1.0, gain)), 2)
+
+
+def compute_ambient_gain(
+    ambient_dbfs: Optional[float],
+    dev_cfg: Dict[str, Any],
+    options: Dict[str, Any],
+    quiet_active: bool,
+) -> float:
+    """Предречевой коэффициент громкости (для wake/timeout) на основе speaker_volume и фона комнаты."""
+    base_vol = 0.5
+    if isinstance(dev_cfg, dict) and dev_cfg.get("speaker_volume") is not None:
+        try:
+            base_vol = max(0.0, min(1.0, float(dev_cfg["speaker_volume"])))
+        except (TypeError, ValueError):
+            base_vol = 0.5
+    gain = base_vol
+    if isinstance(dev_cfg, dict) and dev_cfg.get("adaptive_volume_enabled") and ambient_dbfs is not None:
+        min_g, max_g = ADAPTIVE_VOLUME_MODES.get(
+            str(dev_cfg.get("adaptive_volume_mode") or "medium").strip().lower(),
+            ADAPTIVE_VOLUME_MODES["medium"],
+        )
+        t_ambient = max(0.0, min(1.0, (float(ambient_dbfs) + 55.0) / 27.0))
+        boost = 1.0 if quiet_active else (1.0 + 0.18 * max(0.0, (t_ambient - 0.65) / 0.35))
+        gain = base_vol * (min_g + t_ambient * (max_g - min_g)) * boost
+    if quiet_active:
+        q_vol = max(0.0, min(1.0, float((options or {}).get("quiet_mode_volume", 0.30))))
+        gain = 0.0 if q_vol <= 0.0 else min(gain, q_vol)
+    return round(max(0.0, min(1.0, gain)), 2)
+
+
+def compute_earcon_volume(
+    voice_gain: float,
+    dev_cfg: Optional[Dict[str, Any]],
+    options: Optional[Dict[str, Any]],
+    quiet_active: bool = False,
+    base_mult: float = 1.0,
+) -> float:
+    """Пропорциональная громкость шиммера относительно текущей громкости голоса."""
+    if voice_gain <= 0.0:
+        return 0.0
+    raw_scale = None
+    if isinstance(dev_cfg, dict) and dev_cfg.get("earcon_volume_scale") is not None:
+        raw_scale = dev_cfg.get("earcon_volume_scale")
+    elif isinstance(options, dict) and options.get("earcon_volume_scale") is not None:
+        raw_scale = options.get("earcon_volume_scale")
+    try:
+        scale = float(raw_scale) if raw_scale is not None else 0.70
+    except (TypeError, ValueError):
+        scale = 0.70
+    scale = max(0.15, min(1.50, scale))
+    return round(max(0.0, min(1.0, float(voice_gain) * scale * float(base_mult))), 2)
 
 
 def generate_beep(freq: int, duration_ms: int, sample_rate: int = 16000, volume: float = 0.5) -> bytes:

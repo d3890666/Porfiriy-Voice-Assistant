@@ -512,7 +512,7 @@ class WebServer:
                 "openai_api_enabled", "openai_api_port", "openai_api_key", "default_airplay_player",
                 "earcon_volume_enabled", "earcon_volume_preset",
                 "earcon_smarthome_enabled", "earcon_smarthome_preset", "earcon_wake_preset",
-                "earcon_eos_enabled", "earcon_eos_preset",
+                "earcon_eos_enabled", "earcon_eos_preset", "earcon_volume_scale",
                 "quiet_mode_enabled", "quiet_mode_start", "quiet_mode_end",
                 "quiet_mode_entities", "quiet_mode_ww_threshold",
                 "quiet_mode_mute_wake_earcon", "quiet_mode_volume",
@@ -545,6 +545,11 @@ class WebServer:
                     elif field in ["thinking_timeout_s", "vad_silence_duration_ms", "barge_in_threshold_rms", "openai_api_port"]:
                         try:
                             updated_opts[field] = int(val)
+                        except (ValueError, TypeError):
+                            pass
+                    elif field == "earcon_volume_scale":
+                        try:
+                            updated_opts[field] = round(max(0.15, min(1.50, float(val))), 2)
                         except (ValueError, TypeError):
                             pass
                     elif field in ["temperature", "ducking_volume_factor"]:

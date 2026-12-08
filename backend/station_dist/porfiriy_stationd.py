@@ -1212,6 +1212,7 @@ async def run_daemon():
                                     "score": round(score, 4),
                                     "peak": round(state["peak_score"], 4),
                                     "rms_dbfs": dbfs,
+                                    "noise_floor_dbfs": round(20.0 * math.log10(max(1.0, state["noise_floor_rms"]) / 32768.0), 1),
                                     "infer_ms": round(infer_ms, 1),
                                 }))
 
@@ -1236,6 +1237,7 @@ async def run_daemon():
                                 await ws.send(json.dumps({
                                     "type": "wake_word_detected",
                                     "score": round(score, 4),
+                                    "noise_floor_dbfs": round(20.0 * math.log10(max(1.0, state["noise_floor_rms"]) / 32768.0), 1),
                                     "infer_ms": round(infer_ms, 1),
                                 }))
                                 # Отправляем pre-roll буфер (чтобы слитная речь сразу после «Порфирий» не обрезалась)
@@ -1281,6 +1283,7 @@ async def run_daemon():
                                         "score": round(score, 4),
                                         "peak": round(state["peak_score"], 4),
                                         "rms_dbfs": dbfs,
+                                        "noise_floor_dbfs": round(20.0 * math.log10(max(1.0, state["noise_floor_rms"]) / 32768.0), 1),
                                         "infer_ms": round(infer_ms, 1),
                                     }))
                                 if gate_ok:
@@ -1306,6 +1309,7 @@ async def run_daemon():
                                     await ws.send(json.dumps({
                                         "type": "barge_in_wake",
                                         "score": round(score, 4),
+                                        "noise_floor_dbfs": round(20.0 * math.log10(max(1.0, state["noise_floor_rms"]) / 32768.0), 1),
                                         "infer_ms": round(infer_ms, 1),
                                     }))
                                     for pr in list(preroll):

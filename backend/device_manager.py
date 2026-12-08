@@ -61,7 +61,8 @@ DEFAULT_DEVICE_CONFIG = {
     "adaptive_volume_enabled": False,# Адаптивная громкость голоса (только ослабление <= шкалы колонки)
     "adaptive_volume_mode": "medium",# "weak" (60-95%), "medium" (38-90%), "strong" (22-80%)
     "follow_up_mode": "invite",      # "off" | "invite" | "always"
-    "follow_up_voiceprint_filter": False # Фильтр чужих голосов (ТВ) на follow-up ходах по Voiceprint
+    "follow_up_voiceprint_filter": False, # Фильтр чужих голосов (ТВ) на follow-up ходах по Voiceprint
+    "earcon_volume_scale": None      # Пропорциональная громкость шиммеров (None = из общих настроек)
 }
 
 class DeviceManager:

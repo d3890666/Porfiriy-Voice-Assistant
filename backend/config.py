@@ -258,6 +258,7 @@ def get_options() -> Dict[str, Any]:
         "earcon_smarthome_preset": "google_home",
         "earcon_wake_preset": "google_listen",
         "earcon_eos_enabled": True,
+        "earcon_volume_scale": 0.70,
         "earcon_eos_preset": "google_done",
         "quiet_mode_enabled": False,
         "quiet_mode_start": "23:00",

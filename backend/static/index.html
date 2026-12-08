@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Порфирий — Управление парком колонок</title>
-  <link rel="stylesheet" href="static/style.css?v=0.0.273">
+  <link rel="stylesheet" href="static/style.css?v=0.0.274">
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -20,7 +20,7 @@
         </div>
         <div>
           <h1 class="brand-title">ПОРФИРИЙ</h1>
-          <p class="brand-subtitle">Голосовой алгоритмический следователь • <span id="app-version">v0.0.273</span></p>
+          <p class="brand-subtitle">Голосовой алгоритмический следователь • <span id="app-version">v0.0.274</span></p>
         </div>
       </div>
       
@@ -735,6 +735,12 @@
                     </select>
                     <button type="button" class="btn btn-secondary btn-small" onclick="previewEarcon('eos', document.getElementById('cfg-earcon-eos-preset').value)">▶</button>
                   </div>
+                </div>
+
+                <div class="form-field full-width">
+                  <label for="cfg-earcon-volume-scale">Громкость сигналов (шиммеров) относительно голоса: <span id="val-earcon-volume-scale">70%</span></label>
+                  <input type="range" id="cfg-earcon-volume-scale" name="earcon_volume_scale" min="0.15" max="1.50" step="0.05" value="0.70" oninput="document.getElementById('val-earcon-volume-scale').innerText = Math.round(parseFloat(this.value) * 100) + '%'">
+                  <small class="field-hint">Все шиммеры (wake, eos, timeout, УД) масштабируются пропорционально текущей громкости голоса и адаптивной громкости.</small>
                 </div>
               </div>
             </div>
@@ -1472,6 +1478,6 @@
 
   <div id="toast" class="toast">Успешно обновлено</div>
 
-  <script src="static/app.js?v=0.0.273"></script>
+  <script src="static/app.js?v=0.0.274"></script>
 </body>
 </html>

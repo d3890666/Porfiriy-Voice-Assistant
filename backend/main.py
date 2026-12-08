@@ -17,6 +17,8 @@ from audio_utils import (
     rms_to_dbfs,
     scale_pcm16,
     measure_speech_dbfs,
+    compute_ambient_gain,
+    compute_earcon_volume,
     compute_response_voice_gain,
     pcm16_to_wav,
     get_earcon_pcm,
@@ -1268,6 +1270,8 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
     warm_task: Optional[asyncio.Task] = None
     warm_keeper_task: Optional[asyncio.Task] = None
 
+    last_ambient_dbfs: Optional[float] = None
+
     def _should_keep_warm(opts_w: dict) -> bool:
         if quiet_mode_singleton and quiet_mode_singleton.is_active(opts_w):
             return False
@@ -1474,7 +1478,9 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
         # Опциональный мягкий сигнал активации «слушаю» (отключается или приглушается в тихом режиме)
         wake_preset = options.get("earcon_wake_preset", "soft_chime")
         if wake_preset and wake_preset != "none" and not (quiet_active and options.get("quiet_mode_mute_wake_earcon", True)):
-            wake_vol = 0.30 * (max(0.0, min(1.0, float(options.get("quiet_mode_volume", 0.30)))) if quiet_active else 1.0)
+            dev_cfg_init = device_manager.get_device_config(client_mac)
+            pre_gain = compute_ambient_gain(last_ambient_dbfs, dev_cfg_init, options, quiet_active)
+            wake_vol = compute_earcon_volume(pre_gain, dev_cfg_init, options, quiet_active, base_mult=0.65)
             if wake_vol > 0.0:
                 wake_pcm = get_earcon_pcm("wake", wake_preset, sample_rate=24000, volume=wake_vol)
                 if wake_pcm:
@@ -1755,7 +1761,9 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                                 return
 
                             dev_cfg_now = device_manager.get_device_config(client_mac)
-                            turn_voice_gain = compute_response_voice_gain(speech_dbfs, dev_cfg_now, options, quiet_active)
+                            turn_voice_gain = compute_response_voice_gain(
+                                speech_dbfs, dev_cfg_now, options, quiet_active, ambient_dbfs=last_ambient_dbfs
+                            )
                             logger.info(
                                 f"[YANDEX-WS] Voice gain: speech={speech_dbfs:.1f}dBFS "
                                 f"adaptive={bool(dev_cfg_now.get('adaptive_volume_enabled'))}/{dev_cfg_now.get('adaptive_volume_mode', 'medium')} "
@@ -1953,7 +1961,8 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                                             await _send_json({"type": "turn_complete"})
                                             turn_done = True
                                             break
-                                        earcon_pcm = get_earcon_pcm(earcon_cat, earcon_preset, sample_rate=24000, volume=turn_voice_gain)
+                                        earcon_vol = compute_earcon_volume(turn_voice_gain, dev_cfg_now, options, quiet_active)
+                                        earcon_pcm = get_earcon_pcm(earcon_cat, earcon_preset, sample_rate=24000, volume=earcon_vol)
                                         if earcon_pcm:
                                             gemini_is_speaking = True
                                             turn_state["earcon_played"] = True
@@ -2363,6 +2372,11 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                     data = json.loads(message)
                     mtype = data.get("type")
                     if mtype == "wake_word_detected":
+                        if data.get("noise_floor_dbfs") is not None:
+                            try:
+                                last_ambient_dbfs = float(data["noise_floor_dbfs"])
+                            except (TypeError, ValueError):
+                                pass
                         if not session_active:
                             logger.info(
                                 f"[YANDEX-WS] Local wake word detected on {client_mac} "
@@ -2383,6 +2397,11 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                             audio_queue = asyncio.Queue()
                             session_task = asyncio.create_task(_run_gemini_session(session_seq))
                     elif mtype == "barge_in_wake":
+                        if data.get("noise_floor_dbfs") is not None:
+                            try:
+                                last_ambient_dbfs = float(data["noise_floor_dbfs"])
+                            except (TypeError, ValueError):
+                                pass
                         logger.info(
                             f"[YANDEX-WS] Barge-in wake word on {client_mac} "
                             f"(score={data.get('score')}, infer_ms={data.get('infer_ms')}) — interrupting current turn!"
@@ -2441,11 +2460,20 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                             try:
                                 opts_eos = get_options()
                                 if opts_eos.get("earcon_eos_enabled", True) and not quiet_mode_singleton.is_active(opts_eos):
+                                    dev_cfg_eos = device_manager.get_device_config(client_mac)
+                                    if utterance_chunks:
+                                        eos_speech_dbfs = measure_speech_dbfs(b"".join(utterance_chunks), sample_rate=16000)
+                                        eos_base = compute_response_voice_gain(
+                                            eos_speech_dbfs, dev_cfg_eos, opts_eos, False, ambient_dbfs=last_ambient_dbfs
+                                        )
+                                    else:
+                                        eos_base = compute_ambient_gain(last_ambient_dbfs, dev_cfg_eos, opts_eos, False)
+                                    eos_vol = compute_earcon_volume(eos_base, dev_cfg_eos, opts_eos, False, base_mult=0.85)
                                     eos_pcm = get_earcon_pcm(
                                         "eos",
                                         opts_eos.get("earcon_eos_preset", "google_done"),
                                         sample_rate=24000,
-                                        volume=0.70,
+                                        volume=eos_vol,
                                     )
                                     if eos_pcm:
                                         await websocket.send(eos_pcm)
@@ -2473,7 +2501,10 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                         try:
                             opts_to = get_options()
                             if opts_to.get("earcon_eos_enabled", True) and not quiet_mode_singleton.is_active(opts_to):
-                                to_pcm = get_earcon_pcm("timeout", "soft_fade", sample_rate=24000, volume=0.55)
+                                dev_cfg_to = device_manager.get_device_config(client_mac)
+                                to_base = compute_ambient_gain(last_ambient_dbfs, dev_cfg_to, opts_to, False)
+                                to_vol = compute_earcon_volume(to_base, dev_cfg_to, opts_to, False, base_mult=0.70)
+                                to_pcm = get_earcon_pcm("timeout", "soft_fade", sample_rate=24000, volume=to_vol)
                                 if to_pcm:
                                     await websocket.send(to_pcm)
                         except Exception:
@@ -2487,6 +2518,11 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                         else:
                             device_manager.set_device_state(client_mac, "idle")
                     elif mtype == "ww_telemetry":
+                        if data.get("noise_floor_dbfs") is not None:
+                            try:
+                                last_ambient_dbfs = float(data["noise_floor_dbfs"])
+                            except (TypeError, ValueError):
+                                pass
                         device_manager.update_ww_score(
                             client_mac,
                             score=float(data.get("score", 0.0)),

@@ -421,7 +421,7 @@ function renderDevicesGrid() {
                 <input type="checkbox" ${followUpVpOn ? 'checked' : ''} onchange="updateSingleDeviceConfig('${dev.mac}', 'follow_up_voiceprint_filter', this.checked)">
                 <span>🛡️ Фильтр ТВ (Voiceprint)</span>
               </label>
-              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;" title="Только приглушает голос Порфирия при тихой речи пользователя (никогда не усиливает громче текущей шкалы колонки)">
+              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;" title="Адаптивная громкость: подстраивает ответ под громкость вашей речи и фоновый шум комнаты (с приоритетом шёпота и мягким +18% бустом при сильном шуме)">
                 <label style="display:flex; align-items:center; gap:5px; cursor:pointer; margin:0;">
                   <input type="checkbox" ${adaptiveVolOn ? 'checked' : ''} onchange="updateSingleDeviceConfig('${dev.mac}', 'adaptive_volume_enabled', this.checked)">
                   <span>🔉 Адаптивная громкость</span>
@@ -432,6 +432,13 @@ function renderDevicesGrid() {
                   <option value="strong" ${adaptiveVolMode === 'strong' ? 'selected' : ''}>Сильный (22–80%)</option>
                 </select>
               </div>
+            </div>
+            <div class="slider-row" title="Пропорциональная громкость шиммеров (wake, eos, timeout, УД) относительно голоса для этой Станции">
+              <span>🔔 Шиммеры (от голоса):</span>
+              <input type="range" min="0.15" max="1.50" step="0.05" value="${cfg.earcon_volume_scale !== undefined && cfg.earcon_volume_scale !== null ? cfg.earcon_volume_scale : (globalOptions.earcon_volume_scale !== undefined ? globalOptions.earcon_volume_scale : 0.70)}"
+                oninput="this.nextElementSibling.innerText = Math.round(parseFloat(this.value) * 100) + '%'"
+                onchange="updateSingleDeviceConfig('${dev.mac}', 'earcon_volume_scale', parseFloat(this.value))">
+              <span style="min-width: 40px; font-family: monospace; font-size: 12px; font-weight: 600;">${Math.round(Number(cfg.earcon_volume_scale !== undefined && cfg.earcon_volume_scale !== null ? cfg.earcon_volume_scale : (globalOptions.earcon_volume_scale !== undefined ? globalOptions.earcon_volume_scale : 0.70)) * 100)}%</span>
             </div>
 
             <!-- Темп речи и паузы VAD на Станции -->
@@ -1898,6 +1905,10 @@ function populateGlobalSettingsForm() {
   setVal('cfg-earcon-wake-preset', earAlias[globalOptions.earcon_wake_preset] || globalOptions.earcon_wake_preset || 'google_listen');
   const earEosChk = document.getElementById('cfg-earcon-eos-enabled');
   if (earEosChk) earEosChk.checked = globalOptions.earcon_eos_enabled !== false;
+  const earScale = globalOptions.earcon_volume_scale !== undefined ? globalOptions.earcon_volume_scale : 0.70;
+  setVal('cfg-earcon-volume-scale', earScale);
+  const valEarScale = document.getElementById('val-earcon-volume-scale');
+  if (valEarScale) valEarScale.innerText = Math.round(parseFloat(earScale) * 100) + '%';
   setVal('cfg-earcon-eos-preset', globalOptions.earcon_eos_preset || 'google_done');
 
   // Настройки умного тихого режима
@@ -2217,6 +2228,7 @@ async function saveGlobalSettings(e) {
       earcon_smarthome_preset: document.getElementById('cfg-earcon-smarthome-preset')?.value || 'marimba_tudun',
       earcon_wake_preset: document.getElementById('cfg-earcon-wake-preset')?.value || 'soft_chime',
       earcon_eos_enabled: document.getElementById('cfg-earcon-eos-enabled')?.checked !== false,
+      earcon_volume_scale: parseFloat(document.getElementById('cfg-earcon-volume-scale')?.value || 0.70),
       earcon_eos_preset: document.getElementById('cfg-earcon-eos-preset')?.value || 'google_done',
       quiet_mode_enabled: document.getElementById('cfg-quiet-enabled')?.checked || false,
       quiet_mode_force: document.getElementById('cfg-quiet-force')?.value || 'auto',
