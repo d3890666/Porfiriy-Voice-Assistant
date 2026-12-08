@@ -59,7 +59,9 @@ DEFAULT_DEVICE_CONFIG = {
     "user_id": "",                   # Привязанный пользователь (для часов/персональных нод)
     "api_key": "",                   # Опциональный токен авторизации ноды
     "adaptive_volume_enabled": False,# Адаптивная громкость голоса (только ослабление <= шкалы колонки)
-    "adaptive_volume_mode": "medium" # "weak" (60-95%), "medium" (38-90%), "strong" (22-80%)
+    "adaptive_volume_mode": "medium",# "weak" (60-95%), "medium" (38-90%), "strong" (22-80%)
+    "follow_up_mode": "invite",      # "off" | "invite" | "always"
+    "follow_up_voiceprint_filter": False # Фильтр чужих голосов (ТВ) на follow-up ходах по Voiceprint
 }
 
 class DeviceManager:

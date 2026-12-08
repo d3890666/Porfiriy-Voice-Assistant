@@ -956,6 +956,14 @@ class ToolExecutor:
                     "tg_sent": tg_sent,
                 }
 
+            if name == "set_dialogue_mode":
+                mode_val = str(args.get("mode") or "").strip().lower()
+                if mode_val not in ("conversation", "clarify_once", "end"):
+                    return {"status": "error", "error": "Invalid dialogue mode"}
+                if turn_state is not None:
+                    turn_state["dialogue_mode_cmd"] = mode_val
+                return {"status": "ok", "dialogue_mode": mode_val}
+
             if plugin_registry_singleton and plugin_registry_singleton.handles_tool(name):
                 res = await plugin_registry_singleton.execute_tool(
                     name,

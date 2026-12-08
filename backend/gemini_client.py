@@ -402,6 +402,30 @@ class GeminiProxyClient:
             ),
         )
         base_decls.append(inspect_camera_tool)
+        set_dialogue_mode_tool = _make_decl(
+            name="set_dialogue_mode",
+            description=(
+                "Control multi-turn voice dialogue mode on the smart speaker. "
+                "Call with mode='conversation' ONLY when the user explicitly invites an ongoing discussion, brainstorm, "
+                "or multi-step help ('давай обсудим', 'помоги разобраться', 'поговорим', 'поболтаем', 'не отключайся'). "
+                "Call with mode='clarify_once' ONLY when you genuinely did not hear/understand the request or are missing "
+                "a required parameter to act (e.g. which room, device, or recipient) — NEVER for casual "
+                "'хотите узнать подробнее?' or 'чем ещё помочь?' endings. "
+                "Call with mode='end' when the user finishes the conversation ('спасибо, всё', 'хватит', 'отбой')."
+            ),
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "mode": types.Schema(
+                        type=types.Type.STRING,
+                        enum=["conversation", "clarify_once", "end"],
+                        description="Dialogue mode transition: 'conversation', 'clarify_once', or 'end'.",
+                    ),
+                },
+                required=["mode"],
+            ),
+        )
+        base_decls.append(set_dialogue_mode_tool)
         declared_names = {d.name for d in base_decls}
 
         # Явный инструмент делегирования в пул больших моделей и/или быстрый веб-поиск

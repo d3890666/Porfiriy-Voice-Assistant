@@ -247,7 +247,8 @@ function renderDevicesGrid() {
           const dcOn = cfg.dc_blocker_enabled !== false;
           const aecOn = cfg.aec_enabled !== false;
           const bargeInOn = Boolean(cfg.barge_in_enabled);
-          const followUpOn = Boolean(cfg.follow_up_enabled);
+          const followUpMode = ['off', 'invite', 'always'].includes(cfg.follow_up_mode) ? cfg.follow_up_mode : (cfg.follow_up_enabled ? 'always' : 'invite');
+          const followUpVpOn = Boolean(cfg.follow_up_voiceprint_filter);
           const adaptiveVolOn = Boolean(cfg.adaptive_volume_enabled);
           const adaptiveVolMode = cfg.adaptive_volume_mode || 'medium';
           const ledBright = cfg.led_brightness !== undefined ? cfg.led_brightness : 80;
@@ -408,9 +409,17 @@ function renderDevicesGrid() {
                 <input type="checkbox" ${bargeInOn ? 'checked' : ''} onchange="updateSingleDeviceConfig('${dev.mac}', 'barge_in_enabled', this.checked)">
                 <span>⚡ Перебивание (Barge-in)</span>
               </label>
-              <label style="display:flex; align-items:center; gap:5px; cursor:pointer; margin:0;" title="Оставлять микрофон открытым на 5 секунд после голосового ответа для продолжения диалога без вейкворда">
-                <input type="checkbox" ${followUpOn ? 'checked' : ''} onchange="updateSingleDeviceConfig('${dev.mac}', 'follow_up_enabled', this.checked)">
-                <span>💬 Follow-up (диалог)</span>
+              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;" title="Режим продолжения диалога без повторного слова «Порфирий»">
+                <span>💬 Диалог:</span>
+                <select onchange="updateSingleDeviceConfig('${dev.mac}', 'follow_up_mode', this.value)" style="padding:2px 6px; font-size:11px; border-radius:6px; background:#0d1117; color:#cbd5e1; border:1px solid #30363d;">
+                  <option value="off" ${followUpMode === 'off' ? 'selected' : ''}>Выкл</option>
+                  <option value="invite" ${followUpMode === 'invite' ? 'selected' : ''}>По приглашению</option>
+                  <option value="always" ${followUpMode === 'always' ? 'selected' : ''}>Всегда (5с)</option>
+                </select>
+              </div>
+              <label style="display:flex; align-items:center; gap:5px; cursor:pointer; margin:0;" title="Отбрасывать нераспознанные голоса (например, телевизор) на follow-up ходах, если настроены профили Voiceprint">
+                <input type="checkbox" ${followUpVpOn ? 'checked' : ''} onchange="updateSingleDeviceConfig('${dev.mac}', 'follow_up_voiceprint_filter', this.checked)">
+                <span>🛡️ Фильтр ТВ (Voiceprint)</span>
               </label>
               <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;" title="Только приглушает голос Порфирия при тихой речи пользователя (никогда не усиливает громче текущей шкалы колонки)">
                 <label style="display:flex; align-items:center; gap:5px; cursor:pointer; margin:0;">

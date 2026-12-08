@@ -1289,11 +1289,57 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                 except Exception:
                     pass
 
-    def _build_station_ctx(has_history: bool = False) -> str:
+    _DIALOGUE_INVITE_PHRASES = (
+        "давай обсудим",
+        "помоги разобраться",
+        "давай поговорим",
+        "давай поболтаем",
+        "пообщаемся",
+        "режим диалога",
+        "не отключайся",
+        "слушай дальше",
+        "посоветуй пошагово",
+    )
+    _DIALOGUE_END_PHRASES = (
+        "спасибо, всё",
+        "спасибо всё",
+        "на этом всё",
+        "ладно, всё",
+        "всё, спасибо",
+        "хватит",
+        "отбой",
+        "заканчивай",
+        "можешь отключаться",
+        "выключайся",
+        "умолкни",
+        "до свидания",
+        "спокойной ночи",
+    )
+
+
+    def _resolve_follow_up_mode(dev_cfg: Optional[dict]) -> str:
+        cfg = dev_cfg or {}
+        mode = str(cfg.get("follow_up_mode") or "").strip().lower()
+        if mode in ("off", "invite", "always"):
+            return mode
+        if cfg.get("follow_up_enabled"):
+            return "always"
+        return "invite"
+
+
+    def _build_station_ctx(has_history: bool = False, follow_up_mode: str = "invite") -> str:
         continuity_note = (
             "\n- Conversation Continuity: Prior turns from the last 5 minutes may appear in history. "
             "If the user continues that topic, answer seamlessly; if the user switches to a completely unrelated topic, answer the new request directly without forcing old context."
             if has_history
+            else ""
+        )
+        invite_note = (
+            "\n- Dialogue Mode (INVITE): After answering a standalone question or command, end cleanly WITHOUT asking chatty follow-up questions "
+            "('Хотите узнать подробнее?', 'Чем ещё помочь?'). Call set_dialogue_mode(mode='conversation') ONLY if the user explicitly invites an ongoing discussion or multi-step help. "
+            "Call set_dialogue_mode(mode='clarify_once') ONLY if you genuinely did not understand or need a specific missing detail to act. "
+            "Call set_dialogue_mode(mode='end') when the user ends the dialogue."
+            if follow_up_mode == "invite"
             else ""
         )
         return (
@@ -1302,6 +1348,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
             "- Acoustic Input: Real-time 16kHz PCM stream directly from Station microphones (after DC-blocker & AEC).\n"
             "- Speech Directive: Output strictly spoken, natural Russian. 1-2 concise spoken sentences."
             f"{continuity_note}"
+            f"{invite_note}"
         )
 
     async def _prewarm_session(delay_s: float = 0.8) -> None:
@@ -1319,9 +1366,10 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                 return
             dev_w = device_manager.get_device(client_mac)
             area_w = (dev_w or {}).get("area_name")
+            fu_mode_w = _resolve_follow_up_mode(device_manager.get_device_config(client_mac))
             prompt_w = await build_system_prompt(
                 opts_w, ha_api_singleton, dev=dev_w, area_name=area_w,
-                mode="satellite", extra_context=_build_station_ctx(False),
+                mode="satellite", extra_context=_build_station_ctx(False, follow_up_mode=fu_mode_w),
                 include_timestamp=False, compact_plugins=True,
             )
             p_hash = hashlib.sha256(prompt_w.encode("utf-8", "ignore")).hexdigest()[:16]
@@ -1451,7 +1499,8 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
             limit=6,
             ttl_seconds=300,
         )
-        station_ctx = _build_station_ctx(bool(recent_voice_msgs))
+        fu_mode_cur = _resolve_follow_up_mode(device_manager.get_device_config(client_mac))
+        station_ctx = _build_station_ctx(bool(recent_voice_msgs), follow_up_mode=fu_mode_cur)
         t_start = time.monotonic()
         full_prompt = await build_system_prompt(
             options,
@@ -1490,6 +1539,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
             "simple_smarthome_executed": False,
             "earcon_played": False,
             "speaker": None,
+            "dialogue_mode_cmd": None,
         }
 
         def _persist_station_turn(u_txt: str, b_txt: str, is_eph: bool, suppressed: bool) -> None:
@@ -1638,7 +1688,8 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                     f"(prompt={t_prompt:.2f}s, prompt_chars={len(eff_prompt)}, connect={time.monotonic() - t_conn:.2f}s, backlog={q_backlog} chunks, hist={len(recent_voice_msgs)})"
                 )
 
-                for turn_idx in range(5):
+                dialogue_conversation_active = False
+                for turn_idx in range(20):
                     turn_responded = False
                     turn_should_follow_up = False
                     turn_discarded_silent = False
@@ -1650,7 +1701,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                     quiet_suppressed = False
                     had_input_speech = False
                     for k in turn_state:
-                        turn_state[k] = False
+                        turn_state[k] = None if k in ("speaker", "dialogue_mode_cmd") else False
 
                     async def _stream_turn_audio():
                         nonlocal turn_voice_gain, turn_discarded_silent
@@ -1726,6 +1777,24 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                                             text="[SYSTEM: CURRENT SPEAKER: unknown/guest (voice not recognized). Answer neutrally without guessing a name or assuming gender.]"
                                         ))
                                     logger.info(f"[VOICEPRINT] Station speaker (WAV) for {client_mac}: {turn_state['speaker']}")
+                                    if turn_idx > 0 and bool(dev_cfg_now.get("follow_up_voiceprint_filter", False)):
+                                        vp_reason = str(vp.get("reason") or "")
+                                        vp_score = float(vp.get("score") or 0.0)
+                                        if (
+                                            vp_reason not in ("no_profiles", "no_valid_profiles", "too_short_or_quiet")
+                                            and not vp.get("confident")
+                                            and vp_score < 0.50
+                                        ):
+                                            logger.info(
+                                                f"[YANDEX-WS] Follow-up turn {turn_idx + 1} dropped by Voiceprint TV filter "
+                                                f"(score={vp_score:.3f} < 0.50, dur={dur_s:.2f}s) ({client_mac})"
+                                            )
+                                            turn_discarded_silent = True
+                                            try:
+                                                recv_task.cancel()
+                                            except Exception:
+                                                pass
+                                            return
                             except Exception as e_vp:
                                 logger.debug(f"[VOICEPRINT] Station WAV identify note: {e_vp}")
                             cur_content = types.Content(
@@ -1997,17 +2066,47 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                                             "спокойной ночи", "отключаюсь", "выключаюсь", "отбой",
                                         )
                                     )
+                                    nonlocal dialogue_conversation_active
                                     dev_cfg_now = device_manager.get_device_config(client_mac)
-                                    follow_up_on = bool(dev_cfg_now.get("follow_up_enabled", False))
-                                    wants_follow_up = (
-                                        follow_up_on
-                                        and not turn_state.get("earcon_played")
+                                    follow_up_mode = _resolve_follow_up_mode(dev_cfg_now)
+                                    user_txt_low = "".join(turn_input_parts).strip().lower()
+                                    dm_cmd = turn_state.get("dialogue_mode_cmd")
+                                    invite_hit = any(p in user_txt_low for p in _DIALOGUE_INVITE_PHRASES)
+                                    user_dismissal = any(p in user_txt_low for p in _DIALOGUE_END_PHRASES)
+
+                                    if is_dismissal or user_dismissal or dm_cmd == "end":
+                                        dialogue_conversation_active = False
+                                    elif dm_cmd == "conversation" or invite_hit:
+                                        dialogue_conversation_active = True
+
+                                    common_ok = (
+                                        not turn_state.get("earcon_played")
                                         and bool(full_reply)
                                         and not quiet_suppressed
                                         and "[silence]" not in low_reply
                                         and not is_dismissal
-                                        and turn_idx < 4
+                                        and not user_dismissal
+                                        and dm_cmd != "end"
                                     )
+                                    follow_up_reason = ""
+                                    follow_up_timeout_s = 5.0
+                                    if follow_up_mode == "always":
+                                        wants_follow_up = common_ok and turn_idx < 4
+                                        follow_up_reason = "always"
+                                        follow_up_timeout_s = 5.0
+                                    elif follow_up_mode == "invite":
+                                        if dialogue_conversation_active:
+                                            wants_follow_up = common_ok and turn_idx < 19
+                                            follow_up_reason = "conversation"
+                                            follow_up_timeout_s = 7.0
+                                        elif dm_cmd == "clarify_once":
+                                            wants_follow_up = common_ok and turn_idx < 4
+                                            follow_up_reason = "clarify_once"
+                                            follow_up_timeout_s = 5.5
+                                        else:
+                                            wants_follow_up = False
+                                    else:
+                                        wants_follow_up = False
                                     # Если нужен follow-up в той же сессии, дожидаемся реального turn_complete
                                     # (чтобы SDK корректно завершил генератор перед следующим ходом).
                                     if wants_follow_up and not is_turn_done:
@@ -2025,9 +2124,9 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                                         turn_should_follow_up = True
                                         logger.info(
                                             f"[YANDEX-WS] Voice reply finished ('{full_reply[-40:]}'); "
-                                            f"opening 5.0s follow-up window on {client_mac}."
+                                            f"opening {follow_up_timeout_s:.1f}s follow-up window ({follow_up_reason}) on {client_mac}."
                                         )
-                                        await _send_json({"type": "follow_up", "timeout_s": 5.0})
+                                        await _send_json({"type": "follow_up", "timeout_s": follow_up_timeout_s})
                                     else:
                                         turn_should_follow_up = False
                                         logger.info(f"[YANDEX-WS] Gemini turn {turn_idx + 1} complete for {client_mac}.")
