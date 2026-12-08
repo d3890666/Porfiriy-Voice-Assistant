@@ -1724,7 +1724,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                         turn_state[k] = None if k in ("speaker", "dialogue_mode_cmd") else False
 
                     async def _stream_turn_audio():
-                        nonlocal turn_voice_gain, turn_discarded_silent
+                        nonlocal turn_voice_gain, turn_discarded_silent, pending_handover_history
                         turn_pcm_parts: list[bytes] = []
                         try:
                             if replay_chunks is not None and turn_idx == 0:
