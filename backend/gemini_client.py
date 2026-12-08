@@ -200,7 +200,8 @@ class GeminiProxyClient:
     def _get_config(self) -> types.LiveConnectConfig:
         """Настройка конфигурации сессии (Промпт, Голос, Инструменты)."""
         tool_extra = {}
-        if self.manual_vad and "gemini-3.8" in (self.model or "").lower():
+        m_low = (self.model or "").lower()
+        if self.manual_vad and "gemini-3.8" in m_low and "extended-thinking" not in m_low:
             if hasattr(types, "Behavior") and hasattr(types.Behavior, "BLOCKING"):
                 tool_extra["behavior"] = types.Behavior.BLOCKING
             else:
