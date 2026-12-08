@@ -3,7 +3,7 @@ import logging
 import math
 import struct
 import wave
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 logger = logging.getLogger("audio_utils")
 
