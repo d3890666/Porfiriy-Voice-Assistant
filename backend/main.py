@@ -1849,7 +1849,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                             logger.warning(f"[YANDEX-WS] Mic stream worker error for {client_mac}: {e_stream}")
 
                     async def _receive_turn():
-                        nonlocal gemini_is_speaking, gemini_responded, attempt_responded, turn_responded, turn_should_follow_up
+                        nonlocal gemini_is_speaking, gemini_responded, attempt_responded, turn_responded, turn_should_follow_up, dialogue_conversation_active
                         nonlocal quiet_audio_flushed, quiet_suppressed, had_input_speech
                         rx_count = 0
                         waiting_for_tool_reply = False
@@ -1961,7 +1961,8 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                                             await _send_json({"type": "turn_complete"})
                                             turn_done = True
                                             break
-                                        earcon_vol = compute_earcon_volume(turn_voice_gain, dev_cfg_now, options, quiet_active)
+                                        dev_cfg_ear = device_manager.get_device_config(client_mac)
+                                        earcon_vol = compute_earcon_volume(turn_voice_gain, dev_cfg_ear, options, quiet_active)
                                         earcon_pcm = get_earcon_pcm(earcon_cat, earcon_preset, sample_rate=24000, volume=earcon_vol)
                                         if earcon_pcm:
                                             gemini_is_speaking = True
@@ -1979,6 +1980,25 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                                             await _send_json({"type": "turn_complete"})
                                             turn_done = True
                                             break
+                                    if turn_state.get("dialogue_mode_cmd") == "end" and (
+                                        gemini_is_speaking or bool("".join(output_text_parts).strip())
+                                    ):
+                                        _persist_station_turn(
+                                            "".join(turn_input_parts),
+                                            "".join(output_text_parts).strip(),
+                                            False,
+                                            quiet_suppressed,
+                                        )
+                                        dialogue_conversation_active = False
+                                        gemini_is_speaking = False
+                                        turn_should_follow_up = False
+                                        logger.info(
+                                            f"[YANDEX-WS] Dialogue ended after spoken farewell; "
+                                            f"closing turn without duplicate reply on {client_mac}."
+                                        )
+                                        await _send_json({"type": "turn_complete"})
+                                        turn_done = True
+                                        break
                                     continue
 
                                 if sc:
@@ -2095,7 +2115,6 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                                             "спокойной ночи", "отключаюсь", "выключаюсь", "отбой",
                                         )
                                     )
-                                    nonlocal dialogue_conversation_active
                                     dev_cfg_now = device_manager.get_device_config(client_mac)
                                     follow_up_mode = _resolve_follow_up_mode(dev_cfg_now)
                                     user_txt_low = "".join(turn_input_parts).strip().lower()
