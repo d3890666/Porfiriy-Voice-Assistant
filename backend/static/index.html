@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Порфирий — Управление парком колонок</title>
-  <link rel="stylesheet" href="static/style.css?v=0.0.271">
+  <link rel="stylesheet" href="static/style.css?v=0.0.272">
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -20,7 +20,7 @@
         </div>
         <div>
           <h1 class="brand-title">ПОРФИРИЙ</h1>
-          <p class="brand-subtitle">Голосовой алгоритмический следователь • <span id="app-version">v0.0.271</span></p>
+          <p class="brand-subtitle">Голосовой алгоритмический следователь • <span id="app-version">v0.0.272</span></p>
         </div>
       </div>
       
@@ -448,6 +448,22 @@
                     <option value="">— Не использовать —</option>
                   </select>
                   <small class="field-hint">Автоматически подхватит запрос по Live API при сбое или 429/503 на основной модели.</small>
+                </div>
+
+                <!-- Dialogue Gemini Live Model -->
+                <div class="form-field">
+                  <label for="cfg-dialogue-model">Модель для бесед (Live Dialogue)</label>
+                  <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+                    <select id="cfg-dialogue-model" name="gemini_dialogue_model" style="flex: 1; min-width: 200px;">
+                      <option value="">— Как основная —</option>
+                    </select>
+                    <select id="cfg-dialogue-thinking-level" name="gemini_dialogue_thinking_level" style="width: auto; min-width: 150px;" title="Уровень размышлений для extended-thinking моделей в режиме беседы">
+                      <option value="low">🧠 Low (быстро)</option>
+                      <option value="medium">🧠 Medium (баланс)</option>
+                      <option value="high">🧠 High (глубоко)</option>
+                    </select>
+                  </div>
+                  <small class="field-hint">Автоматически подключается по Live API при приглашении в беседу («давай обсудим», «помоги разобраться»). Уровень размышлений действует для extended-thinking моделей.</small>
                 </div>
 
                 <!-- Voice Name -->
@@ -1406,6 +1422,6 @@
 
   <div id="toast" class="toast">Успешно обновлено</div>
 
-  <script src="static/app.js?v=0.0.271"></script>
+  <script src="static/app.js?v=0.0.272"></script>
 </body>
 </html>

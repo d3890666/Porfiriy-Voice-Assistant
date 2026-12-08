@@ -172,7 +172,7 @@ async def fetch_available_gemini_models(api_key: str) -> List[Dict[str, Any]]:
     return live_models + other_models
 
 class GeminiProxyClient:
-    def __init__(self, api_key: str, system_prompt: str, ha_api=None, voice_name: str = "Zephyr", model: str = "models/gemini-3.1-flash-live-preview", enable_google_search: bool = True, vad_silence_duration_ms: int = 600, response_modalities: List[str] = None, manual_vad: bool = False, enable_tools: bool = True):
+    def __init__(self, api_key: str, system_prompt: str, ha_api=None, voice_name: str = "Zephyr", model: str = "models/gemini-3.1-flash-live-preview", enable_google_search: bool = True, vad_silence_duration_ms: int = 600, response_modalities: List[str] = None, manual_vad: bool = False, enable_tools: bool = True, thinking_level: str = None):
         """
         Инициализация клиента Gemini Live API с инструментами управления Home Assistant.
         """
@@ -195,6 +195,7 @@ class GeminiProxyClient:
         self.response_modalities = response_modalities or ["AUDIO"]
         self.manual_vad = manual_vad
         self.enable_tools = enable_tools
+        self.thinking_level = thinking_level
 
     def _get_config(self) -> types.LiveConnectConfig:
         """Настройка конфигурации сессии (Промпт, Голос, Инструменты)."""
@@ -560,11 +561,15 @@ class GeminiProxyClient:
 
         thinking_config = None
         if "extended-thinking" in (self.model or "").lower() and hasattr(types, "ThinkingConfig"):
+            lvl = (self.thinking_level or "low").strip().lower()
+            if lvl not in ("low", "medium", "high"):
+                lvl = "low"
+            budget_map = {"low": 1024, "medium": 4096, "high": 8192}
             try:
-                thinking_config = types.ThinkingConfig(thinking_level="low")
+                thinking_config = types.ThinkingConfig(thinking_level=lvl)
             except Exception:
                 try:
-                    thinking_config = types.ThinkingConfig(thinking_budget=1024)
+                    thinking_config = types.ThinkingConfig(thinking_budget=budget_map[lvl])
                 except Exception:
                     thinking_config = None
 

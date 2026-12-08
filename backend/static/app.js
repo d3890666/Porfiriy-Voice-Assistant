@@ -1724,6 +1724,30 @@ function populateFallbackModelDropdown(selectedModel) {
   select.innerHTML = html;
 }
 
+function populateDialogueModelDropdown(selectedModel) {
+  const select = document.getElementById('cfg-dialogue-model');
+  if (!select) return;
+  const currentVal = selectedModel !== undefined ? selectedModel : (globalOptions.gemini_dialogue_model || '');
+  const models = Array.isArray(availableModels) && availableModels.length > 0 ? [...availableModels] : [
+    { id: 'models/gemini-3.1-flash-live-preview', name: 'Gemini 3.1 Flash Live Preview', is_live: true },
+    { id: 'models/gemini-2.5-flash-native-audio-preview', name: 'Gemini 2.5 Flash Native Audio Preview', is_live: true },
+    { id: 'models/gemini-2.0-flash-exp', name: 'Gemini 2.0 Flash Experimental', is_live: true }
+  ];
+  const liveGroup = models.filter(m => m && m.is_live);
+  let html = `<option value="" ${!currentVal ? 'selected' : ''}>— Как основная —</option>`;
+  if (liveGroup.length > 0) {
+    html += '<optgroup label="🌟 Live Audio модели">';
+    liveGroup.forEach(m => {
+      html += `<option value="${escapeHtml(m.id)}" ${m.id === currentVal ? 'selected' : ''}>${escapeHtml(m.name || m.id)}</option>`;
+    });
+    html += '</optgroup>';
+  }
+  if (currentVal && !liveGroup.some(m => m && m.id === currentVal)) {
+    html += `<option value="${escapeHtml(currentVal)}" selected>${escapeHtml(currentVal)} (Текущая)</option>`;
+  }
+  select.innerHTML = html;
+}
+
 function toggleAccordionByCheckbox(accId, isEnabled) {
   const acc = document.getElementById(accId);
   if (acc) acc.open = !!isEnabled;
@@ -1762,6 +1786,7 @@ async function refreshModelsList() {
       const currentVal = select ? select.value : globalOptions.gemini_model;
       populateModelsDropdown(currentVal);
       populateFallbackModelDropdown();
+      populateDialogueModelDropdown();
       if (typeof renderBigModelsPool === 'function') renderBigModelsPool();
       const liveCount = availableModels.filter(m => m.is_live).length;
       showToast(`Модели обновлены! Найдено ${availableModels.length} моделей (${liveCount} Live Audio).`);
@@ -1810,6 +1835,8 @@ function populateGlobalSettingsForm() {
 
   populateModelsDropdown(globalOptions.gemini_model || 'models/gemini-3.1-flash-live-preview');
   populateFallbackModelDropdown(globalOptions.gemini_fallback_model || '');
+  populateDialogueModelDropdown(globalOptions.gemini_dialogue_model || '');
+  setVal('cfg-dialogue-thinking-level', globalOptions.gemini_dialogue_thinking_level || 'low');
 
   const bmChk = document.getElementById('cfg-big-models-enabled');
   if (bmChk) bmChk.checked = !!globalOptions.big_models_enabled;
@@ -2133,6 +2160,8 @@ async function saveGlobalSettings(e) {
     const payload = {
       gemini_model: selectedModel,
       gemini_fallback_model: (document.getElementById('cfg-fallback-model')?.value || '').trim(),
+      gemini_dialogue_model: (document.getElementById('cfg-dialogue-model')?.value || '').trim(),
+      gemini_dialogue_thinking_level: (document.getElementById('cfg-dialogue-thinking-level')?.value || 'low').trim(),
       normalize_numbers_enabled: document.getElementById('cfg-normalize-numbers')?.checked !== false,
       ww_server_enabled: document.getElementById('cfg-ww-server-enabled')?.checked !== false,
       big_models_enabled: document.getElementById('cfg-big-models-enabled')?.checked || false,

@@ -217,6 +217,8 @@ def get_options() -> Dict[str, Any]:
         "gemini_api_key": os.environ.get("GEMINI_API_KEY", ""),
         "gemini_model": DEFAULT_GEMINI_MODEL,
         "gemini_fallback_model": "",
+        "gemini_dialogue_model": "",
+        "gemini_dialogue_thinking_level": "low",
         "normalize_numbers_enabled": True,
         "ww_server_enabled": True,
         "big_models_enabled": False,

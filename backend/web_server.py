@@ -496,7 +496,8 @@ class WebServer:
             updated_opts = dict(current_opts)
             
             allowed_fields = [
-                "gemini_api_key", "gemini_model", "gemini_fallback_model", "normalize_numbers_enabled",
+                "gemini_api_key", "gemini_model", "gemini_fallback_model",
+                "gemini_dialogue_model", "gemini_dialogue_thinking_level", "normalize_numbers_enabled",
                 "ww_server_enabled", "big_models_enabled", "big_models_threshold_chars", "big_models_pool",
                 "web_search_model", "serper_api_key",
                 "voice_name", "temperature",

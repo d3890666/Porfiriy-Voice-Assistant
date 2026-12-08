@@ -1518,7 +1518,11 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
         primary_model = options.get("gemini_model", DEFAULT_GEMINI_MODEL)
         fallback_model = str(options.get("gemini_fallback_model") or "").strip()
 
-        def _make_station_gemini(prompt_str: str, model_override: Optional[str] = None) -> GeminiProxyClient:
+        def _make_station_gemini(
+            prompt_str: str,
+            model_override: Optional[str] = None,
+            thinking_level: Optional[str] = None,
+        ) -> GeminiProxyClient:
             return GeminiProxyClient(
                 api_key=api_key,
                 system_prompt=prompt_str,
@@ -1529,6 +1533,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                 vad_silence_duration_ms=vad_silence,
                 response_modalities=["AUDIO"],
                 manual_vad=True,
+                thinking_level=thinking_level,
             )
 
         pcm_response_chunks = []
@@ -1639,7 +1644,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
             model_override: Optional[str] = None,
         ) -> bool:
             """Выполняет сессию Gemini Live (1 ход + до 4 follow-up ходов, если Порфирий задал вопрос)."""
-            nonlocal gemini_is_speaking, gemini_responded, utterance_saved, turn_voice_gain, turn_discarded_silent, thinking_filler_started
+            nonlocal gemini_is_speaking, gemini_responded, utterance_saved, turn_voice_gain, turn_discarded_silent, thinking_filler_started, thinking_filler_played
             attempt_responded = False
 
             eff_prompt = full_prompt
@@ -1673,14 +1678,15 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                         warm_state["model"] = ""
                         warm_state["created_at"] = 0.0
 
-            async with contextlib.AsyncExitStack() as run_stack:
+            sess_stack = contextlib.AsyncExitStack()
+            try:
                 if warm_sess_used is not None and warm_stack_used is not None:
                     session = warm_sess_used
-                    run_stack.push_async_callback(warm_stack_used.aclose)
+                    sess_stack.push_async_callback(warm_stack_used.aclose)
                     conn_mode = "WARM"
                 else:
                     gemini_client = _make_station_gemini(eff_prompt, model_override=model_override)
-                    session = await run_stack.enter_async_context(gemini_client.connect())
+                    session = await sess_stack.enter_async_context(gemini_client.connect())
                     conn_mode = "COLD"
                 q_backlog = len(replay_chunks) if replay_chunks is not None else (audio_queue.qsize() if audio_queue else 0)
                 logger.info(
@@ -1688,6 +1694,14 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                     f"(prompt={t_prompt:.2f}s, prompt_chars={len(eff_prompt)}, connect={time.monotonic() - t_conn:.2f}s, backlog={q_backlog} chunks, hist={len(recent_voice_msgs)})"
                 )
 
+                active_model = cur_model
+                active_thinking_level: Optional[str] = None
+                dialogue_model = str(options.get("gemini_dialogue_model") or "").strip()
+                dialogue_thinking_level = str(options.get("gemini_dialogue_thinking_level") or "low").strip().lower()
+                if dialogue_thinking_level not in ("low", "medium", "high"):
+                    dialogue_thinking_level = "low"
+                switched_to_dialogue_model = False
+                pending_handover_history: Optional[list] = None
                 dialogue_conversation_active = False
                 for turn_idx in range(20):
                     turn_responded = False
@@ -1801,11 +1815,17 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                                 role="user",
                                 parts=cur_parts,
                             )
-                            turns_payload = (
-                                build_live_history_turns(recent_voice_msgs, cur_content)
-                                if (turn_idx == 0 and use_native_turns and recent_voice_msgs)
-                                else [cur_content]
-                            )
+                            if pending_handover_history is not None:
+                                turns_payload = (
+                                    build_live_history_turns(pending_handover_history, cur_content)
+                                    if pending_handover_history
+                                    else [cur_content]
+                                )
+                                pending_handover_history = None
+                            elif turn_idx == 0 and use_native_turns and recent_voice_msgs:
+                                turns_payload = build_live_history_turns(recent_voice_msgs, cur_content)
+                            else:
+                                turns_payload = [cur_content]
                             await session.send_client_content(
                                 turns=turns_payload,
                                 turn_complete=True,
@@ -2149,7 +2169,13 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
 
                     async def _stall_guard():
                         await eos_sent_event.wait()
-                        await asyncio.sleep(6.0 if (replay_chunks is None and turn_idx == 0) else 8.0)
+                        if "extended-thinking" in (active_model or "").lower():
+                            stall_timeout_s = {"low": 18.0, "medium": 25.0, "high": 35.0}.get(
+                                active_thinking_level or "low", 18.0
+                            )
+                        else:
+                            stall_timeout_s = 6.0 if (replay_chunks is None and turn_idx == 0) else 8.0
+                        await asyncio.sleep(stall_timeout_s)
                         if not turn_responded and not recv_task.done():
                             logger.warning(f"[YANDEX-WS] {tag}Gemini stalled after ActivityEnd (T{turn_idx + 1}) for {client_mac}; aborting attempt.")
                             recv_task.cancel()
@@ -2177,9 +2203,60 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                     # Готовим буфер для следующего хода (follow-up) в этой же сессии Gemini
                     await _stop_thinking_filler()
                     thinking_filler_started = False
+                    thinking_filler_played = False
                     utterance_chunks.clear()
                     utterance_saved = False
                     gemini_is_speaking = False
+
+                    if (
+                        dialogue_conversation_active
+                        and dialogue_model
+                        and dialogue_model != active_model
+                        and not switched_to_dialogue_model
+                    ):
+                        switched_to_dialogue_model = True
+                        logger.info(
+                            f"[YANDEX-WS] Handing over conversation to dialogue model '{dialogue_model}' "
+                            f"(thinking={dialogue_thinking_level}) for {client_mac}..."
+                        )
+                        handover_msgs = db_singleton.get_recent_dialogue(
+                            channel="station", scope_id=client_mac, limit=8, ttl_seconds=600
+                        )
+                        new_stack = contextlib.AsyncExitStack()
+                        try:
+                            dlg_client = _make_station_gemini(
+                                eff_prompt,
+                                model_override=dialogue_model,
+                                thinking_level=dialogue_thinking_level,
+                            )
+                            new_session = await new_stack.enter_async_context(dlg_client.connect())
+                            try:
+                                await sess_stack.aclose()
+                            except Exception:
+                                pass
+                            sess_stack = new_stack
+                            session = new_session
+                            active_model = dialogue_model
+                            active_thinking_level = dialogue_thinking_level
+                            pending_handover_history = handover_msgs
+                            logger.info(
+                                f"[YANDEX-WS] Handover to '{dialogue_model}' complete "
+                                f"(history_turns={len(handover_msgs)}) for {client_mac}."
+                            )
+                        except Exception as e_ho:
+                            try:
+                                await new_stack.aclose()
+                            except Exception:
+                                pass
+                            logger.warning(
+                                f"[YANDEX-WS] Handover to '{dialogue_model}' failed ({e_ho}); "
+                                f"continuing on '{active_model}'."
+                            )
+            finally:
+                try:
+                    await sess_stack.aclose()
+                except Exception:
+                    pass
 
             return attempt_responded
 
