@@ -61,6 +61,7 @@ PERSISTED_KEYS = (
     "ww_patience",
     "pdm_gain",
     "mic_gain",
+    "mic_channel",
     "dc_blocker_enabled",
     "aec_enabled",
     "barge_in_enabled",
@@ -401,7 +402,8 @@ class DSPProcessor:
     def __init__(self):
         self.dc_blocker_enabled = True
         self.aec_enabled = True
-        self.mic_gain = 4.0
+        self.mic_gain = 3.0
+        self.mic_channel = 2
 
         # Состояние IIR DC-блокера (R = 0.985 @ 16kHz -> cutoff ~38 Hz) для mic, fbL, fbR
         self._dc_state = {"mic": [0.0, 0.0], "fbl": [0.0, 0.0], "fbr": [0.0, 0.0]}
@@ -426,13 +428,17 @@ class DSPProcessor:
 
     def process_48k_16ch(self, raw_bytes: bytes) -> np.ndarray:
         arr = np.frombuffer(raw_bytes, dtype=np.int16).reshape(-1, NUM_CHANNELS_HW)
-        # Усредняем 4 PDM-микрофона (ch 0, 2, 4, 7) для лучшего SNR
-        mic_48k = (
-            arr[:, 0].astype(np.float32)
-            + arr[:, 2].astype(np.float32)
-            + arr[:, 4].astype(np.float32)
-            + arr[:, 7].astype(np.float32)
-        ) * 0.25
+        # Выбор 1 микрофона (по умолчанию ch2) устраняет гребенчатый фильтр на согласных 2-7 кГц;
+        # -1 включает усреднение всех 4 PDM-микрофонов (ch 0, 2, 4, 7)
+        if self.mic_channel in (0, 2, 4, 7):
+            mic_48k = arr[:, self.mic_channel].astype(np.float32)
+        else:
+            mic_48k = (
+                arr[:, 0].astype(np.float32)
+                + arr[:, 2].astype(np.float32)
+                + arr[:, 4].astype(np.float32)
+                + arr[:, 7].astype(np.float32)
+            ) * 0.25
         fb_l_48k = arr[:, 8].astype(np.float32)
         fb_r_48k = arr[:, 9].astype(np.float32)
 
@@ -989,6 +995,10 @@ async def run_daemon():
         if "mic_gain" in cfg and cfg["mic_gain"] is not None:
             dsp.mic_gain = max(0.2, min(20.0, float(cfg["mic_gain"])))
             local_cfg["mic_gain"] = dsp.mic_gain
+        if "mic_channel" in cfg and cfg["mic_channel"] is not None:
+            ch_val = int(cfg["mic_channel"])
+            dsp.mic_channel = ch_val if ch_val in (0, 2, 4, 7, -1) else 2
+            local_cfg["mic_channel"] = dsp.mic_channel
         if "pdm_gain" in cfg and cfg["pdm_gain"] is not None:
             pdm_val = max(0, min(48, int(cfg["pdm_gain"])))
             state["pdm_gain"] = pdm_val
@@ -1065,7 +1075,7 @@ async def run_daemon():
                     "ssid": cur_ssid,
                     "device_type": "yandex_station",
                     "name": "Яндекс Станция (Нативный Порфирий)",
-                    "firmware": "stationd-1.14",
+                    "firmware": "stationd-1.15",
                     "config": local_cfg,
                 }))
                 print("[STATIOND] Registered on Porfiriy server. Starting ALSA hw:0,2 capture...", flush=True)
