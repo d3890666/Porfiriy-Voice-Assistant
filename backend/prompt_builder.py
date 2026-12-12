@@ -287,8 +287,10 @@ async def build_system_prompt(
     )
 
     parts.append(
-        "### FACTUAL ACCURACY:\n"
-        "- Evaluate dates, prices, and statuses against CURRENT LOCAL DATE & TIME. Never present outdated snippets as current; run one follow-up `web_search` if results conflict."
+        "### FACTUAL ACCURACY & MULTILINGUAL NAMES:\n"
+        "- Evaluate dates, prices, and statuses against CURRENT LOCAL DATE & TIME. Never present outdated snippets as current; run one follow-up `web_search` if results conflict.\n"
+        "- The user speaks Russian but frequently mentions foreign names (actors, movies, brands, tech terms). Do NOT force foreign names into Russian-sounding surnames.\n"
+        "- If a `web_search` for a person/brand/title returns no match, do NOT repeat the same garbled Cyrillic spelling; reconsider the phonetics and try one follow-up query with original Latin spelling. If the user clarifies a name on the next turn, discard the previous misheard spelling."
     )
 
     if quiet_active:

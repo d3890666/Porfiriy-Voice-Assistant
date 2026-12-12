@@ -485,7 +485,7 @@ class GeminiProxyClient:
                     parameters=types.Schema(
                         type=types.Type.OBJECT,
                         properties={
-                            "query": types.Schema(type=types.Type.STRING, description="Clear search query or question."),
+                            "query": types.Schema(type=types.Type.STRING, description="Clear search query or question. For foreign names, actors, movies, or brands, prefer original Latin spelling if Cyrillic returns no match."),
                             "mode": types.Schema(
                                 type=types.Type.STRING,
                                 enum=["fact", "recipe", "cocktail"],
@@ -574,13 +574,18 @@ class GeminiProxyClient:
                 except Exception:
                     thinking_config = None
 
+        try:
+            input_transcription_cfg = types.AudioTranscriptionConfig(language_codes=["ru-RU", "en-US"])
+        except Exception:
+            input_transcription_cfg = types.AudioTranscriptionConfig()
+
         live_kwargs: Dict[str, Any] = {
             "response_modalities": self.response_modalities,
             "system_instruction": types.Content(parts=[types.Part.from_text(text=self.system_prompt)]),
             "tools": tools,
             "speech_config": speech_config,
             "realtime_input_config": realtime_input_config,
-            "input_audio_transcription": types.AudioTranscriptionConfig(),
+            "input_audio_transcription": input_transcription_cfg,
             "output_audio_transcription": types.AudioTranscriptionConfig(),
         }
         if thinking_config is not None:
