@@ -68,6 +68,9 @@ PERSISTED_KEYS = (
     "silence_timeout_ms",
     "max_utterance_s",
     "listen_timeout_s",
+    "eos_snr_gate_enabled",
+    "eos_snr_margin_db",
+    "eos_vad_keep_threshold",
     "led_brightness",
     "led_mode_idle",
     "led_color_idle",
@@ -78,6 +81,15 @@ PERSISTED_KEYS = (
     "led_mode_speak",
     "led_color_speak",
 )
+
+
+def _compute_eos_gate_dbfs(bg_dbfs: float, ref_dbfs: float, margin_db: float) -> float:
+    """Вычисляет порог громкости для удержания речи поверх фона ТВ."""
+    if bg_dbfs < -45.0:
+        return -90.0
+    raw_gate = bg_dbfs + float(margin_db)
+    cap = max(bg_dbfs + 1.0, ref_dbfs - 3.0)
+    return min(raw_gate, cap)
 
 
 def _atomic_write_json(path: str, payload: dict) -> None:
@@ -871,6 +883,12 @@ async def run_daemon():
         "silence_timeout_ms": 1600,
         "max_utterance_s": 20.0,
         "listen_timeout_s": 7.0,
+        "eos_snr_gate_enabled": False,
+        "eos_snr_margin_db": 3.5,
+        "eos_vad_keep_threshold": 0.35,
+        "eos_bg_dbfs": -60.0,
+        "eos_speaker_ref_dbfs": -20.0,
+        "eos_gate_dbfs": -90.0,
         "cooldown_until": 0.0,
         "listen_start": 0.0,
         "speech_start": 0.0,
@@ -900,6 +918,9 @@ async def run_daemon():
         "silence_timeout_ms": 1600,
         "max_utterance_s": 20,
         "listen_timeout_s": 7,
+        "eos_snr_gate_enabled": False,
+        "eos_snr_margin_db": 3.5,
+        "eos_vad_keep_threshold": 0.35,
         "led_brightness": 80,
         "led_mode_idle": 0,
         "led_color_idle": "#000000",
@@ -992,6 +1013,17 @@ async def run_daemon():
             l_to = max(3.0, min(20.0, float(cfg["listen_timeout_s"])))
             state["listen_timeout_s"] = l_to
             local_cfg["listen_timeout_s"] = int(round(l_to))
+        if "eos_snr_gate_enabled" in cfg and cfg["eos_snr_gate_enabled"] is not None:
+            state["eos_snr_gate_enabled"] = bool(cfg["eos_snr_gate_enabled"])
+            local_cfg["eos_snr_gate_enabled"] = state["eos_snr_gate_enabled"]
+        if "eos_snr_margin_db" in cfg and cfg["eos_snr_margin_db"] is not None:
+            m_db = max(1.0, min(12.0, float(cfg["eos_snr_margin_db"])))
+            state["eos_snr_margin_db"] = m_db
+            local_cfg["eos_snr_margin_db"] = m_db
+        if "eos_vad_keep_threshold" in cfg and cfg["eos_vad_keep_threshold"] is not None:
+            v_keep = max(0.35, min(0.85, float(cfg["eos_vad_keep_threshold"])))
+            state["eos_vad_keep_threshold"] = v_keep
+            local_cfg["eos_vad_keep_threshold"] = v_keep
         if "mic_gain" in cfg and cfg["mic_gain"] is not None:
             dsp.mic_gain = max(0.2, min(20.0, float(cfg["mic_gain"])))
             local_cfg["mic_gain"] = dsp.mic_gain
@@ -1025,8 +1057,30 @@ async def run_daemon():
 
     preroll = collections.deque(maxlen=6)    # ~0.48s @ 80ms
     debug_ring = collections.deque(maxlen=38)  # ~3.0s @ 80ms
+    bg_dbfs_ring = collections.deque(maxlen=70)  # ~5.6s @ 80ms
     player = NonBlockingAudioPlayer()
     loop = asyncio.get_running_loop()
+
+    def _snapshot_eos_context(current_dbfs: float) -> None:
+        # Исключаем последние 8 чанков (~0.64с), чтобы сам вейкворд не попал в оценку фона
+        bg_vals = list(bg_dbfs_ring)
+        older = bg_vals[:-8] if len(bg_vals) > 12 else bg_vals
+        if len(older) >= 5:
+            s_vals = sorted(older)
+            bg_p80 = float(s_vals[min(len(s_vals) - 1, int(len(s_vals) * 0.80))])
+        else:
+            bg_p80 = round(20.0 * math.log10(max(1.0, state["noise_floor_rms"]) / 32768.0), 1)
+        state["eos_bg_dbfs"] = round(bg_p80, 1)
+
+        ref_vals = [float(current_dbfs)]
+        for pr in list(preroll):
+            if pr:
+                pr_i16 = np.frombuffer(pr, dtype=np.int16)
+                if len(pr_i16):
+                    pr_rms = float(np.sqrt(np.mean(pr_i16.astype(np.float32) ** 2)))
+                    ref_vals.append(20.0 * math.log10(max(1.0, pr_rms) / 32768.0))
+        wake_ref = max(ref_vals) if ref_vals else float(current_dbfs)
+        state["eos_speaker_ref_dbfs"] = round(max(bg_p80 + 3.0, wake_ref), 1)
 
     def _go_idle_after_playback():
         duck_music(False)
@@ -1042,6 +1096,7 @@ async def run_daemon():
             await asyncio.sleep(0.25)
             vad.reset()
             now_f = time.monotonic()
+            _snapshot_eos_context(float(state.get("last_dbfs", -50.0)))
             state["mode"] = "listening"
             state["is_follow_up"] = True
             state["follow_up_timeout_s"] = timeout_s
@@ -1075,7 +1130,7 @@ async def run_daemon():
                     "ssid": cur_ssid,
                     "device_type": "yandex_station",
                     "name": "Яндекс Станция (Нативный Порфирий)",
-                    "firmware": "stationd-1.15",
+                    "firmware": "stationd-1.16",
                     "config": local_cfg,
                 }))
                 print("[STATIOND] Registered on Porfiriy server. Starting ALSA hw:0,2 capture...", flush=True)
@@ -1146,7 +1201,8 @@ async def run_daemon():
                                         f"[STATIOND] Config applied & saved: thr={state['ww_threshold']:.2f} "
                                         f"gain={dsp.mic_gain:.1f}x pdm={state['pdm_gain']} "
                                         f"dc={dsp.dc_blocker_enabled} aec={dsp.aec_enabled} "
-                                        f"sil={state['silence_timeout_ms']}ms max={state['max_utterance_s']:.0f}s wait={state['listen_timeout_s']:.0f}s",
+                                        f"sil={state['silence_timeout_ms']}ms max={state['max_utterance_s']:.0f}s wait={state['listen_timeout_s']:.0f}s "
+                                        f"snr_gate={state['eos_snr_gate_enabled']}(+{state['eos_snr_margin_db']:.1f}dB) vad_keep={state['eos_vad_keep_threshold']:.2f}",
                                         flush=True,
                                     )
                                 elif mtype == "dump_mic" or mtype == "start_mic_test":
@@ -1158,6 +1214,11 @@ async def run_daemon():
                                             "wav_b64": base64.b64encode(wav_b).decode("ascii"),
                                             "duration_s": len(pcm_all) / 32000.0,
                                         }))
+                                elif mtype == "force_eos":
+                                    if state["mode"] == "listening":
+                                        print("[STATIOND] Server force_eos received — switching to thinking.", flush=True)
+                                        state["mode"] = "thinking"
+                                        led.set_state("thinking")
                                 elif mtype == "stop":
                                     print("[STATIOND] STOP command received — silencing playback & returning to idle.", flush=True)
                                     player.stop_now()
@@ -1167,6 +1228,7 @@ async def run_daemon():
                                     if state["mode"] == "idle":
                                         duck_music(True)
                                         vad.reset()
+                                        _snapshot_eos_context(float(state.get("last_dbfs", -50.0)))
                                         state["mode"] = "listening"
                                         state["is_follow_up"] = False
                                         state["listen_start"] = time.monotonic()
@@ -1192,6 +1254,7 @@ async def run_daemon():
 
                         rms = float(np.sqrt(np.mean(pcm_i16.astype(np.float32) ** 2)))
                         dbfs = round(20.0 * math.log10(max(1.0, rms) / 32768.0), 1)
+                        state["last_dbfs"] = dbfs
                         now = time.monotonic()
 
                         if state["mode"] == "idle":
@@ -1205,6 +1268,7 @@ async def run_daemon():
 
                             # Адаптивно отслеживаем фоновый шум комнаты, когда вейкворд молчит
                             if score < 0.15:
+                                bg_dbfs_ring.append(dbfs)
                                 nf = state["noise_floor_rms"]
                                 if rms < nf:
                                     state["noise_floor_rms"] = nf * 0.90 + rms * 0.10
@@ -1236,6 +1300,7 @@ async def run_daemon():
                                 )
                                 duck_music(True)
                                 vad.reset()
+                                _snapshot_eos_context(dbfs)
                                 state["mode"] = "listening"
                                 state["is_follow_up"] = False
                                 state["listen_start"] = now
@@ -1308,6 +1373,7 @@ async def run_daemon():
                                     oww.reset()
                                     vad.reset()
                                     duck_music(True)
+                                    _snapshot_eos_context(dbfs)
                                     state["mode"] = "listening"
                                     state["is_follow_up"] = False
                                     state["listen_start"] = now
@@ -1356,10 +1422,27 @@ async def run_daemon():
 
                             if vad.ready:
                                 speech_prob = await asyncio.to_thread(vad.process_chunk, pcm_i16)
+                                keep_thr = float(state.get("eos_vad_keep_threshold", 0.35))
+                                start_thr = max(0.50, keep_thr)
+                                snr_on = bool(state.get("eos_snr_gate_enabled", False))
+                                if snr_on:
+                                    gate_dbfs = _compute_eos_gate_dbfs(
+                                        float(state.get("eos_bg_dbfs", -60.0)),
+                                        float(state.get("eos_speaker_ref_dbfs", -20.0)),
+                                        float(state.get("eos_snr_margin_db", 3.5)),
+                                    )
+                                    state["eos_gate_dbfs"] = round(gate_dbfs, 1)
+                                    loud_enough = (dbfs >= gate_dbfs)
+                                else:
+                                    gate_dbfs = -90.0
+                                    loud_enough = True
+
                                 if listen_elapsed >= grace_s:
                                     if not state["user_spoke"]:
-                                        if speech_prob >= 0.50:
+                                        if speech_prob >= start_thr and loud_enough:
                                             state["speech_frames"] += 1
+                                            if dbfs > state["eos_speaker_ref_dbfs"]:
+                                                state["eos_speaker_ref_dbfs"] = round(state["eos_speaker_ref_dbfs"] * 0.8 + dbfs * 0.2, 1)
                                             if state["speech_frames"] >= 2:
                                                 state["user_spoke"] = True
                                                 state["speech_start"] = now
@@ -1367,13 +1450,17 @@ async def run_daemon():
                                         else:
                                             state["speech_frames"] = 0
                                     else:
-                                        if speech_prob >= 0.35:
+                                        if speech_prob >= keep_thr and loud_enough:
                                             state["last_speech"] = now
+                                            if dbfs > state["eos_speaker_ref_dbfs"]:
+                                                state["eos_speaker_ref_dbfs"] = round(state["eos_speaker_ref_dbfs"] * 0.8 + dbfs * 0.2, 1)
 
                                 if state["user_spoke"] and ((now - state["last_speech"] >= sil_s) or (listen_elapsed > max_utt_s)):
                                     print(
                                         f"[STATIOND] End of speech [Silero VAD] (elapsed={listen_elapsed:.2f}s, "
-                                        f"sil={sil_s:.2f}s, prob={speech_prob:.2f}, followup={state['is_follow_up']}). Switching to thinking.",
+                                        f"sil={sil_s:.2f}s, prob={speech_prob:.2f}, keep={keep_thr:.2f}, "
+                                        f"snr={snr_on}, bg={state['eos_bg_dbfs']:.1f}, gate={gate_dbfs:.1f}, "
+                                        f"ref={state['eos_speaker_ref_dbfs']:.1f}, rms={dbfs:.1f}, followup={state['is_follow_up']}). Switching to thinking.",
                                         flush=True,
                                     )
                                     state["mode"] = "thinking"

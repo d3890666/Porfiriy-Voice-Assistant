@@ -341,6 +341,10 @@ function _renderDevicesGridInner() {
           const bargeInOn = Boolean(cfg.barge_in_enabled);
           const followUpMode = ['off', 'invite', 'always'].includes(cfg.follow_up_mode) ? cfg.follow_up_mode : (cfg.follow_up_enabled ? 'always' : 'invite');
           const followUpVpOn = Boolean(cfg.follow_up_voiceprint_filter);
+          const eosSnrGateOn = Boolean(cfg.eos_snr_gate_enabled);
+          const eosSnrMarginDb = cfg.eos_snr_margin_db !== undefined ? Number(cfg.eos_snr_margin_db) : 3.5;
+          const eosVadKeepThr = cfg.eos_vad_keep_threshold !== undefined ? Number(cfg.eos_vad_keep_threshold) : 0.35;
+          const eosVpCutoffOn = Boolean(cfg.eos_voiceprint_cutoff_enabled);
           const adaptiveVolOn = Boolean(cfg.adaptive_volume_enabled);
           const adaptiveVolMode = cfg.adaptive_volume_mode || 'medium';
           const ledBright = cfg.led_brightness !== undefined ? cfg.led_brightness : 80;
@@ -583,6 +587,37 @@ function _renderDevicesGridInner() {
                       oninput="this.previousElementSibling.lastElementChild.innerText = this.value + ' с'"
                       onchange="stageDeviceConfig('${dev.mac}', 'listen_timeout_s', parseInt(this.value, 10))"
                       title="Сколько ждать первого слова после «Порфирий»">
+                  </div>
+                </div>
+                <div style="display:flex; flex-direction:column; gap:8px; background:rgba(255,255,255,0.02); border:1px solid rgba(148,163,184,0.14); border-radius:8px; padding:8px 10px;">
+                  <div style="font-size:11.5px; font-weight:600; color:#94a3b8;">📺 Защита конца фразы от ТВ</div>
+                  <div style="display:flex; gap:14px; flex-wrap:wrap; font-size:12px; color:#cbd5e1;">
+                    <label style="display:flex; align-items:center; gap:5px; cursor:pointer; margin:0;" title="Отсекать тихий/средний фон ТВ по уровню громкости до слова «Порфирий»">
+                      <input type="checkbox" ${eosSnrGateOn ? 'checked' : ''} onchange="stageDeviceConfig('${dev.mac}', 'eos_snr_gate_enabled', this.checked)">
+                      <span>🔇 SNR-гейт от ТВ (по фону до вейкворда)</span>
+                    </label>
+                    <label style="display:flex; align-items:center; gap:5px; cursor:pointer; margin:0;" title="Если в начале фразы опознан жилец, а в конце 0.8с звучит чужой голос (диктор ТВ) — обрезать хвост и ответить">
+                      <input type="checkbox" ${eosVpCutoffOn ? 'checked' : ''} onchange="stageDeviceConfig('${dev.mac}', 'eos_voiceprint_cutoff_enabled', this.checked)">
+                      <span>🛡️ Voiceprint-отсечка чужого голоса (ТВ)</span>
+                    </label>
+                  </div>
+                  <div class="slider-row" title="Насколько громче фона ТВ должен быть голос, чтобы продлевать запись (по умолч. +3.5 дБ)">
+                    <span>📈 Запас над фоном (SNR):</span>
+                    <button type="button" class="stepper-btn" onclick="stepDeviceRange(this, '${dev.mac}', 'eos_snr_margin_db', -0.5, 1.0, 12.0, 1, ' дБ')">−</button>
+                    <input type="range" min="1.0" max="12.0" step="0.5" value="${eosSnrMarginDb}"
+                      oninput="this.parentElement.querySelector('.slider-val').innerText = parseFloat(this.value).toFixed(1) + ' дБ'"
+                      onchange="stageDeviceConfig('${dev.mac}', 'eos_snr_margin_db', parseFloat(this.value))">
+                    <button type="button" class="stepper-btn" onclick="stepDeviceRange(this, '${dev.mac}', 'eos_snr_margin_db', 0.5, 1.0, 12.0, 1, ' дБ')">+</button>
+                    <span class="slider-val" style="min-width: 48px; font-family: monospace; font-size: 12px; font-weight: 600;">${eosSnrMarginDb.toFixed(1)} дБ</span>
+                  </div>
+                  <div class="slider-row" title="Порог вероятности речи Silero VAD для удержания записи открытой (по умолч. 0.35; выше = меньше залипаний на ТВ)">
+                    <span>🎚️ Порог удержания VAD:</span>
+                    <button type="button" class="stepper-btn" onclick="stepDeviceRange(this, '${dev.mac}', 'eos_vad_keep_threshold', -0.05, 0.35, 0.85, 2, '')">−</button>
+                    <input type="range" min="0.35" max="0.85" step="0.05" value="${eosVadKeepThr}"
+                      oninput="this.parentElement.querySelector('.slider-val').innerText = parseFloat(this.value).toFixed(2)"
+                      onchange="stageDeviceConfig('${dev.mac}', 'eos_vad_keep_threshold', parseFloat(this.value))">
+                    <button type="button" class="stepper-btn" onclick="stepDeviceRange(this, '${dev.mac}', 'eos_vad_keep_threshold', 0.05, 0.35, 0.85, 2, '')">+</button>
+                    <span class="slider-val" style="min-width: 40px; font-family: monospace; font-size: 12px; font-weight: 600;">${eosVadKeepThr.toFixed(2)}</span>
                   </div>
                 </div>
               </div>

@@ -1209,6 +1209,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
     no_eos_watchdog_task: Optional[asyncio.Task] = None
     gemini_responded = False
     no_eos_timed_out = False
+    turn_eos_sent = False
     active_capture_id: Optional[str] = None
     active_capture_transcript: list[str] = []
     last_wake_ts: float = 0.0
@@ -1730,6 +1731,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                     eos_sent_event = asyncio.Event()
                     turn_input_parts: list[str] = []
                     output_text_parts: list[str] = []
+                    turn_eos_sent = False
                     quiet_audio_buf: list[bytes] = []
                     quiet_audio_flushed = False
                     quiet_suppressed = False
@@ -1738,12 +1740,28 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                         turn_state[k] = None if k in ("speaker", "dialogue_mode_cmd") else False
 
                     async def _stream_turn_audio():
-                        nonlocal turn_voice_gain, turn_discarded_silent, pending_handover_history
+                        nonlocal turn_voice_gain, turn_discarded_silent, pending_handover_history, turn_eos_sent
                         turn_pcm_parts: list[bytes] = []
                         try:
                             if replay_chunks is not None and turn_idx == 0:
                                 turn_pcm_parts = [c for c in replay_chunks if c]
                             else:
+                                dev_cfg_vp = device_manager.get_device_config(client_mac)
+                                vp_cutoff_on = bool(dev_cfg_vp.get("eos_voiceprint_cutoff_enabled", False))
+                                vp_singleton = None
+                                if vp_cutoff_on:
+                                    try:
+                                        from voiceprint import voiceprint_singleton as _vp_s
+                                        if _vp_s.has_enrolled_users() and _vp_s.is_model_ready():
+                                            vp_singleton = _vp_s
+                                    except Exception:
+                                        vp_singleton = None
+                                total_pcm_bytes = 0
+                                vp_last_check_bytes = 0
+                                vp_owner_confirmed = False
+                                vp_owner_uid = ""
+                                vp_foreign_streak = 0
+
                                 while session_active:
                                     chunk = await audio_queue.get()
                                     if chunk is None:
@@ -1753,6 +1771,74 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                                     if gemini_is_speaking or not chunk:
                                         continue
                                     turn_pcm_parts.append(chunk)
+                                    total_pcm_bytes += len(chunk)
+
+                                    if vp_singleton is not None and total_pcm_bytes >= 32000 and (total_pcm_bytes - vp_last_check_bytes) >= 12800:
+                                        vp_last_check_bytes = total_pcm_bytes
+                                        if not vp_owner_confirmed:
+                                            try:
+                                                vp_h = await asyncio.to_thread(vp_singleton.identify, b"".join(turn_pcm_parts))
+                                                if vp_h.get("confident") or float(vp_h.get("score") or 0.0) >= 0.42:
+                                                    vp_owner_confirmed = True
+                                                    vp_owner_uid = str(vp_h.get("user_id") or "")
+                                            except Exception:
+                                                pass
+                                        elif total_pcm_bytes >= 51200:
+                                            # Собираем хвост 1.0с (32000 байт @ 16кГц)
+                                            tail_buf = bytearray()
+                                            for c_part in reversed(turn_pcm_parts):
+                                                tail_buf[:0] = c_part
+                                                if len(tail_buf) >= 32000:
+                                                    break
+                                            tail_pcm = bytes(tail_buf[-32000:])
+                                            if measure_speech_dbfs(tail_pcm, sample_rate=16000) >= -44.0:
+                                                try:
+                                                    vp_t = await asyncio.to_thread(vp_singleton.identify, tail_pcm)
+                                                    t_score = float(vp_t.get("score") or 0.0)
+                                                    t_reason = str(vp_t.get("reason") or "")
+                                                    if (
+                                                        t_reason not in ("no_profiles", "no_valid_profiles", "too_short_or_quiet")
+                                                        and not vp_t.get("confident")
+                                                        and t_score < 0.35
+                                                    ):
+                                                        vp_foreign_streak += 1
+                                                    else:
+                                                        vp_foreign_streak = 0
+                                                except Exception:
+                                                    vp_foreign_streak = 0
+
+                                                if vp_foreign_streak >= 2:
+                                                    # Обрезаем 0.8с чужого хвоста (сохраняя минимум 1.0с начала)
+                                                    joined_pcm = b"".join(turn_pcm_parts)
+                                                    trim_len = max(32000, len(joined_pcm) - 25600)
+                                                    turn_pcm_parts = [joined_pcm[:trim_len]]
+                                                    turn_eos_sent = True
+                                                    logger.info(
+                                                        f"[YANDEX-WS] Voiceprint TV cutoff triggered for {client_mac} "
+                                                        f"(owner={vp_owner_uid}, tail_score={t_score:.3f}, trimmed=0.8s)"
+                                                    )
+                                                    _cancel_no_eos_watchdog()
+                                                    device_manager.set_device_state(client_mac, "thinking")
+                                                    await _send_json({"type": "force_eos"})
+                                                    try:
+                                                        opts_eos = get_options()
+                                                        if opts_eos.get("earcon_eos_enabled", True) and not quiet_mode_singleton.is_active(opts_eos):
+                                                            eos_speech_dbfs = measure_speech_dbfs(turn_pcm_parts[0], sample_rate=16000)
+                                                            eos_base = compute_response_voice_gain(
+                                                                eos_speech_dbfs, dev_cfg_vp, opts_eos, False, ambient_dbfs=last_ambient_dbfs
+                                                            )
+                                                            eos_vol = compute_earcon_volume(eos_base, dev_cfg_vp, opts_eos, False, base_mult=0.85)
+                                                            eos_pcm = get_earcon_pcm(
+                                                                "eos",
+                                                                opts_eos.get("earcon_eos_preset", "google_done"),
+                                                                sample_rate=24000,
+                                                                volume=eos_vol,
+                                                            )
+                                                            if eos_pcm:
+                                                                await websocket.send(eos_pcm)
+                                                    except Exception:
+                                                        pass
+                                                    break
 
                             if not turn_pcm_parts:
                                 return
@@ -2441,6 +2527,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                             gemini_is_speaking = False
                             gemini_responded = False
                             no_eos_timed_out = False
+                            turn_eos_sent = False
                             utterance_chunks = []
                             utterance_saved = False
                             active_capture_id = None
@@ -2469,6 +2556,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                         gemini_is_speaking = False
                         gemini_responded = False
                         no_eos_timed_out = False
+                        turn_eos_sent = False
                         utterance_chunks = []
                         utterance_saved = False
                         active_capture_id = None
@@ -2507,7 +2595,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                             except Exception as e_cap:
                                 logger.warning(f"[YANDEX-WS] Failed to save ww_trigger_clip: {e_cap}")
                     elif mtype == "end_of_speech":
-                        if session_active and audio_queue is not None:
+                        if session_active and audio_queue is not None and not turn_eos_sent:
                             _flush_utterance()
                             device_manager.set_device_state(client_mac, "thinking")
                             await _send_json({"type": "state", "state": "thinking"})
