@@ -663,7 +663,7 @@ function renderDevicesGrid() {
                   <span>🗣️ Порог VAD (0 = выкл):</span>
                   <input type="range" min="0" max="0.9" step="0.05" value="${wwVadThr}"
                     oninput="this.nextElementSibling.innerText = parseFloat(this.value).toFixed(2)"
-                    onchange="updateSingleDeviceConfig('${dev.mac}', 'ww_vad_threshold', parseFloat(this.value))"
+                    onchange="stageDeviceConfig('${dev.mac}', 'ww_vad_threshold', parseFloat(this.value))"
                     title="Срабатывание засчитывается, только если за последние ~1 с Silero VAD видел речь с вероятностью не ниже порога. Выше 0.5 не поднимать — тихое «Порфирий» издалека начнёт отсекаться">
                   <span style="min-width: 40px; font-family: monospace; font-size: 12px; font-weight: 600; color: #34d399;">${Number(wwVadThr).toFixed(2)}</span>
                 </div>
@@ -671,7 +671,7 @@ function renderDevicesGrid() {
                   <span>⏱️ Patience (чанков по 80 мс):</span>
                   <input type="range" min="1" max="6" step="1" value="${wwPatience}"
                     oninput="this.nextElementSibling.innerText = this.value"
-                    onchange="updateSingleDeviceConfig('${dev.mac}', 'ww_patience', parseInt(this.value))"
+                    onchange="stageDeviceConfig('${dev.mac}', 'ww_patience', parseInt(this.value))"
                     title="Сколько чанков подряд скор должен быть выше порога WW. Одиночные щелчки и стуки отсекаются">
                   <span style="min-width: 40px; font-family: monospace; font-size: 12px; font-weight: 600; color: #34d399;">${wwPatience}</span>
                 </div>
@@ -870,10 +870,12 @@ function renderDevicesGrid() {
             return `
               <div class="slider-row">
                 <span>🗣️ Громкость голоса:</span>
+                <button type="button" class="stepper-btn" onclick="stepDeviceRange(this, '${dev.mac}', 'speaker_volume', -0.05, 0, 1, 2, '')">−</button>
                 <input type="range" min="0" max="1" step="0.05" value="${playerVol}" 
-                  onchange="updateSingleDeviceConfig('${dev.mac}', 'speaker_volume', parseFloat(this.value))"
-                  oninput="this.nextElementSibling.innerText = Math.round(this.value * 100) + '%'">
-                <span style="min-width: 40px; font-family: monospace; font-size: 12px; font-weight: 600;">${Math.round(playerVol * 100)}%</span>
+                  onchange="stageDeviceConfig('${dev.mac}', 'speaker_volume', parseFloat(this.value))"
+                  oninput="this.parentElement.querySelector('.slider-val').innerText = Math.round(this.value * 100) + '%'">
+                <button type="button" class="stepper-btn" onclick="stepDeviceRange(this, '${dev.mac}', 'speaker_volume', 0.05, 0, 1, 2, '')">+</button>
+                <span class="slider-val" style="min-width: 40px; font-family: monospace; font-size: 12px; font-weight: 600;">${Math.round(playerVol * 100)}%</span>
               </div>
             `;
           })() : `

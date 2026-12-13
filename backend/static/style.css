@@ -2133,3 +2133,4 @@ body {
   font-size: 12px;
   color: #e0e7ff;
 }
+.slider-row input[type="range"] { touch-action: pan-y; }
