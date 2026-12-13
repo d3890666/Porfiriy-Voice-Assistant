@@ -15,6 +15,37 @@ logger = logging.getLogger("intercom_watcher")
 YUNET_W = 640
 YUNET_H = 384
 STRIDES = (8, 16, 32)
+INTERCOM_DEBUG_DIR = (
+    "/data/intercom_debug"
+    if os.path.exists("/data")
+    else os.path.join(os.path.dirname(os.path.abspath(__file__)), "intercom_debug")
+)
+
+
+def _save_debug_jpeg(jpeg_bytes: bytes, tag: str) -> Optional[str]:
+    """Сохраняет отладочный JPEG в кольцевой буфер (макс. 30 файлов)."""
+    if not jpeg_bytes:
+        return None
+    try:
+        os.makedirs(INTERCOM_DEBUG_DIR, exist_ok=True)
+        ts = time.strftime("%Y%m%d_%H%M%S")
+        safe_tag = re.sub(r"[^a-zA-Z0-9_.-]", "_", tag)[:48]
+        fpath = os.path.join(INTERCOM_DEBUG_DIR, f"{ts}_{safe_tag}.jpg")
+        with open(fpath, "wb") as f:
+            f.write(jpeg_bytes)
+        files = sorted(
+            (os.path.join(INTERCOM_DEBUG_DIR, fn) for fn in os.listdir(INTERCOM_DEBUG_DIR) if fn.endswith(".jpg")),
+            key=os.path.getmtime,
+        )
+        for old in files[:-30]:
+            try:
+                os.remove(old)
+            except Exception:
+                pass
+        return fpath
+    except Exception as e:
+        logger.debug(f"[INTERCOM] Debug save failed: {e}")
+        return None
 
 
 def _default_yunet_path() -> str:
@@ -207,7 +238,12 @@ class IntercomWatcher:
         self.stats: Dict[str, Any] = {
             "frames": 0,
             "faces_detected": 0,
+            "near_misses": 0,
+            "max_face_pct": 0.0,
+            "max_yunet_score": 0.0,
             "gemini_checks": 0,
+            "stream_source": "",
+            "stream_errors": 0,
             "last_event": "",
         }
         self._ffmpeg_proc: Optional[asyncio.subprocess.Process] = None
@@ -289,7 +325,17 @@ class IntercomWatcher:
         self.dry_run = cfg["intercom_dry_run"] if dry_run is None else bool(dry_run)
         self.debug_tg = cfg["intercom_debug_tg"] if debug_tg is None else bool(debug_tg)
         self.notify_target = (notify_target or "denis").strip() or "denis"
-        self.stats = {"frames": 0, "faces_detected": 0, "gemini_checks": 0, "last_event": "started"}
+        self.stats = {
+            "frames": 0,
+            "faces_detected": 0,
+            "near_misses": 0,
+            "max_face_pct": 0.0,
+            "max_yunet_score": 0.0,
+            "gemini_checks": 0,
+            "stream_source": "",
+            "stream_errors": 0,
+            "last_event": "started",
+        }
         self.state = "waiting_delay" if del_s > 0 else "watching"
 
         self._task = asyncio.create_task(self._run_loop(ha_api, options, cfg))
@@ -393,6 +439,7 @@ class IntercomWatcher:
             self.state = "watching"
             frame_bytes_len = YUNET_W * YUNET_H * 3
             last_gemini_ts = 0.0
+            last_nearmiss_ts = 0.0
             gemini_window: List[float] = []
             hls_failures = 0
             prev_gray: Optional[np.ndarray] = None
@@ -403,6 +450,8 @@ class IntercomWatcher:
                     stream_url = await ha_api.get_camera_stream_url(cam_eid)
 
                 if stream_url:
+                    self.stats["stream_source"] = "hls"
+                    logger.info(f"[INTERCOM] Stream connected via HLS ({cam_eid})")
                     cmd = [
                         "ffmpeg", "-loglevel", "error",
                         "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "3",
@@ -429,19 +478,33 @@ class IntercomWatcher:
                             break
 
                         bgr = np.frombuffer(raw, dtype=np.uint8).reshape((YUNET_H, YUNET_W, 3))
+                        last_gemini_ts_ref = [last_gemini_ts]
+                        last_nm_ref = [last_nearmiss_ts]
+                        prev_gray_ref = [prev_gray]
                         opened = await self._process_frame(
                             bgr, ha_api, options, sw_eid, min_face_pct, yunet_thr, min_conf,
-                            gemini_window, last_gemini_ts_ref := [last_gemini_ts], prev_gray_ref := [prev_gray],
+                            gemini_window, last_gemini_ts_ref, last_nm_ref, prev_gray_ref,
                         )
                         last_gemini_ts = last_gemini_ts_ref[0]
+                        last_nearmiss_ts = last_nm_ref[0]
                         prev_gray = prev_gray_ref[0]
                         if opened:
                             self.state = "idle"
                             return
 
-                    if self._ffmpeg_proc and self._ffmpeg_proc.returncode is None:
+                    if self._ffmpeg_proc:
+                        if self._ffmpeg_proc.returncode is None:
+                            try:
+                                self._ffmpeg_proc.kill()
+                            except Exception:
+                                pass
                         try:
-                            self._ffmpeg_proc.kill()
+                            err_b = await asyncio.wait_for(self._ffmpeg_proc.stderr.read(), timeout=1.0)
+                            if err_b:
+                                err_s = err_b.decode("utf-8", errors="ignore").strip()[:200]
+                                if err_s:
+                                    self.stats["stream_errors"] += 1
+                                    logger.warning(f"[INTERCOM] ffmpeg stderr: {err_s}")
                         except Exception:
                             pass
                     self._ffmpeg_proc = None
@@ -450,6 +513,7 @@ class IntercomWatcher:
                     await asyncio.sleep(1.0)
                 else:
                     # Fallback на snapshot
+                    self.stats["stream_source"] = "snapshot"
                     snap = await ha_api.get_camera_snapshot(cam_eid, timeout_s=5.0)
                     if snap:
                         proc = await asyncio.create_subprocess_exec(
@@ -464,12 +528,14 @@ class IntercomWatcher:
                         if raw and len(raw) == frame_bytes_len:
                             bgr = np.frombuffer(raw, dtype=np.uint8).reshape((YUNET_H, YUNET_W, 3))
                             last_gemini_ts_ref = [last_gemini_ts]
+                            last_nm_ref = [last_nearmiss_ts]
                             prev_gray_ref = [prev_gray]
                             opened = await self._process_frame(
                                 bgr, ha_api, options, sw_eid, min_face_pct, yunet_thr, min_conf,
-                                gemini_window, last_gemini_ts_ref, prev_gray_ref,
+                                gemini_window, last_gemini_ts_ref, last_nm_ref, prev_gray_ref,
                             )
                             last_gemini_ts = last_gemini_ts_ref[0]
+                            last_nearmiss_ts = last_nm_ref[0]
                             prev_gray = prev_gray_ref[0]
                             if opened:
                                 self.state = "idle"
@@ -478,7 +544,15 @@ class IntercomWatcher:
 
             self.state = "idle"
             self.stats["last_event"] = "timeout"
-            await self._send_tg_notice(ha_api, "⏱ Ожидание у домофона завершено (таймер истёк).")
+            if self.debug_tg:
+                await self._send_tg_notice(
+                    ha_api,
+                    f"🐛 [INTERCOM ИТОГ] Таймаут: кадров={self.stats['frames']} ({self.stats['stream_source'] or '-'}), "
+                    f"макс.лицо={self.stats['max_face_pct']:.1f}% (YuNet {self.stats['max_yunet_score']:.2f}), "
+                    f"near-miss={self.stats['near_misses']}, проверок Gemini={self.stats['gemini_checks']}",
+                )
+            else:
+                await self._send_tg_notice(ha_api, "⏱ Ожидание у домофона завершено (таймер истёк).")
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -497,20 +571,31 @@ class IntercomWatcher:
         min_conf: float,
         gemini_window: List[float],
         last_gemini_ts_ref: List[float],
+        last_nm_ref: List[float],
         prev_gray_ref: List[Optional[np.ndarray]],
     ) -> bool:
         self.stats["frames"] += 1
         qualifying_box = None
+        best_nearmiss = None
 
         if self.detector.ready:
-            faces = await asyncio.to_thread(self.detector.detect, bgr, yunet_thr)
+            det_thr = min(0.35, yunet_thr) if self.debug_tg else yunet_thr
+            faces = await asyncio.to_thread(self.detector.detect, bgr, det_thr)
             for box in faces:
                 x1, y1, x2, y2, sc = box
                 face_h_pct = (y2 - y1) / float(YUNET_H) * 100.0
                 cy_norm = ((y1 + y2) * 0.5) / float(YUNET_H)
-                if face_h_pct >= min_face_pct and 0.05 <= cy_norm <= 0.90:
+                if not (0.05 <= cy_norm <= 0.90):
+                    continue
+                if face_h_pct > self.stats["max_face_pct"]:
+                    self.stats["max_face_pct"] = round(face_h_pct, 1)
+                if sc > self.stats["max_yunet_score"]:
+                    self.stats["max_yunet_score"] = round(sc, 2)
+                if face_h_pct >= min_face_pct and sc >= yunet_thr:
                     qualifying_box = box
                     break
+                if self.debug_tg and face_h_pct >= 2.5 and sc >= 0.35 and best_nearmiss is None:
+                    best_nearmiss = (box, face_h_pct, sc)
         else:
             # Простой motion fallback если ONNX недоступен
             gray = bgr.mean(axis=2)
@@ -520,6 +605,16 @@ class IntercomWatcher:
                 qualifying_box = (YUNET_W * 0.25, YUNET_H * 0.15, YUNET_W * 0.75, YUNET_H * 0.85, 0.5)
 
         if not qualifying_box:
+            if best_nearmiss is not None and (time.time() - last_nm_ref[0]) >= 3.0:
+                last_nm_ref[0] = time.time()
+                self.stats["near_misses"] += 1
+                _, nm_h, nm_sc = best_nearmiss
+                logger.info(
+                    f"[INTERCOM] Near-miss face: h={nm_h:.1f}% score={nm_sc:.2f} "
+                    f"(need h>={min_face_pct}%, s>={yunet_thr})"
+                )
+                nm_jpg = await bgr_to_jpeg(bgr, quality=4)
+                _save_debug_jpeg(nm_jpg, f"nearmiss_h{nm_h:.1f}_s{nm_sc:.2f}")
             return False
 
         self.stats["faces_detected"] += 1
@@ -564,6 +659,7 @@ class IntercomWatcher:
             return True
 
         if self.debug_tg:
+            _save_debug_jpeg(crop_jpg, f"gemini_m{int(matched)}_c{int(conf * 100)}")
             await self._send_tg_notice(
                 ha_api,
                 f"🐛 [DEBUG] Лицо {face_h_pct:.1f}% (YuNet {qualifying_box[4]:.2f})\nmatched={matched}, person={person or '-'}, conf={conf:.2f}\n{reason}",

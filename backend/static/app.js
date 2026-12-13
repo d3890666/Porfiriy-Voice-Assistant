@@ -5641,7 +5641,7 @@ async function refreshIntercomStatus() {
     }
     if (stats) {
       const s = d.stats || {};
-      stats.textContent = `YuNet=${d.yunet_ready ? 'OK' : 'OFF'} | кадров=${s.frames || 0} | лиц=${s.faces_detected || 0} | Gemini=${s.gemini_checks || 0} | ${s.last_event || '-'}`;
+      stats.textContent = `YuNet=${d.yunet_ready ? 'OK' : 'OFF'} (${s.stream_source || '-'}) | кадров=${s.frames || 0} | лиц=${s.faces_detected || 0} (near=${s.near_misses || 0}, max=${s.max_face_pct || 0}%) | Gemini=${s.gemini_checks || 0} | ${s.last_event || '-'}`;
     }
     const c = d.config;
     if (c && !document.activeElement?.id?.startsWith('iw-')) {
