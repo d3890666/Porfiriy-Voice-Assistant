@@ -2134,3 +2134,4 @@ body {
   color: #e0e7ff;
 }
 .slider-row input[type="range"] { touch-action: pan-y; }
+.pending-apply-bar { position: sticky; bottom: 8px; z-index: 5; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45); }

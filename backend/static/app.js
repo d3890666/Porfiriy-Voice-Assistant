@@ -144,7 +144,24 @@ const pendingDeviceEdits = {};
 function stageDeviceConfig(mac, key, val) {
   if (!pendingDeviceEdits[mac]) pendingDeviceEdits[mac] = {};
   pendingDeviceEdits[mac][key] = val;
-  const bar = document.getElementById(`pending-bar-${mac}`);
+  let bar = document.getElementById(`pending-bar-${mac}`);
+  if (!bar) {
+    // У карточек без встроенной панели создаём её динамически
+    const card = document.getElementById(`card-${mac}`);
+    if (card) {
+      bar = document.createElement('div');
+      bar.id = `pending-bar-${mac}`;
+      bar.className = 'pending-apply-bar';
+      bar.innerHTML = `<span class="pending-count"></span>
+        <div style="display:flex; gap:6px;">
+          <button type="button" class="btn btn-secondary btn-sm" data-act="discard">↩ Отменить</button>
+          <button type="button" class="btn btn-primary btn-sm" data-act="apply">💾 Применить</button>
+        </div>`;
+      bar.querySelector('[data-act="discard"]').onclick = () => discardPendingDeviceConfig(mac);
+      bar.querySelector('[data-act="apply"]').onclick = () => applyPendingDeviceConfig(mac);
+      card.appendChild(bar);
+    }
+  }
   if (bar) {
     const cnt = Object.keys(pendingDeviceEdits[mac]).length;
     bar.style.display = 'flex';
@@ -173,17 +190,22 @@ async function applyPendingDeviceConfig(mac) {
   const patch = pendingDeviceEdits[mac];
   if (!patch || !Object.keys(patch).length) return;
   try {
-    const res = await fetch(`api/devices/${encodeURIComponent(mac)}/config`, {
+    const res = await fetch(`${API_BASE}/api/devices/${mac}/config`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(patch),
     });
-    if (res.ok) {
-      delete pendingDeviceEdits[mac];
-      if (typeof showToast === 'function') showToast('Настройки применены');
-      if (typeof fetchDevices === 'function') await fetchDevices();
-    }
-  } catch (e) {}
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.success === false) throw new Error(`HTTP ${res.status}`);
+    const d = devices.find(x => x.mac === mac);
+    if (d) d.config = Object.assign({}, d.config || {}, patch);
+    delete pendingDeviceEdits[mac];
+    showToast(`Применено: ${Object.keys(patch).join(', ')}`);
+    renderDevicesGrid();
+  } catch (e) {
+    // Правки остаются в очереди — можно нажать «Применить» ещё раз
+    showToast('Ошибка применения настроек', true);
+  }
 }
 
 function discardPendingDeviceConfig(mac) {
@@ -191,7 +213,23 @@ function discardPendingDeviceConfig(mac) {
   renderDevicesGrid();
 }
 
+// Обёртка: пока есть неприменённые правки, сетку не перерисовываем (иначе ползунки собьются),
+// а открытые аккордеоны <details> внутри карточек сохраняют состояние между перерисовками.
 function renderDevicesGrid() {
+  const grid = document.getElementById('devices-grid');
+  if (!grid) return;
+  if (Object.keys(pendingDeviceEdits).length) return;
+  const openMap = {};
+  grid.querySelectorAll('.device-card').forEach(card => {
+    card.querySelectorAll('details').forEach((d, i) => { if (d.open) openMap[`${card.id}|${i}`] = true; });
+  });
+  _renderDevicesGridInner();
+  grid.querySelectorAll('.device-card').forEach(card => {
+    card.querySelectorAll('details').forEach((d, i) => { if (openMap[`${card.id}|${i}`]) d.open = true; });
+  });
+}
+
+function _renderDevicesGridInner() {
   const grid = document.getElementById('devices-grid');
   if (!grid) return;
 
@@ -606,7 +644,7 @@ function renderDevicesGrid() {
                   <span>Яркость:</span>
                   <input type="range" min="0" max="255" step="5" value="${ledBright}"
                     oninput="this.nextElementSibling.innerText = this.value"
-                    onchange="updateSingleDeviceConfig('${dev.mac}', 'led_brightness', parseInt(this.value, 10))">
+                    onchange="stageDeviceConfig('${dev.mac}', 'led_brightness', parseInt(this.value, 10))">
                   <span style="min-width: 34px; font-family: monospace;">${ledBright}</span>
                 </div>
                 ${[
@@ -694,7 +732,7 @@ function renderDevicesGrid() {
                   <span>🎚️ Порог захвата:</span>
                   <input type="range" min="0.10" max="0.99" step="0.01" value="${wwCapThr}"
                     oninput="this.nextElementSibling.innerText = parseFloat(this.value).toFixed(2)"
-                    onchange="updateSingleDeviceConfig('${dev.mac}', 'ww_capture_threshold', parseFloat(this.value))"
+                    onchange="stageDeviceConfig('${dev.mac}', 'ww_capture_threshold', parseFloat(this.value))"
                     title="Отдельная шкала захвата: клипы с score от этого порога до порога WW сохраняются как почти-срабатывания (near-miss), а ≥ порога WW — как срабатывания">
                   <span style="min-width: 40px; font-family: monospace; font-size: 12px; font-weight: 600; color: #fbbf24;">${Number(wwCapThr).toFixed(2)}</span>
                 </div>
@@ -882,7 +920,7 @@ function renderDevicesGrid() {
             <div class="slider-row">
               <span>🔊 Громкость:</span>
               <input type="range" min="0.1" max="2.0" step="0.05" value="${cfg.speaker_volume !== undefined ? cfg.speaker_volume : 0.5}" 
-                onchange="updateSingleDeviceConfig('${dev.mac}', 'speaker_volume', parseFloat(this.value))"
+                onchange="stageDeviceConfig('${dev.mac}', 'speaker_volume', parseFloat(this.value))"
                 oninput="this.nextElementSibling.innerText = Math.round(this.value * 100) + '%'">
               <span style="min-width: 40px; font-family: monospace; font-size: 12px; font-weight: 600;">${volumePercent}%</span>
             </div>
@@ -892,7 +930,7 @@ function renderDevicesGrid() {
             <div class="slider-row">
               <span>🎙️ Чувствительность:</span>
               <input type="range" min="0.5" max="10.0" step="0.1" value="${cfg.mic_gain !== undefined ? cfg.mic_gain : 2.0}" 
-                onchange="updateSingleDeviceConfig('${dev.mac}', 'mic_gain', parseFloat(this.value))"
+                onchange="stageDeviceConfig('${dev.mac}', 'mic_gain', parseFloat(this.value))"
                 oninput="this.nextElementSibling.innerText = parseFloat(this.value).toFixed(1) + 'x'"
                 title="Усиление микрофона (по умолчанию 2.0x, диапазон 0.5x - 10.0x)">
               <span style="min-width: 40px; font-family: monospace; font-size: 12px; font-weight: 600;">${(cfg.mic_gain !== undefined ? cfg.mic_gain : 2.0).toFixed(1)}x</span>
@@ -975,7 +1013,7 @@ function renderDevicesGrid() {
                   <div class="slider-row">
                     <span>🎯 Порог WW:</span>
                     <input type="range" min="0.01" max="1.00" step="0.01" value="${cfg.ww_threshold !== undefined ? cfg.ww_threshold : 0.94}" 
-                      onchange="updateSingleDeviceConfig('${dev.mac}', 'ww_threshold', parseFloat(this.value))"
+                      onchange="stageDeviceConfig('${dev.mac}', 'ww_threshold', parseFloat(this.value))"
                       oninput="this.nextElementSibling.innerText = parseFloat(this.value).toFixed(2)">
                     <span style="min-width: 40px; font-family: monospace; font-size: 12px;">${Number(cfg.ww_threshold !== undefined ? cfg.ww_threshold : 0.94).toFixed(2)}</span>
                   </div>
@@ -986,7 +1024,7 @@ function renderDevicesGrid() {
                   <div class="slider-row">
                     <span>🎯 Порог вейкворда:</span>
                     <input type="range" min="0.30" max="0.99" step="0.01" value="${cfg.wake_word_threshold || 0.93}" 
-                      onchange="updateSingleDeviceConfig('${dev.mac}', 'wake_word_threshold', parseFloat(this.value))"
+                      onchange="stageDeviceConfig('${dev.mac}', 'wake_word_threshold', parseFloat(this.value))"
                       oninput="this.nextElementSibling.innerText = this.value">
                     <span style="min-width: 40px; font-family: monospace; font-size: 12px;">${cfg.wake_word_threshold || 0.93}</span>
                   </div>
@@ -1013,7 +1051,7 @@ function renderDevicesGrid() {
                 <div class="slider-row">
                   <span>⏱️ Пауза конца фразы:</span>
                   <input type="range" min="300" max="2000" step="50" value="${cfg.silence_timeout_ms !== undefined ? cfg.silence_timeout_ms : 700}" 
-                    onchange="updateSingleDeviceConfig('${dev.mac}', 'silence_timeout_ms', parseInt(this.value, 10))"
+                    onchange="stageDeviceConfig('${dev.mac}', 'silence_timeout_ms', parseInt(this.value, 10))"
                     oninput="this.nextElementSibling.innerText = this.value + ' мс'"
                     title="Таймаут тишины после речи перед отправкой вопроса (по умолч. 700 мс)">
                   <span style="min-width: 50px; font-family: monospace; font-size: 12px;">${cfg.silence_timeout_ms !== undefined ? cfg.silence_timeout_ms : 700} мс</span>
@@ -1021,7 +1059,7 @@ function renderDevicesGrid() {
                 <div class="slider-row">
                   <span>🎙️ Порог голоса (RMS):</span>
                   <input type="range" min="50" max="800" step="10" value="${cfg.silence_threshold_energy !== undefined ? cfg.silence_threshold_energy : 180}" 
-                    onchange="updateSingleDeviceConfig('${dev.mac}', 'silence_threshold_energy', parseInt(this.value, 10))"
+                    onchange="stageDeviceConfig('${dev.mac}', 'silence_threshold_energy', parseInt(this.value, 10))"
                     oninput="this.nextElementSibling.innerText = this.value"
                     title="Минимальная энергия звука для фиксации речи (по умолч. 180)">
                   <span style="min-width: 40px; font-family: monospace; font-size: 12px;">${cfg.silence_threshold_energy !== undefined ? cfg.silence_threshold_energy : 180}</span>
@@ -1029,7 +1067,7 @@ function renderDevicesGrid() {
                 <div class="slider-row">
                   <span>⏳ Ожидание команды:</span>
                   <input type="range" min="3" max="15" step="1" value="${cfg.listen_timeout_s !== undefined ? cfg.listen_timeout_s : 6}" 
-                    onchange="updateSingleDeviceConfig('${dev.mac}', 'listen_timeout_s', parseInt(this.value, 10))"
+                    onchange="stageDeviceConfig('${dev.mac}', 'listen_timeout_s', parseInt(this.value, 10))"
                     oninput="this.nextElementSibling.innerText = this.value + ' с'"
                     title="Максимальное время ожидания вопроса после вейкворда (по умолч. 6 с)">
                   <span style="min-width: 40px; font-family: monospace; font-size: 12px;">${cfg.listen_timeout_s !== undefined ? cfg.listen_timeout_s : 6} с</span>
@@ -5737,7 +5775,6 @@ async function refreshIntercomStatus() {
       setV('iw-conf', c.intercom_gemini_confidence);
       setV('iw-fps', c.intercom_fps);
       setV('iw-ring', c.intercom_ring_sensor);
-      setC('iw-open-ring', c.intercom_open_on_ring !== false);
       setC('iw-debug-tg', c.intercom_debug_tg);
       setC('iw-dry-run', c.intercom_dry_run);
     }
@@ -5753,7 +5790,6 @@ async function intercomAction(mode) {
     intercom_gemini_confidence: parseFloat(document.getElementById('iw-conf')?.value || '0.85'),
     intercom_fps: parseFloat(document.getElementById('iw-fps')?.value || '1.5'),
     intercom_ring_sensor: document.getElementById('iw-ring')?.value || 'sensor.pixel_9_last_notification',
-    intercom_open_on_ring: !!document.getElementById('iw-open-ring')?.checked,
     intercom_debug_tg: !!document.getElementById('iw-debug-tg')?.checked,
     intercom_dry_run: !!document.getElementById('iw-dry-run')?.checked,
   };

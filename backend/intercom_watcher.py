@@ -273,7 +273,7 @@ class IntercomWatcher:
             "intercom_debug_tg": bool(options.get("intercom_debug_tg", False)),
             "intercom_dry_run": bool(options.get("intercom_dry_run", False)),
             "intercom_ring_sensor": str(options.get("intercom_ring_sensor") or "sensor.pixel_9_last_notification").strip(),
-            "intercom_open_on_ring": bool(options.get("intercom_open_on_ring", True)),
+            "intercom_open_on_ring": bool(options.get("intercom_open_on_ring", False)),
         }
 
     def get_status(self, options: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
