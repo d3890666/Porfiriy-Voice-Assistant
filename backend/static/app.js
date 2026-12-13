@@ -181,7 +181,9 @@ function stepDeviceRange(btn, mac, key, delta, min, max, decimals, suffix) {
   inp.value = nextVal;
   const valSpan = row.querySelector('.slider-val');
   if (valSpan) {
-    valSpan.textContent = (decimals > 0 ? nextVal.toFixed(decimals) : String(nextVal)) + suffix;
+    valSpan.textContent = suffix === '%'
+      ? Math.round(nextVal * 100) + '%'
+      : (decimals > 0 ? nextVal.toFixed(decimals) : String(nextVal)) + suffix;
   }
   stageDeviceConfig(mac, key, nextVal);
 }
@@ -908,11 +910,11 @@ function _renderDevicesGridInner() {
             return `
               <div class="slider-row">
                 <span>🗣️ Громкость голоса:</span>
-                <button type="button" class="stepper-btn" onclick="stepDeviceRange(this, '${dev.mac}', 'speaker_volume', -0.05, 0, 1, 2, '')">−</button>
+                <button type="button" class="stepper-btn" onclick="stepDeviceRange(this, '${dev.mac}', 'speaker_volume', -0.05, 0, 1, 2, '%')">−</button>
                 <input type="range" min="0" max="1" step="0.05" value="${playerVol}" 
                   onchange="stageDeviceConfig('${dev.mac}', 'speaker_volume', parseFloat(this.value))"
                   oninput="this.parentElement.querySelector('.slider-val').innerText = Math.round(this.value * 100) + '%'">
-                <button type="button" class="stepper-btn" onclick="stepDeviceRange(this, '${dev.mac}', 'speaker_volume', 0.05, 0, 1, 2, '')">+</button>
+                <button type="button" class="stepper-btn" onclick="stepDeviceRange(this, '${dev.mac}', 'speaker_volume', 0.05, 0, 1, 2, '%')">+</button>
                 <span class="slider-val" style="min-width: 40px; font-family: monospace; font-size: 12px; font-weight: 600;">${Math.round(playerVol * 100)}%</span>
               </div>
             `;
