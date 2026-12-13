@@ -536,7 +536,7 @@ function _renderDevicesGridInner() {
                   </div>
                   <label style="display:flex; align-items:center; gap:5px; cursor:pointer; margin:0;" title="Отбрасывать нераспознанные голоса (например, телевизор) на follow-up ходах, если настроены профили Voiceprint">
                     <input type="checkbox" ${followUpVpOn ? 'checked' : ''} onchange="stageDeviceConfig('${dev.mac}', 'follow_up_voiceprint_filter', this.checked)">
-                    <span>🛡️ Фильтр ТВ (Voiceprint)</span>
+                    <span>🛡️ Не отвечать ТВ при переспросе</span>
                   </label>
                   <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;" title="Адаптивная громкость: подстраивает ответ под громкость вашей речи и фоновый шум комнаты">
                     <label style="display:flex; align-items:center; gap:5px; cursor:pointer; margin:0;">
@@ -590,20 +590,20 @@ function _renderDevicesGridInner() {
                   </div>
                 </div>
                 <div style="display:flex; flex-direction:column; gap:8px; background:rgba(255,255,255,0.02); border:1px solid rgba(148,163,184,0.14); border-radius:8px; padding:8px 10px;">
-                  <div style="font-size:11.5px; font-weight:600; color:#94a3b8;">📺 Защита конца фразы от ТВ</div>
+                  <div style="font-size:11.5px; font-weight:600; color:#94a3b8;">📺 Если не останавливается при ТВ</div>
                   <div style="display:flex; gap:14px; flex-wrap:wrap; font-size:12px; color:#cbd5e1;">
                     <label style="display:flex; align-items:center; gap:5px; cursor:pointer; margin:0;" title="Отсекать тихий/средний фон ТВ по уровню громкости до слова «Порфирий»">
                       <input type="checkbox" ${eosSnrGateOn ? 'checked' : ''} onchange="stageDeviceConfig('${dev.mac}', 'eos_snr_gate_enabled', this.checked)">
-                      <span>🔇 SNR-гейт от ТВ (по фону до вейкворда)</span>
+                      <span>🔇 Отсекать фон ТВ по громкости</span>
                     </label>
                     <label style="display:flex; align-items:center; gap:5px; cursor:pointer; margin:0;" title="Если в начале фразы опознан жилец, а в конце 0.8с звучит чужой голос (диктор ТВ) — обрезать хвост и ответить">
                       <input type="checkbox" ${eosVpCutoffOn ? 'checked' : ''} onchange="stageDeviceConfig('${dev.mac}', 'eos_voiceprint_cutoff_enabled', this.checked)">
-                      <span>🛡️ Voiceprint-отсечка чужого голоса (ТВ)</span>
+                      <span>🛡️ Останавливать, если пошёл чужой голос</span>
                     </label>
                   </div>
                   <div title="Насколько громче фона ТВ должен быть голос, чтобы продлевать запись (по умолч. +3.5 дБ)">
                     <div style="display:flex; justify-content:space-between; align-items:center; font-size:12px; margin-bottom:4px;">
-                      <span>📈 Запас над фоном (SNR):</span>
+                      <span>📈 Громче фона ТВ на:</span>
                       <strong class="slider-val" style="font-family:monospace; font-size:12px;">${eosSnrMarginDb.toFixed(1)} дБ</strong>
                     </div>
                     <div class="slider-row" style="flex-wrap:nowrap; gap:8px;">
@@ -616,7 +616,7 @@ function _renderDevicesGridInner() {
                   </div>
                   <div title="Порог вероятности речи Silero VAD для удержания записи открытой (по умолч. 0.35; выше = меньше залипаний на ТВ)">
                     <div style="display:flex; justify-content:space-between; align-items:center; font-size:12px; margin-bottom:4px;">
-                      <span>🎚️ Порог удержания VAD:</span>
+                      <span>🎚️ Строгость детектора речи:</span>
                       <strong class="slider-val" style="font-family:monospace; font-size:12px;">${eosVadKeepThr.toFixed(2)}</strong>
                     </div>
                     <div class="slider-row" style="flex-wrap:nowrap; gap:8px;">
