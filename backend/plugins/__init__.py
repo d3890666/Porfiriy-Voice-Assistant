@@ -9,13 +9,14 @@ from .mail_imap import MailImapPlugin
 from .keenetic import KeeneticPlugin
 from .kinowatch import KinoWatchPlugin
 from .yandex_maps import YandexMapsPlugin
+from .digest import DigestPlugin
 
 logger = logging.getLogger("plugins")
 
 
 def register_builtin_plugins(registry) -> None:
     """Регистрирует все встроенные плагины в едином реестре."""
-    for plugin_cls in (TelegramBotPlugin, MemoryPlugin, TelegramUserbotPlugin, MailImapPlugin, KeeneticPlugin, KinoWatchPlugin, YandexMapsPlugin):
+    for plugin_cls in (TelegramBotPlugin, MemoryPlugin, TelegramUserbotPlugin, MailImapPlugin, KeeneticPlugin, KinoWatchPlugin, YandexMapsPlugin, DigestPlugin):
         try:
             registry.register_builtin(plugin_cls())
         except Exception as e:
@@ -30,5 +31,6 @@ __all__ = [
     "KeeneticPlugin",
     "KinoWatchPlugin",
     "YandexMapsPlugin",
+    "DigestPlugin",
     "register_builtin_plugins",
 ]

@@ -443,15 +443,36 @@ class PorfiriyDB:
                     ensure_ascii=False,
                 ),
             ),
+            (
+                "builtin.digest",
+                "builtin",
+                "Дайджест (Telegram + Почта)",
+                "Умная выжимка новых сообщений из выбранных Telegram-каналов и важной почты с курсорами прочитанного (анти-инфошум).",
+                json.dumps(
+                    {
+                        "tg_channels": [],
+                        "tg_owner": "denis",
+                        "mail_owner": "denis",
+                        "mail_query": "",
+                        "mail_exclude_keywords": ["реклама", "распродажа", "скидка", "отписаться", "unsubscribe"],
+                        "max_items_per_source": 15,
+                        "max_chars_per_source": 3500,
+                        "default_hours_back": 24,
+                        "auto_send_telegram": True,
+                    },
+                    ensure_ascii=False,
+                ),
+            ),
         ]
         for pid, kind, title, desc, cfg in builtin_providers:
+            en_default = 1 if pid == "builtin.digest" else 0
             conn.execute(
                 """
                 INSERT OR IGNORE INTO tool_providers(
                     id, kind, title, description, enabled, config_json, cached_tools_json, status, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, 0, ?, '[]', 'idle', ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, '[]', 'idle', ?, ?)
                 """,
-                (pid, kind, title, desc, cfg, now, now),
+                (pid, kind, title, desc, en_default, cfg, now, now),
             )
 
     # ------------------------------------------------------------------
