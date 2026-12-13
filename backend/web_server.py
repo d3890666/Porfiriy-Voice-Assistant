@@ -488,7 +488,9 @@ class WebServer:
                 opts[k] = data[k]
                 changed[k] = data[k]
         if changed and self.options_save_callback:
-            await self.options_save_callback(changed)
+            _save_res = self.options_save_callback(changed)
+            if asyncio.iscoroutine(_save_res):
+                await _save_res
 
         act = str(data.get("action") or "").strip().lower()
         if act == "start":
