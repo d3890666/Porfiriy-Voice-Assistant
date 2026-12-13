@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 try:
     from .db import PorfiriyDB, db_singleton
@@ -31,6 +31,47 @@ class PorfiriyPlugin:
     def get_prompt_snippet(self, db: PorfiriyDB, provider: Dict[str, Any], options: Dict[str, Any]) -> str:
         """Возвращает фрагмент системного промпта для активного плагина."""
         return ""
+
+    async def _deliver_tool_images(self, res: Any, ctx_dict: Dict[str, Any]) -> Tuple[int, bool]:
+        if not isinstance(res, dict) or "_images" not in res:
+            return 0, False
+        raw_images = res.pop("_images", None)
+        if not isinstance(raw_images, list) or not raw_images:
+            return 0, False
+
+        raw_bytes_list: List[bytes] = []
+        for item in raw_images:
+            if isinstance(item, dict) and isinstance(item.get("bytes"), (bytes, bytearray)):
+                raw_bytes_list.append(bytes(item["bytes"]))
+            elif isinstance(item, (bytes, bytearray)):
+                raw_bytes_list.append(bytes(item))
+
+        if not raw_bytes_list:
+            return 0, False
+
+        on_media = ctx_dict.get("on_media")
+        if on_media is not None:
+            try:
+                try:
+                    from .media_utils import resize_image_jpeg
+                except ImportError:
+                    from media_utils import resize_image_jpeg
+                frames: List[bytes] = []
+                for raw in raw_bytes_list:
+                    try:
+                        frames.append(await resize_image_jpeg(raw, max_dim=1024, quality=5))
+                    except Exception:
+                        frames.append(raw)
+                delivered = bool(await on_media(frames, []))
+                if delivered:
+                    res["images_delivered"] = len(frames)
+                    res["image_note"] = "Изображения переданы напрямую в этом ответе инструмента — проанализируй их."
+                    return len(frames), True
+            except Exception as e_img:
+                logger.warning(f"Failed to deliver tool images via on_media: {e_img}")
+
+        res["images_omitted"] = len(raw_bytes_list)
+        return len(raw_bytes_list), False
 
     async def execute_tool(self, tool_name: str, args: Dict[str, Any], ctx: Dict[str, Any]) -> Dict[str, Any]:
         """Выполняет вызов инструмента плагина."""
@@ -226,6 +267,47 @@ class PluginRegistry:
         self.get_active_tool_specs()
         return tool_name in self._tool_owner_map
 
+    async def _deliver_tool_images(self, res: Any, ctx_dict: Dict[str, Any]) -> Tuple[int, bool]:
+        if not isinstance(res, dict) or "_images" not in res:
+            return 0, False
+        raw_images = res.pop("_images", None)
+        if not isinstance(raw_images, list) or not raw_images:
+            return 0, False
+
+        raw_bytes_list: List[bytes] = []
+        for item in raw_images:
+            if isinstance(item, dict) and isinstance(item.get("bytes"), (bytes, bytearray)):
+                raw_bytes_list.append(bytes(item["bytes"]))
+            elif isinstance(item, (bytes, bytearray)):
+                raw_bytes_list.append(bytes(item))
+
+        if not raw_bytes_list:
+            return 0, False
+
+        on_media = ctx_dict.get("on_media")
+        if on_media is not None:
+            try:
+                try:
+                    from .media_utils import resize_image_jpeg
+                except ImportError:
+                    from media_utils import resize_image_jpeg
+                frames: List[bytes] = []
+                for raw in raw_bytes_list:
+                    try:
+                        frames.append(await resize_image_jpeg(raw, max_dim=1024, quality=5))
+                    except Exception:
+                        frames.append(raw)
+                delivered = bool(await on_media(frames, []))
+                if delivered:
+                    res["images_delivered"] = len(frames)
+                    res["image_note"] = "Изображения переданы напрямую в этом ответе инструмента — проанализируй их."
+                    return len(frames), True
+            except Exception as e_img:
+                logger.warning(f"Failed to deliver tool images via on_media: {e_img}")
+
+        res["images_omitted"] = len(raw_bytes_list)
+        return len(raw_bytes_list), False
+
     async def execute_tool(
         self,
         tool_name: str,
@@ -268,6 +350,9 @@ class PluginRegistry:
                     except Exception:
                         pass
                 res = await plugin.execute_tool(tool_name, clean_args, ctx_dict)
+                img_cnt, img_ok = await self._deliver_tool_images(res, ctx_dict)
+                if img_cnt > 0:
+                    res_summary += f" -> imgs={img_cnt}({'live' if img_ok else 'skip'})"
                 if isinstance(res, dict):
                     if res.get("status") == "error":
                         status = "error"
@@ -345,6 +430,10 @@ class PluginRegistry:
                     status = "error"
                     error_text = str(res.get("error") or "")
                     return res
+
+                img_cnt, img_ok = await self._deliver_tool_images(res, ctx_dict)
+                if img_cnt > 0:
+                    res_summary += f" -> imgs={img_cnt}({'live' if img_ok else 'skip'})"
 
                 # Специальный режим для маркетплейсов: всегда формируем красивую HTML-карточку
                 # с ценами цифрами, кликабельными ссылками и рекомендацией и отправляем в Telegram

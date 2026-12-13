@@ -1073,6 +1073,7 @@ class ToolExecutor:
                         "device_manager": self.device_manager,
                         "user_query": user_query,
                         "on_progress": on_progress,
+                        "on_media": on_media,
                     },
                 )
                 _p_status = res.get("status") if isinstance(res, dict) else type(res).__name__

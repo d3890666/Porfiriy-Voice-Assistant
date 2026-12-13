@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import time
@@ -285,10 +286,21 @@ class McpHttpClient:
         structured = res.get("structuredContent")
         content_blocks = res.get("content") or []
         texts: List[str] = []
+        images: List[Dict[str, Any]] = []
         if isinstance(content_blocks, list):
             for blk in content_blocks:
                 if isinstance(blk, dict):
-                    if blk.get("type") == "text" and blk.get("text") is not None:
+                    btype = str(blk.get("type") or "").strip().lower()
+                    if btype == "image" and isinstance(blk.get("data"), str):
+                        if len(images) < 6:
+                            try:
+                                raw_img = base64.b64decode(blk["data"], validate=True)
+                                if 0 < len(raw_img) <= 10 * 1024 * 1024:
+                                    mime = str(blk.get("mimeType") or blk.get("mime_type") or "image/png").strip()
+                                    images.append({"bytes": raw_img, "mime_type": mime})
+                            except Exception as e_img:
+                                logger.warning(f"Failed to decode MCP image block: {e_img}")
+                    elif btype == "text" and blk.get("text") is not None:
                         texts.append(str(blk["text"]))
                     elif "text" in blk and blk["text"] is not None:
                         texts.append(str(blk["text"]))
@@ -299,18 +311,25 @@ class McpHttpClient:
         if is_error:
             return {"status": "error", "error": joined or json.dumps(structured or res, ensure_ascii=False)[:400]}
 
+        out: Dict[str, Any]
         if structured is not None:
-            return {"status": "ok", "data": structured}
-
-        if joined:
+            out = {"status": "ok", "data": structured}
+        elif joined:
             if (joined.startswith("{") and joined.endswith("}")) or (joined.startswith("[") and joined.endswith("]")):
                 try:
-                    return {"status": "ok", "data": json.loads(joined)}
+                    out = {"status": "ok", "data": json.loads(joined)}
                 except Exception:
-                    pass
-            return {"status": "ok", "text": joined}
+                    out = {"status": "ok", "text": joined}
+            else:
+                out = {"status": "ok", "text": joined}
+        elif images:
+            out = {"status": "ok", "text": ""}
+        else:
+            out = {"status": "ok", "data": res}
 
-        return {"status": "ok", "data": res}
+        if images:
+            out["_images"] = images
+        return out
 
 
 mcp_http_client_singleton = McpHttpClient()
