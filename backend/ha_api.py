@@ -601,13 +601,9 @@ class HomeAssistantAPI:
     async def get_filtered_entities(self, allowed_domains: List[str] = None) -> str:
         """
         Получает список сущностей и возвращает их в виде читаемого текста для системного промпта.
-        Фильтрует по нужным доменам и проверяет, выставлен ли доступ к Assist.
+        Передаёт все домены, расшаренные пользователем в Assist (кроме служебных).
         """
-        if not allowed_domains:
-            allowed_domains = [
-                "light", "switch", "cover", "script", "scene", "media_player",
-                "climate", "vacuum", "fan", "sensor", "camera", "select", "button", "input_select",
-            ]
+        excluded_domains = {"update", "tts", "stt", "conversation", "event", "zone", "sun"}
             
         states = await self.get_states()
         exposed_metadata = await self.get_exposed_entities_metadata()
@@ -622,7 +618,9 @@ class HomeAssistantAPI:
                 
             domain = entity_id.split(".")[0]
             
-            if domain in allowed_domains:
+            if (allowed_domains is not None and domain in allowed_domains) or (
+                allowed_domains is None and domain not in excluded_domains
+            ):
                 friendly_name = state.get("attributes", {}).get("friendly_name", entity_id)
                 meta = exposed_metadata[entity_id]
                 
@@ -639,7 +637,11 @@ class HomeAssistantAPI:
                     if current_val is not None:
                         val_str = f"{current_val} {unit}".strip()
                         parts.append(f"[Значение: {val_str}]")
-                elif domain in ("vacuum", "fan", "climate"):
+                elif domain in (
+                    "vacuum", "fan", "climate", "binary_sensor", "lock", "humidifier",
+                    "water_heater", "valve", "input_boolean", "input_number",
+                    "input_datetime", "number", "person", "automation", "script",
+                ):
                     current_val = state.get("state")
                     if current_val and current_val not in ("unavailable", "unknown"):
                         parts.append(f"[Статус: {current_val}]")
