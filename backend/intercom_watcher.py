@@ -13,7 +13,7 @@ import numpy as np
 logger = logging.getLogger("intercom_watcher")
 
 YUNET_W = 640
-YUNET_H = 384
+YUNET_H = 640
 STRIDES = (8, 16, 32)
 INTERCOM_DEBUG_DIR = (
     "/data/intercom_debug"
@@ -63,6 +63,8 @@ class YuNetFaceDetector:
         self.model_path = model_path or _default_yunet_path()
         self.session = None
         self.input_name = "input"
+        self.input_w = YUNET_W
+        self.input_h = YUNET_H
         self.ready = False
         self.error = ""
         self._load()
@@ -83,9 +85,16 @@ class YuNetFaceDetector:
                 sess_options=so,
                 providers=["CPUExecutionProvider"],
             )
-            self.input_name = self.session.get_inputs()[0].name
+            inp_meta = self.session.get_inputs()[0]
+            self.input_name = inp_meta.name
+            inp_shape = getattr(inp_meta, "shape", None) or []
+            if len(inp_shape) >= 4:
+                if isinstance(inp_shape[2], int) and inp_shape[2] > 0:
+                    self.input_h = int(inp_shape[2])
+                if isinstance(inp_shape[3], int) and inp_shape[3] > 0:
+                    self.input_w = int(inp_shape[3])
             self.ready = True
-            logger.info(f"[INTERCOM] YuNet ONNX loaded: {os.path.basename(self.model_path)}")
+            logger.info(f"[INTERCOM] YuNet ONNX loaded: {os.path.basename(self.model_path)} input={inp_shape}")
         except Exception as e:
             self.error = str(e)
             logger.warning(f"[INTERCOM] Failed to load YuNet ONNX ({e}), will use motion fallback")
@@ -110,8 +119,8 @@ class YuNetFaceDetector:
             if not np.any(mask):
                 continue
 
-            cols = YUNET_W // stride
-            rows = YUNET_H // stride
+            cols = self.input_w // stride
+            rows = self.input_h // stride
             gy, gx = np.meshgrid(np.arange(rows, dtype=np.float32), np.arange(cols, dtype=np.float32), indexing="ij")
             grid_x = gx.reshape(-1)[mask]
             grid_y = gy.reshape(-1)[mask]
@@ -122,10 +131,10 @@ class YuNetFaceDetector:
             bw = np.exp(np.clip(bb[:, 2], -10.0, 10.0)) * stride
             bh = np.exp(np.clip(bb[:, 3], -10.0, 10.0)) * stride
 
-            x1 = np.clip(cx - bw * 0.5, 0.0, float(YUNET_W))
-            y1 = np.clip(cy - bh * 0.5, 0.0, float(YUNET_H))
-            x2 = np.clip(cx + bw * 0.5, 0.0, float(YUNET_W))
-            y2 = np.clip(cy + bh * 0.5, 0.0, float(YUNET_H))
+            x1 = np.clip(cx - bw * 0.5, 0.0, float(self.input_w))
+            y1 = np.clip(cy - bh * 0.5, 0.0, float(self.input_h))
+            x2 = np.clip(cx + bw * 0.5, 0.0, float(self.input_w))
+            y2 = np.clip(cy + bh * 0.5, 0.0, float(self.input_h))
 
             boxes_all.append(np.stack([x1, y1, x2, y2], axis=1))
             scores_all.append(scores[mask])
@@ -437,7 +446,9 @@ class IntercomWatcher:
                 return
 
             self.state = "watching"
-            frame_bytes_len = YUNET_W * YUNET_H * 3
+            in_w = self.detector.input_w
+            in_h = self.detector.input_h
+            frame_bytes_len = in_w * in_h * 3
             last_gemini_ts = 0.0
             last_nearmiss_ts = 0.0
             gemini_window: List[float] = []
@@ -458,7 +469,7 @@ class IntercomWatcher:
                         "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "3",
                         "-headers", f"Authorization: Bearer {_ha_tok}\r\n",
                         "-i", stream_url,
-                        "-vf", f"fps={fps},scale={YUNET_W}:{YUNET_H}:force_original_aspect_ratio=decrease,pad={YUNET_W}:{YUNET_H}:(ow-iw)/2:(oh-ih)/2",
+                        "-vf", f"fps={fps},scale={in_w}:{in_h}:force_original_aspect_ratio=decrease,pad={in_w}:{in_h}:(ow-iw)/2:(oh-ih)/2",
                         "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1",
                     ]
                     self._ffmpeg_proc = await asyncio.create_subprocess_exec(
@@ -478,7 +489,7 @@ class IntercomWatcher:
                         except Exception:
                             break
 
-                        bgr = np.frombuffer(raw, dtype=np.uint8).reshape((YUNET_H, YUNET_W, 3))
+                        bgr = np.frombuffer(raw, dtype=np.uint8).reshape((in_h, in_w, 3))
                         last_gemini_ts_ref = [last_gemini_ts]
                         last_nm_ref = [last_nearmiss_ts]
                         prev_gray_ref = [prev_gray]
@@ -519,7 +530,7 @@ class IntercomWatcher:
                     if snap:
                         proc = await asyncio.create_subprocess_exec(
                             "ffmpeg", "-y", "-loglevel", "error", "-i", "pipe:0",
-                            "-vf", f"scale={YUNET_W}:{YUNET_H}:force_original_aspect_ratio=decrease,pad={YUNET_W}:{YUNET_H}:(ow-iw)/2:(oh-ih)/2",
+                            "-vf", f"scale={in_w}:{in_h}:force_original_aspect_ratio=decrease,pad={in_w}:{in_h}:(ow-iw)/2:(oh-ih)/2",
                             "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1",
                             stdin=asyncio.subprocess.PIPE,
                             stdout=asyncio.subprocess.PIPE,
@@ -527,7 +538,7 @@ class IntercomWatcher:
                         )
                         raw, _ = await asyncio.wait_for(proc.communicate(input=snap), timeout=8.0)
                         if raw and len(raw) == frame_bytes_len:
-                            bgr = np.frombuffer(raw, dtype=np.uint8).reshape((YUNET_H, YUNET_W, 3))
+                            bgr = np.frombuffer(raw, dtype=np.uint8).reshape((in_h, in_w, 3))
                             last_gemini_ts_ref = [last_gemini_ts]
                             last_nm_ref = [last_nearmiss_ts]
                             prev_gray_ref = [prev_gray]
@@ -582,10 +593,12 @@ class IntercomWatcher:
         if self.detector.ready:
             det_thr = min(0.35, yunet_thr) if self.debug_tg else yunet_thr
             faces = await asyncio.to_thread(self.detector.detect, bgr, det_thr)
+            active_h = float(self.detector.input_w) * 9.0 / 16.0
+            in_h_f = float(self.detector.input_h)
             for box in faces:
                 x1, y1, x2, y2, sc = box
-                face_h_pct = (y2 - y1) / float(YUNET_H) * 100.0
-                cy_norm = ((y1 + y2) * 0.5) / float(YUNET_H)
+                face_h_pct = (y2 - y1) / active_h * 100.0
+                cy_norm = ((y1 + y2) * 0.5) / in_h_f
                 if not (0.05 <= cy_norm <= 0.90):
                     continue
                 if face_h_pct > self.stats["max_face_pct"]:
@@ -631,7 +644,7 @@ class IntercomWatcher:
         gemini_window.append(now)
         self.stats["gemini_checks"] += 1
 
-        face_h_pct = (qualifying_box[3] - qualifying_box[1]) / float(YUNET_H) * 100.0
+        face_h_pct = (qualifying_box[3] - qualifying_box[1]) / (float(self.detector.input_w) * 9.0 / 16.0) * 100.0
         parsed, crop_jpg = await self._verify_with_gemini(bgr, qualifying_box, options)
         matched = bool(parsed.get("matched", False))
         person = str(parsed.get("person") or "").strip()
