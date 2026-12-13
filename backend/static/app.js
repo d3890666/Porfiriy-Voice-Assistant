@@ -139,6 +139,58 @@ function updateHeaderStats() {
 }
 
 // Отрисовка сетки колонок
+const pendingDeviceEdits = {};
+
+function stageDeviceConfig(mac, key, val) {
+  if (!pendingDeviceEdits[mac]) pendingDeviceEdits[mac] = {};
+  pendingDeviceEdits[mac][key] = val;
+  const bar = document.getElementById(`pending-bar-${mac}`);
+  if (bar) {
+    const cnt = Object.keys(pendingDeviceEdits[mac]).length;
+    bar.style.display = 'flex';
+    const lbl = bar.querySelector('.pending-count');
+    if (lbl) lbl.textContent = `Изменено: ${cnt}`;
+  }
+}
+
+function stepDeviceRange(btn, mac, key, delta, min, max, decimals, suffix) {
+  const row = btn.closest('.slider-row');
+  if (!row) return;
+  const inp = row.querySelector('input[type="range"]');
+  if (!inp) return;
+  const raw = parseFloat(inp.value) + delta;
+  const clamped = Math.min(max, Math.max(min, raw));
+  const nextVal = decimals > 0 ? parseFloat(clamped.toFixed(decimals)) : Math.round(clamped);
+  inp.value = nextVal;
+  const valSpan = row.querySelector('.slider-val');
+  if (valSpan) {
+    valSpan.textContent = (decimals > 0 ? nextVal.toFixed(decimals) : String(nextVal)) + suffix;
+  }
+  stageDeviceConfig(mac, key, nextVal);
+}
+
+async function applyPendingDeviceConfig(mac) {
+  const patch = pendingDeviceEdits[mac];
+  if (!patch || !Object.keys(patch).length) return;
+  try {
+    const res = await fetch(`api/devices/${encodeURIComponent(mac)}/config`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+    if (res.ok) {
+      delete pendingDeviceEdits[mac];
+      if (typeof showToast === 'function') showToast('Настройки применены');
+      if (typeof fetchDevices === 'function') await fetchDevices();
+    }
+  } catch (e) {}
+}
+
+function discardPendingDeviceConfig(mac) {
+  delete pendingDeviceEdits[mac];
+  renderDevicesGrid();
+}
+
 function renderDevicesGrid() {
   const grid = document.getElementById('devices-grid');
   if (!grid) return;
@@ -372,106 +424,135 @@ function renderDevicesGrid() {
               </div>
             </div>
 
-            <!-- Порог openWakeWord и усиление микрофона -->
-            <div class="slider-row">
-              <span>🎯 Порог WW:</span>
-              <input type="range" min="0.01" max="1.00" step="0.01" value="${wwThr}"
-                oninput="this.nextElementSibling.innerText = parseFloat(this.value).toFixed(2)"
-                onchange="updateSingleDeviceConfig('${dev.mac}', 'ww_threshold', parseFloat(this.value))">
-              <span style="min-width: 40px; font-family: monospace; font-size: 12px; font-weight: 600;">${Number(wwThr).toFixed(2)}</span>
-            </div>
-            <div class="slider-row">
-              <span>🎛️ PDM Gain (АЦП):</span>
-              <input type="range" min="0" max="48" step="1" value="${pdmGain}"
-                oninput="this.nextElementSibling.innerText = this.value + '/48'"
-                onchange="updateSingleDeviceConfig('${dev.mac}', 'pdm_gain', parseInt(this.value, 10))"
-                title="Аппаратный усилитель PDM-микрофонов Станции (0..48)">
-              <span style="min-width: 40px; font-family: monospace; font-size: 12px; font-weight: 600;">${pdmGain}/48</span>
-            </div>
-            <div class="slider-row">
-              <span>🎙️ Усиление (DSP):</span>
-              <input type="range" min="0.5" max="15.0" step="0.5" value="${micGain}"
-                oninput="this.nextElementSibling.innerText = parseFloat(this.value).toFixed(1) + 'x'"
-                onchange="updateSingleDeviceConfig('${dev.mac}', 'mic_gain', parseFloat(this.value))"
-                title="Программное усиление микрофона с мягким лимитером (0.5x - 15.0x)">
-              <span style="min-width: 40px; font-family: monospace; font-size: 12px; font-weight: 600;">${Number(micGain).toFixed(1)}x</span>
-            </div>
-            <div style="display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: #cbd5e1; padding: 2px 4px;">
-              <label style="display:flex; align-items:center; gap:5px; cursor:pointer; margin:0;">
-                <input type="checkbox" ${dcOn ? 'checked' : ''} onchange="updateSingleDeviceConfig('${dev.mac}', 'dc_blocker_enabled', this.checked)">
-                <span>DC-блокер PDM</span>
-              </label>
-              <label style="display:flex; align-items:center; gap:5px; cursor:pointer; margin:0;">
-                <input type="checkbox" ${aecOn ? 'checked' : ''} onchange="updateSingleDeviceConfig('${dev.mac}', 'aec_enabled', this.checked)">
-                <span>AEC (вычитание музыки)</span>
-              </label>
-              <label style="display:flex; align-items:center; gap:5px; cursor:pointer; margin:0;" title="Разрешить перебивать Порфирия словом «Порфирий» во время его речи (работает поверх AEC)">
-                <input type="checkbox" ${bargeInOn ? 'checked' : ''} onchange="updateSingleDeviceConfig('${dev.mac}', 'barge_in_enabled', this.checked)">
-                <span>⚡ Перебивание (Barge-in)</span>
-              </label>
-              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;" title="Режим продолжения диалога без повторного слова «Порфирий»">
-                <span>💬 Диалог:</span>
-                <select onchange="updateSingleDeviceConfig('${dev.mac}', 'follow_up_mode', this.value)" style="padding:2px 6px; font-size:11px; border-radius:6px; background:#0d1117; color:#cbd5e1; border:1px solid #30363d;">
-                  <option value="off" ${followUpMode === 'off' ? 'selected' : ''}>Выкл</option>
-                  <option value="invite" ${followUpMode === 'invite' ? 'selected' : ''}>По приглашению</option>
-                  <option value="always" ${followUpMode === 'always' ? 'selected' : ''}>Всегда (5с)</option>
-                </select>
-              </div>
-              <label style="display:flex; align-items:center; gap:5px; cursor:pointer; margin:0;" title="Отбрасывать нераспознанные голоса (например, телевизор) на follow-up ходах, если настроены профили Voiceprint">
-                <input type="checkbox" ${followUpVpOn ? 'checked' : ''} onchange="updateSingleDeviceConfig('${dev.mac}', 'follow_up_voiceprint_filter', this.checked)">
-                <span>🛡️ Фильтр ТВ (Voiceprint)</span>
-              </label>
-              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;" title="Адаптивная громкость: подстраивает ответ под громкость вашей речи и фоновый шум комнаты (с приоритетом шёпота и мягким +18% бустом при сильном шуме)">
-                <label style="display:flex; align-items:center; gap:5px; cursor:pointer; margin:0;">
-                  <input type="checkbox" ${adaptiveVolOn ? 'checked' : ''} onchange="updateSingleDeviceConfig('${dev.mac}', 'adaptive_volume_enabled', this.checked)">
-                  <span>🔉 Адаптивная громкость</span>
-                </label>
-                <select onchange="updateSingleDeviceConfig('${dev.mac}', 'adaptive_volume_mode', this.value)" style="padding:2px 6px; font-size:11px; border-radius:6px; background:#0d1117; color:#cbd5e1; border:1px solid #30363d;">
-                  <option value="weak" ${adaptiveVolMode === 'weak' ? 'selected' : ''}>Слабый (60–95%)</option>
-                  <option value="medium" ${adaptiveVolMode === 'medium' ? 'selected' : ''}>Средний (38–90%)</option>
-                  <option value="strong" ${adaptiveVolMode === 'strong' ? 'selected' : ''}>Сильный (22–80%)</option>
-                </select>
-              </div>
-            </div>
-            <div class="slider-row" title="Пропорциональная громкость шиммеров (wake, eos, timeout, УД) относительно голоса для этой Станции">
-              <span>🔔 Шиммеры (от голоса):</span>
-              <input type="range" min="0.15" max="1.50" step="0.05" value="${cfg.earcon_volume_scale !== undefined && cfg.earcon_volume_scale !== null ? cfg.earcon_volume_scale : (globalOptions.earcon_volume_scale !== undefined ? globalOptions.earcon_volume_scale : 0.70)}"
-                oninput="this.nextElementSibling.innerText = Math.round(parseFloat(this.value) * 100) + '%'"
-                onchange="updateSingleDeviceConfig('${dev.mac}', 'earcon_volume_scale', parseFloat(this.value))">
-              <span style="min-width: 40px; font-family: monospace; font-size: 12px; font-weight: 600;">${Math.round(Number(cfg.earcon_volume_scale !== undefined && cfg.earcon_volume_scale !== null ? cfg.earcon_volume_scale : (globalOptions.earcon_volume_scale !== undefined ? globalOptions.earcon_volume_scale : 0.70)) * 100)}%</span>
+            <!-- Сводка текущих параметров (только чтение) -->
+            <div class="device-summary-pill">
+              🎯 WW: ${Number(wwThr).toFixed(2)} • 🎛️ PDM: ${pdmGain}/48 • 🎙️ Gain: ${Number(micGain).toFixed(1)}x • ⏱️ VAD: ${cfg.silence_timeout_ms !== undefined ? cfg.silence_timeout_ms : 1600} мс
             </div>
 
-            <!-- Темп речи и паузы VAD на Станции -->
-            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap:8px; margin-bottom:8px; font-size:11.5px; color:#cbd5e1; background:rgba(255,255,255,0.02); border:1px solid rgba(148,163,184,0.14); border-radius:8px; padding:8px 10px;">
-              <div>
-                <div style="display:flex; justify-content:space-between; margin-bottom:2px;">
-                  <span>⏱️ Пауза конца фразы:</span>
-                  <strong style="font-family:monospace;">${cfg.silence_timeout_ms !== undefined ? cfg.silence_timeout_ms : 1600} мс</strong>
+            <details class="device-settings-acc">
+              <summary>🎙️ Микрофон, усиление и вейкворд</summary>
+              <div style="display:flex; flex-direction:column; gap:8px;">
+                <div class="slider-row">
+                  <span>🎯 Порог WW:</span>
+                  <button type="button" class="stepper-btn" onclick="stepDeviceRange(this, '${dev.mac}', 'ww_threshold', -0.02, 0.01, 1.00, 2, '')">−</button>
+                  <input type="range" min="0.01" max="1.00" step="0.01" value="${wwThr}"
+                    oninput="this.parentElement.querySelector('.slider-val').innerText = parseFloat(this.value).toFixed(2)"
+                    onchange="stageDeviceConfig('${dev.mac}', 'ww_threshold', parseFloat(this.value))">
+                  <button type="button" class="stepper-btn" onclick="stepDeviceRange(this, '${dev.mac}', 'ww_threshold', 0.02, 0.01, 1.00, 2, '')">+</button>
+                  <span class="slider-val" style="min-width: 40px; font-family: monospace; font-size: 12px; font-weight: 600;">${Number(wwThr).toFixed(2)}</span>
                 </div>
-                <input type="range" min="500" max="3500" step="100" value="${cfg.silence_timeout_ms !== undefined ? cfg.silence_timeout_ms : 1600}" style="width:100%;"
-                  oninput="this.previousElementSibling.lastElementChild.innerText = this.value + ' мс'"
-                  onchange="updateSingleDeviceConfig('${dev.mac}', 'silence_timeout_ms', parseInt(this.value, 10))"
-                  title="Сколько секунд тишины ждать после запнувшегося слова перед завершением фразы">
+                <div class="slider-row">
+                  <span>🎛️ PDM Gain:</span>
+                  <button type="button" class="stepper-btn" onclick="stepDeviceRange(this, '${dev.mac}', 'pdm_gain', -1, 0, 48, 0, '/48')">−</button>
+                  <input type="range" min="0" max="48" step="1" value="${pdmGain}"
+                    oninput="this.parentElement.querySelector('.slider-val').innerText = this.value + '/48'"
+                    onchange="stageDeviceConfig('${dev.mac}', 'pdm_gain', parseInt(this.value, 10))"
+                    title="Аппаратный усилитель PDM-микрофонов Станции (0..48)">
+                  <button type="button" class="stepper-btn" onclick="stepDeviceRange(this, '${dev.mac}', 'pdm_gain', 1, 0, 48, 0, '/48')">+</button>
+                  <span class="slider-val" style="min-width: 40px; font-family: monospace; font-size: 12px; font-weight: 600;">${pdmGain}/48</span>
+                </div>
+                <div class="slider-row">
+                  <span>🎙️ Усиление:</span>
+                  <button type="button" class="stepper-btn" onclick="stepDeviceRange(this, '${dev.mac}', 'mic_gain', -0.5, 0.5, 15.0, 1, 'x')">−</button>
+                  <input type="range" min="0.5" max="15.0" step="0.5" value="${micGain}"
+                    oninput="this.parentElement.querySelector('.slider-val').innerText = parseFloat(this.value).toFixed(1) + 'x'"
+                    onchange="stageDeviceConfig('${dev.mac}', 'mic_gain', parseFloat(this.value))"
+                    title="Программное усиление микрофона с мягким лимитером (0.5x - 15.0x)">
+                  <button type="button" class="stepper-btn" onclick="stepDeviceRange(this, '${dev.mac}', 'mic_gain', 0.5, 0.5, 15.0, 1, 'x')">+</button>
+                  <span class="slider-val" style="min-width: 40px; font-family: monospace; font-size: 12px; font-weight: 600;">${Number(micGain).toFixed(1)}x</span>
+                </div>
+                <div style="display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: #cbd5e1; padding: 2px 4px;">
+                  <label style="display:flex; align-items:center; gap:5px; cursor:pointer; margin:0;">
+                    <input type="checkbox" ${dcOn ? 'checked' : ''} onchange="stageDeviceConfig('${dev.mac}', 'dc_blocker_enabled', this.checked)">
+                    <span>DC-блокер PDM</span>
+                  </label>
+                  <label style="display:flex; align-items:center; gap:5px; cursor:pointer; margin:0;">
+                    <input type="checkbox" ${aecOn ? 'checked' : ''} onchange="stageDeviceConfig('${dev.mac}', 'aec_enabled', this.checked)">
+                    <span>AEC (вычитание музыки)</span>
+                  </label>
+                </div>
               </div>
-              <div>
-                <div style="display:flex; justify-content:space-between; margin-bottom:2px;">
-                  <span>🗣️ Макс. длина фразы:</span>
-                  <strong style="font-family:monospace;">${cfg.max_utterance_s !== undefined ? cfg.max_utterance_s : 20} с</strong>
+            </details>
+
+            <details class="device-settings-acc">
+              <summary>🗣️ Диалог, паузы VAD и громкость</summary>
+              <div style="display:flex; flex-direction:column; gap:8px;">
+                <div style="display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: #cbd5e1; padding: 2px 4px;">
+                  <label style="display:flex; align-items:center; gap:5px; cursor:pointer; margin:0;" title="Разрешить перебивать Порфирия словом «Порфирий» во время его речи (работает поверх AEC)">
+                    <input type="checkbox" ${bargeInOn ? 'checked' : ''} onchange="stageDeviceConfig('${dev.mac}', 'barge_in_enabled', this.checked)">
+                    <span>⚡ Перебивание (Barge-in)</span>
+                  </label>
+                  <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;" title="Режим продолжения диалога без повторного слова «Порфирий»">
+                    <span>💬 Диалог:</span>
+                    <select onchange="stageDeviceConfig('${dev.mac}', 'follow_up_mode', this.value)" style="padding:2px 6px; font-size:11px; border-radius:6px; background:#0d1117; color:#cbd5e1; border:1px solid #30363d;">
+                      <option value="off" ${followUpMode === 'off' ? 'selected' : ''}>Выкл</option>
+                      <option value="invite" ${followUpMode === 'invite' ? 'selected' : ''}>По приглашению</option>
+                      <option value="always" ${followUpMode === 'always' ? 'selected' : ''}>Всегда (5с)</option>
+                    </select>
+                  </div>
+                  <label style="display:flex; align-items:center; gap:5px; cursor:pointer; margin:0;" title="Отбрасывать нераспознанные голоса (например, телевизор) на follow-up ходах, если настроены профили Voiceprint">
+                    <input type="checkbox" ${followUpVpOn ? 'checked' : ''} onchange="stageDeviceConfig('${dev.mac}', 'follow_up_voiceprint_filter', this.checked)">
+                    <span>🛡️ Фильтр ТВ (Voiceprint)</span>
+                  </label>
+                  <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;" title="Адаптивная громкость: подстраивает ответ под громкость вашей речи и фоновый шум комнаты">
+                    <label style="display:flex; align-items:center; gap:5px; cursor:pointer; margin:0;">
+                      <input type="checkbox" ${adaptiveVolOn ? 'checked' : ''} onchange="stageDeviceConfig('${dev.mac}', 'adaptive_volume_enabled', this.checked)">
+                      <span>🔉 Адаптивная громкость</span>
+                    </label>
+                    <select onchange="stageDeviceConfig('${dev.mac}', 'adaptive_volume_mode', this.value)" style="padding:2px 6px; font-size:11px; border-radius:6px; background:#0d1117; color:#cbd5e1; border:1px solid #30363d;">
+                      <option value="weak" ${adaptiveVolMode === 'weak' ? 'selected' : ''}>Слабый (60–95%)</option>
+                      <option value="medium" ${adaptiveVolMode === 'medium' ? 'selected' : ''}>Средний (38–90%)</option>
+                      <option value="strong" ${adaptiveVolMode === 'strong' ? 'selected' : ''}>Сильный (22–80%)</option>
+                    </select>
+                  </div>
                 </div>
-                <input type="range" min="10" max="30" step="1" value="${cfg.max_utterance_s !== undefined ? cfg.max_utterance_s : 20}" style="width:100%;"
-                  oninput="this.previousElementSibling.lastElementChild.innerText = this.value + ' с'"
-                  onchange="updateSingleDeviceConfig('${dev.mac}', 'max_utterance_s', parseInt(this.value, 10))"
-                  title="Максимальная длительность одного голосового запроса">
+                <div class="slider-row" title="Пропорциональная громкость шиммеров (wake, eos, timeout, УД) относительно голоса для этой Станции">
+                  <span>🔔 Шиммеры:</span>
+                  <input type="range" min="0.15" max="1.50" step="0.05" value="${cfg.earcon_volume_scale !== undefined && cfg.earcon_volume_scale !== null ? cfg.earcon_volume_scale : (globalOptions.earcon_volume_scale !== undefined ? globalOptions.earcon_volume_scale : 0.70)}"
+                    oninput="this.nextElementSibling.innerText = Math.round(parseFloat(this.value) * 100) + '%'"
+                    onchange="stageDeviceConfig('${dev.mac}', 'earcon_volume_scale', parseFloat(this.value))">
+                  <span style="min-width: 40px; font-family: monospace; font-size: 12px; font-weight: 600;">${Math.round(Number(cfg.earcon_volume_scale !== undefined && cfg.earcon_volume_scale !== null ? cfg.earcon_volume_scale : (globalOptions.earcon_volume_scale !== undefined ? globalOptions.earcon_volume_scale : 0.70)) * 100)}%</span>
+                </div>
+                <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap:8px; font-size:11.5px; color:#cbd5e1; background:rgba(255,255,255,0.02); border:1px solid rgba(148,163,184,0.14); border-radius:8px; padding:8px 10px;">
+                  <div>
+                    <div style="display:flex; justify-content:space-between; margin-bottom:2px;">
+                      <span>⏱️ Пауза конца фразы:</span>
+                      <strong style="font-family:monospace;">${cfg.silence_timeout_ms !== undefined ? cfg.silence_timeout_ms : 1600} мс</strong>
+                    </div>
+                    <input type="range" min="500" max="3500" step="100" value="${cfg.silence_timeout_ms !== undefined ? cfg.silence_timeout_ms : 1600}" style="width:100%;"
+                      oninput="this.previousElementSibling.lastElementChild.innerText = this.value + ' мс'"
+                      onchange="stageDeviceConfig('${dev.mac}', 'silence_timeout_ms', parseInt(this.value, 10))"
+                      title="Сколько секунд тишины ждать после запнувшегося слова перед завершением фразы">
+                  </div>
+                  <div>
+                    <div style="display:flex; justify-content:space-between; margin-bottom:2px;">
+                      <span>🗣️ Макс. длина фразы:</span>
+                      <strong style="font-family:monospace;">${cfg.max_utterance_s !== undefined ? cfg.max_utterance_s : 20} с</strong>
+                    </div>
+                    <input type="range" min="10" max="30" step="1" value="${cfg.max_utterance_s !== undefined ? cfg.max_utterance_s : 20}" style="width:100%;"
+                      oninput="this.previousElementSibling.lastElementChild.innerText = this.value + ' с'"
+                      onchange="stageDeviceConfig('${dev.mac}', 'max_utterance_s', parseInt(this.value, 10))"
+                      title="Максимальная длительность одного голосового запроса">
+                  </div>
+                  <div>
+                    <div style="display:flex; justify-content:space-between; margin-bottom:2px;">
+                      <span>⏳ Ожидание начала речи:</span>
+                      <strong style="font-family:monospace;">${cfg.listen_timeout_s !== undefined ? cfg.listen_timeout_s : 7} с</strong>
+                    </div>
+                    <input type="range" min="4" max="15" step="1" value="${cfg.listen_timeout_s !== undefined ? cfg.listen_timeout_s : 7}" style="width:100%;"
+                      oninput="this.previousElementSibling.lastElementChild.innerText = this.value + ' с'"
+                      onchange="stageDeviceConfig('${dev.mac}', 'listen_timeout_s', parseInt(this.value, 10))"
+                      title="Сколько ждать первого слова после «Порфирий»">
+                  </div>
+                </div>
               </div>
-              <div>
-                <div style="display:flex; justify-content:space-between; margin-bottom:2px;">
-                  <span>⏳ Ожидание начала речи:</span>
-                  <strong style="font-family:monospace;">${cfg.listen_timeout_s !== undefined ? cfg.listen_timeout_s : 7} с</strong>
-                </div>
-                <input type="range" min="4" max="15" step="1" value="${cfg.listen_timeout_s !== undefined ? cfg.listen_timeout_s : 7}" style="width:100%;"
-                  oninput="this.previousElementSibling.lastElementChild.innerText = this.value + ' с'"
-                  onchange="updateSingleDeviceConfig('${dev.mac}', 'listen_timeout_s', parseInt(this.value, 10))"
-                  title="Сколько ждать первого слова после «Порфирий»">
+            </details>
+
+            <div id="pending-bar-${dev.mac}" class="pending-apply-bar" style="display:none;">
+              <span class="pending-count">Есть несохранённые изменения</span>
+              <div style="display:flex; gap:6px;">
+                <button type="button" class="btn btn-secondary btn-sm" onclick="discardPendingDeviceConfig('${dev.mac}')">↩ Отменить</button>
+                <button type="button" class="btn btn-primary btn-sm" onclick="applyPendingDeviceConfig('${dev.mac}')">💾 Применить</button>
               </div>
             </div>
 

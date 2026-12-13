@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Порфирий — Управление парком колонок</title>
-  <link rel="stylesheet" href="static/style.css?v=0.0.298">
+  <link rel="stylesheet" href="static/style.css?v=0.0.299">
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -20,7 +20,7 @@
         </div>
         <div>
           <h1 class="brand-title">ПОРФИРИЙ</h1>
-          <p class="brand-subtitle">Голосовой алгоритмический следователь • <span id="app-version">v0.0.298</span></p>
+          <p class="brand-subtitle">Голосовой алгоритмический следователь • <span id="app-version">v0.0.299</span></p>
         </div>
       </div>
       
@@ -81,34 +81,6 @@
           <p>Поиск подключенных колонок...</p>
         </div>
       </div>
-
-      <details class="card" id="intercom-watch-card" style="margin-top:18px; padding:14px 18px;">
-        <summary style="cursor:pointer; font-weight:600; display:flex; align-items:center; justify-content:space-between; gap:10px;">
-          <span>🚪 Домофон: авто-открытие по лицу (Отладка)</span>
-          <span id="iw-status-badge" style="font-size:12px; padding:2px 8px; border-radius:999px; background:rgba(148,163,184,0.2);">Ожидание</span>
-        </summary>
-        <div style="margin-top:12px; display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:10px;">
-          <div class="form-group" style="margin:0;"><label for="iw-cam">Камера</label><input type="text" id="iw-cam" value="camera.251_vol_nyj_11"></div>
-          <div class="form-group" style="margin:0;"><label for="iw-sw">Выключатель</label><input type="text" id="iw-sw" value="switch.251_vol_nyj_11"></div>
-          <div class="form-group" style="margin:0;"><label for="iw-min-face">Мин. лицо (% высоты)</label><input type="number" step="0.5" min="2" max="40" id="iw-min-face" value="9.5"></div>
-          <div class="form-group" style="margin:0;"><label for="iw-yunet">Порог YuNet (0.3–0.95)</label><input type="number" step="0.05" min="0.3" max="0.95" id="iw-yunet" value="0.72"></div>
-          <div class="form-group" style="margin:0;"><label for="iw-conf">Порог Gemini (0.5–0.99)</label><input type="number" step="0.05" min="0.5" max="0.99" id="iw-conf" value="0.90"></div>
-          <div class="form-group" style="margin:0;"><label for="iw-fps">FPS потока (0.5–3)</label><input type="number" step="0.5" min="0.5" max="3" id="iw-fps" value="1.5"></div>
-          <div class="form-group" style="margin:0;"><label for="iw-ring">Датчик звонка</label><input type="text" id="iw-ring" value="sensor.pixel_9_last_notification"></div>
-        </div>
-        <div style="margin-top:10px; display:flex; flex-wrap:wrap; gap:14px; align-items:center;">
-          <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" id="iw-open-ring" checked> 🔔 Открывать по звонку</label>
-          <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" id="iw-debug-tg"> 🐛 Режим отладки (near-miss, архив кадров, сводка в TG)</label>
-          <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" id="iw-dry-run"> Dry-Run (без открытия двери)</label>
-        </div>
-        <div id="iw-stats" style="margin-top:8px; font-size:12px; opacity:0.85; font-family:'JetBrains Mono',monospace;">Загрузка статуса...</div>
-        <div style="margin-top:10px; display:flex; flex-wrap:wrap; gap:8px;">
-          <button type="button" class="btn btn-secondary" onclick="intercomAction('save')">💾 Сохранить</button>
-          <button type="button" class="btn btn-secondary" onclick="intercomAction('start_dry')">▶ Тест (Dry-Run 5 мин)</button>
-          <button type="button" class="btn btn-primary" onclick="intercomAction('start')">🔓 Старт (15 мин)</button>
-          <button type="button" class="btn btn-secondary" onclick="intercomAction('stop')">⏹ Стоп</button>
-        </div>
-      </details>
     </main>
 
     <!-- Вкладка 2: Групповая настройка -->
@@ -429,7 +401,7 @@
 
         <form id="global-settings-form" action="javascript:void(0);" onsubmit="event.preventDefault(); return false;">
           <!-- Секция 1: Ядро Gemini Live и поиск -->
-          <details class="settings-accordion" id="acc-core" open>
+          <details class="settings-accordion" id="acc-core">
             <summary class="settings-accordion-summary">
               <div class="settings-accordion-title">
                 <span class="settings-accordion-chevron">▶</span>
@@ -1099,6 +1071,34 @@
         <div class="empty-state"><p>Внешние провайдеры пока не добавлены.</p></div>
       </div>
 
+      <details class="card" id="intercom-watch-card" style="margin-top:28px; padding:14px 18px;">
+        <summary style="cursor:pointer; font-weight:600; display:flex; align-items:center; justify-content:space-between; gap:10px;">
+          <span>🚪 Домофон: авто-открытие по лицу (Отладка)</span>
+          <span id="iw-status-badge" style="font-size:12px; padding:2px 8px; border-radius:999px; background:rgba(148,163,184,0.2);">Ожидание</span>
+        </summary>
+        <div style="margin-top:12px; display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:10px;">
+          <div class="form-group" style="margin:0;"><label for="iw-cam">Камера</label><input type="text" id="iw-cam" value="camera.251_vol_nyj_11"></div>
+          <div class="form-group" style="margin:0;"><label for="iw-sw">Выключатель</label><input type="text" id="iw-sw" value="switch.251_vol_nyj_11"></div>
+          <div class="form-group" style="margin:0;"><label for="iw-min-face">Мин. лицо (% высоты)</label><input type="number" step="0.5" min="2" max="40" id="iw-min-face" value="9.5"></div>
+          <div class="form-group" style="margin:0;"><label for="iw-yunet">Порог YuNet (0.3–0.95)</label><input type="number" step="0.05" min="0.3" max="0.95" id="iw-yunet" value="0.72"></div>
+          <div class="form-group" style="margin:0;"><label for="iw-conf">Порог Gemini (0.5–0.99)</label><input type="number" step="0.05" min="0.5" max="0.99" id="iw-conf" value="0.90"></div>
+          <div class="form-group" style="margin:0;"><label for="iw-fps">FPS потока (0.5–3)</label><input type="number" step="0.5" min="0.5" max="3" id="iw-fps" value="1.5"></div>
+          <div class="form-group" style="margin:0;"><label for="iw-ring">Датчик звонка</label><input type="text" id="iw-ring" value="sensor.pixel_9_last_notification"></div>
+        </div>
+        <div style="margin-top:10px; display:flex; flex-wrap:wrap; gap:14px; align-items:center;">
+          <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" id="iw-open-ring" checked> 🔔 Открывать по звонку</label>
+          <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" id="iw-debug-tg"> 🐛 Режим отладки (near-miss, архив кадров, сводка в TG)</label>
+          <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" id="iw-dry-run"> Dry-Run (без открытия двери)</label>
+        </div>
+        <div id="iw-stats" style="margin-top:8px; font-size:12px; opacity:0.85; font-family:'JetBrains Mono',monospace;">Загрузка статуса...</div>
+        <div style="margin-top:10px; display:flex; flex-wrap:wrap; gap:8px;">
+          <button type="button" class="btn btn-secondary" onclick="intercomAction('save')">💾 Сохранить</button>
+          <button type="button" class="btn btn-secondary" onclick="intercomAction('start_dry')">▶ Тест (Dry-Run 5 мин)</button>
+          <button type="button" class="btn btn-primary" onclick="intercomAction('start')">🔓 Старт (15 мин)</button>
+          <button type="button" class="btn btn-secondary" onclick="intercomAction('stop')">⏹ Стоп</button>
+        </div>
+      </details>
+
       <details id="tools-audit-details" class="card p2-audit-card" style="margin-top: 28px;">
         <summary class="p2-audit-summary">
           <span>📜 Журнал вызовов инструментов (последние 50)</span>
@@ -1506,6 +1506,6 @@
 
   <div id="toast" class="toast">Успешно обновлено</div>
 
-  <script src="static/app.js?v=0.0.298"></script>
+  <script src="static/app.js?v=0.0.299"></script>
 </body>
 </html>
