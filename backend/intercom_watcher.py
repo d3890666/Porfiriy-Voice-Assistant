@@ -261,9 +261,9 @@ class IntercomWatcher:
         return {
             "intercom_camera_entity": str(options.get("intercom_camera_entity") or "camera.251_vol_nyj_11").strip(),
             "intercom_switch_entity": str(options.get("intercom_switch_entity") or "switch.251_vol_nyj_11").strip(),
-            "intercom_min_face_pct": float(options.get("intercom_min_face_pct") or 5.5),
-            "intercom_yunet_score": float(options.get("intercom_yunet_score") or 0.65),
-            "intercom_gemini_confidence": float(options.get("intercom_gemini_confidence") or 0.85),
+            "intercom_min_face_pct": float(options.get("intercom_min_face_pct") or 9.5),
+            "intercom_yunet_score": float(options.get("intercom_yunet_score") or 0.72),
+            "intercom_gemini_confidence": float(options.get("intercom_gemini_confidence") or 0.90),
             "intercom_fps": float(options.get("intercom_fps") or 1.5),
             "intercom_debug_tg": bool(options.get("intercom_debug_tg", False)),
             "intercom_dry_run": bool(options.get("intercom_dry_run", False)),
@@ -387,9 +387,10 @@ class IntercomWatcher:
         face_box: Tuple[float, float, float, float, float],
         options: Dict[str, Any],
     ) -> Tuple[Dict[str, Any], bytes]:
+        from google import genai
+        from google.genai import types
         from db import db_singleton
         from media_utils import load_all_user_reference_photos
-        from big_models import big_model_pool_singleton
 
         crop_bgr = enhance_face_crop_bgr(full_bgr, face_box)
         full_jpg, crop_jpg = await asyncio.gather(
@@ -407,28 +408,103 @@ class IntercomWatcher:
         if not refs:
             return {"matched": False, "person": "", "confidence": 0.0, "reason": "Нет эталонных фото"}, crop_jpg
 
-        labeled_imgs: List[Tuple[str, bytes]] = []
-        names = []
+        api_key = str(options.get("gemini_api_key") or "").strip()
+        if not api_key:
+            return {"matched": False, "person": "", "confidence": 0.0, "reason": "Нет gemini_api_key"}, crop_jpg
+
+        models_to_try: List[str] = []
+        m_main = str(options.get("gemini_model") or "models/gemini-3.1-flash-live-preview").strip()
+        m_fb = str(options.get("gemini_fallback_model") or "").strip()
+        if m_main:
+            models_to_try.append(m_main)
+        if m_fb and m_fb not in models_to_try:
+            models_to_try.append(m_fb)
+
+        names: List[str] = []
+        content_parts: List[Any] = []
         for uname, _uid, rbytes in refs:
-            labeled_imgs.append((f"Reference photo of resident {uname}", rbytes))
             if uname not in names:
                 names.append(uname)
-        labeled_imgs.append(("Intercom full frame", full_jpg))
-        labeled_imgs.append(("Enhanced close-up face crop from intercom", crop_jpg))
+            content_parts.append(types.Part.from_text(text=f"Эталонное фото жильца: {uname}"))
+            content_parts.append(types.Part.from_bytes(data=rbytes, mime_type="image/jpeg"))
+
+        content_parts.append(types.Part.from_text(text="Общий кадр с домофона:"))
+        content_parts.append(types.Part.from_bytes(data=full_jpg, mime_type="image/jpeg"))
+        content_parts.append(types.Part.from_text(text="Увеличенный кроп лица:"))
+        content_parts.append(types.Part.from_bytes(data=crop_jpg, mime_type="image/jpeg"))
 
         prompt = (
-            f"Ты проверяешь лицо человека у подъездного домофона.\n"
+            f"БЕЗОПАСНОСТЬ: это замок входной двери! По умолчанию считай, что перед дверью ЧУЖОЙ человек.\n"
             f"Эталонные жильцы: {', '.join(names)}.\n"
             f"Учти: камера уличная, с розовым ИК-оттенком и ярким фоном; человек может быть в шапке или капюшоне.\n"
-            f"Сравни черты лица (глаза, нос, брови, овал лица, щетину) с эталонными фото.\n"
-            f"Ответь СТРОГО одним JSON-объектом без markdown:\n"
-            f'{{"matched": true/false, "person": "имя жильца или empty", "confidence": 0.0-1.0, "reason": "кратко по-русски"}}'
+            f"Отвечай ОЧЕНЬ КОРОТКО. Если на крупном кадре ты на 90%+ уверен, что это именно один из жильцов "
+            f"(сравни глаза, нос, брови, овал лица), скажи строго: «СВОЙ <Имя> <процент>» (например: «СВОЙ Денис 95»).\n"
+            f"Если лицо мелкое, размытое, в тени, вполоборота или есть хоть малейшее сомнение — скажи строго: «ЧУЖОЙ <краткая причина>»."
         )
-        res = await big_model_pool_singleton.run_vision_task(prompt, labeled_imgs, options)
-        if not res.get("success"):
-            return {"matched": False, "person": "", "confidence": 0.0, "reason": res.get("error", "vision error")}, crop_jpg
-        parsed = _parse_json_safe(res.get("text", ""))
-        return parsed, crop_jpg
+        content_parts.append(types.Part.from_text(text=prompt))
+
+        client = genai.Client(http_options={"api_version": "v1alpha"}, api_key=api_key)
+        live_cfg = types.LiveConnectConfig(
+            response_modalities=["AUDIO"],
+            output_audio_transcription=types.AudioTranscriptionConfig(),
+        )
+
+        transcript = ""
+        model_used = ""
+        last_err = ""
+        for mdl in models_to_try:
+            try:
+                async def _ask_live() -> str:
+                    buf: List[str] = []
+                    async with client.aio.live.connect(model=mdl, config=live_cfg) as session:
+                        await session.send_client_content(
+                            turns=[types.Content(role="user", parts=content_parts)],
+                            turn_complete=True,
+                        )
+                        async for resp in session.receive():
+                            sc = getattr(resp, "server_content", None)
+                            if not sc:
+                                continue
+                            ot = getattr(sc, "output_transcription", None)
+                            if ot and getattr(ot, "text", None):
+                                buf.append(ot.text)
+                            if getattr(sc, "turn_complete", False) or getattr(sc, "generation_complete", False):
+                                break
+                    return "".join(buf).strip()
+
+                transcript = await asyncio.wait_for(_ask_live(), timeout=12.0)
+                model_used = mdl
+                if transcript:
+                    break
+            except Exception as e:
+                last_err = str(e)
+                logger.warning(f"[INTERCOM] Live verify failed on {mdl}: {e}")
+
+        if not transcript:
+            return {"matched": False, "person": "", "confidence": 0.0, "reason": last_err or "empty live transcript"}, crop_jpg
+
+        up = transcript.upper()
+        matched = False
+        person = ""
+        conf = 0.0
+        if not any(neg in up for neg in ("ЧУЖОЙ", "НЕ ПОХОЖ", "НЕИЗВЕСТН", "НЕТ")):
+            if "СВОЙ" in up:
+                for nm in names:
+                    if nm.lower() in transcript.lower():
+                        person = nm
+                        matched = True
+                        break
+                if matched:
+                    m_pct = re.search(r"(\d{2,3})", transcript)
+                    if m_pct:
+                        conf = min(1.0, max(0.0, int(m_pct.group(1)) / 100.0))
+                    else:
+                        conf = 0.92
+
+        logger.info(
+            f"[INTERCOM] Live verify ({model_used}): transcript={transcript!r} -> matched={matched} person={person} conf={conf:.2f}"
+        )
+        return {"matched": matched, "person": person, "confidence": conf, "reason": transcript}, crop_jpg
 
     async def _run_loop(self, ha_api, options: Dict[str, Any], cfg: Dict[str, Any]) -> None:
         cam_eid = cfg["intercom_camera_entity"]
