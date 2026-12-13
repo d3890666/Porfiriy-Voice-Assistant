@@ -1999,13 +1999,18 @@ class WebServer:
 
     async def handle_max_qr_auth(self, request):
         try:
+            data = await request.json()
+        except Exception:
+            data = {}
+        owner = str((data or {}).get("owner") or "").strip()
+        try:
             from plugins.max_userbot import MaxUserbotPlugin
         except ImportError:
             from .plugins.max_userbot import MaxUserbotPlugin
         prov = db_singleton.get_provider("builtin.max_userbot", mask_secrets=False) or {}
         res = await MaxUserbotPlugin().execute_tool(
             "max_start_qr_auth",
-            {},
+            {"owner": owner} if owner else {},
             {"db": db_singleton, "provider": prov, "ha_api": self.ha_api},
         )
         return web.json_response(res, status=200 if res.get("status") == "ok" else 400)
