@@ -290,6 +290,23 @@ class ToolExecutor:
                     except (TypeError, ValueError):
                         pass
 
+                _eid_str = str(service_data.get("entity_id") or "")
+                _eid_low = _eid_str.lower()
+                _is_camera_ptz = (
+                    domain in ("select", "button", "number", "onvif", "camera")
+                    and any(k in _eid_low for k in ("preset", "ptz", "pan", "tilt", "tapo", "camera", "move_to"))
+                )
+                _ptz_prev_state = None
+                _ptz_options = None
+                if _is_camera_ptz and domain == "select" and _eid_str:
+                    try:
+                        _st_ptz = await self.ha_api.get_entity_state(_eid_str)
+                        if isinstance(_st_ptz, dict):
+                            _ptz_prev_state = _st_ptz.get("state")
+                            _ptz_options = (_st_ptz.get("attributes") or {}).get("options")
+                    except Exception:
+                        pass
+
                 tool_logger.info(f"Gemini Calling Tool: {domain}.{service} with service_data: {service_data}")
 
                 if turn_state is not None:
@@ -349,6 +366,30 @@ class ToolExecutor:
                         safe_result["data"] = action_res.get("data")
                     elif action_res.get("result"):
                         safe_result["data"] = action_res.get("result")
+                if _is_camera_ptz:
+                    safe_result["camera_image_received"] = False
+                    if _ptz_options:
+                        safe_result["available_presets"] = _ptz_options
+                    if _ptz_prev_state is not None:
+                        safe_result["previous_preset"] = _ptz_prev_state
+                    if (
+                        service == "select_option"
+                        and _ptz_prev_state is not None
+                        and str(_ptz_prev_state) == str(service_data.get("option") or "")
+                    ):
+                        tool_logger.info(
+                            f"[CAMERA-PTZ] {_eid_str} was ALREADY on preset '{_ptz_prev_state}' (available={_ptz_options})"
+                        )
+                        safe_result["warning"] = (
+                            f"Camera was ALREADY at preset '{_ptz_prev_state}', so it may NOT have physically moved! "
+                            f"Pick a DIFFERENT preset from available_presets, and remember: moving a camera NEVER shows you an image — "
+                            f"you MUST call inspect_camera(entity_id=..., delay_seconds=3, question=...) before stating what is in view."
+                        )
+                    else:
+                        safe_result["warning"] = (
+                            "PTZ command sent ONLY — NO image was captured! You are BLIND to the new angle until you call "
+                            "inspect_camera(entity_id=..., delay_seconds=3, question=...). NEVER claim what is or isn't in frame without calling inspect_camera first."
+                        )
                 return safe_result
 
             if name == "get_ha_state":

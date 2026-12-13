@@ -387,6 +387,7 @@ class GeminiProxyClient:
                 "Capture 1 snapshot or a 1-FPS mini-stream (3-5 frames) from a Home Assistant camera (`camera.*`), "
                 "optionally recognize family members using resident reference photos, answer a visual question, "
                 "and/or send the photo to Telegram ('покажи камеру', 'кто у двери', 'пришли фото с балкона')."
+                " MANDATORY: after rotating/moving a PTZ camera or preset, you MUST call inspect_camera with delay_seconds=3 before describing the new view."
             ),
             parameters=types.Schema(
                 type=types.Type.OBJECT,

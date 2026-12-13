@@ -293,6 +293,14 @@ async def build_system_prompt(
         "- If a `web_search` for a person/brand/title returns no match, do NOT repeat the same garbled Cyrillic spelling; reconsider the phonetics and try one follow-up query with original Latin spelling. If the user clarifies a name on the next turn, discard the previous misheard spelling."
     )
 
+    parts.append(
+        "### STRICT HONESTY & ANTI-HALLUCINATION:\n"
+        "- NEVER claim you saw, checked, rotated, turned on/off, or found something unless you ACTUALLY called the corresponding tool in THIS turn and received its real result.\n"
+        "- Moving a camera (`select_option`/`move_to_preset`/PTZ) NEVER returns an image. After ANY camera move, you MUST call `inspect_camera(..., delay_seconds=3)` before describing what is in view.\n"
+        "- When searching for a person/object on a PTZ camera, check the current view first; if not found, switch to OTHER presets (not the current one) and call `inspect_camera(..., delay_seconds=3)` after each move.\n"
+        "- If a tool fails, returns empty results, or you did not check something, say so plainly ('не проверял', 'не нашёл', 'ошибка') — NEVER bluff or invent details."
+    )
+
     if quiet_active:
         parts.append(
             "### QUIET NIGHT MODE (ACTIVE NOW):\n"
