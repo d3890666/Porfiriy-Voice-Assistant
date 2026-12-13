@@ -19,7 +19,11 @@ from audio_utils import pcm16_to_wav
 from config import DEFAULT_GEMINI_MODEL, get_active_api_key, get_addon_version
 from db import db_singleton
 try:
-    from gemini_client import GeminiProxyClient
+    from gemini_client import (
+        GeminiProxyClient,
+        build_function_response_with_media,
+        send_live_media_via_client_content,
+    )
 except ImportError:
     GeminiProxyClient = None
 from prompt_builder import build_live_history_turns, build_system_prompt, format_dialogue_context_block
@@ -1235,31 +1239,11 @@ class TelegramBotGateway:
                 async with proxy.connect() as session:
                     await session.send_client_content(turns=turns_to_send, turn_complete=True)
 
+                    call_media_holder = {"data": None}
+
                     async def _tg_on_media(frames_list, ref_list):
-                        try:
-                            for _lbl, rbytes in (ref_list or []):
-                                if _lbl:
-                                    await session.send_client_content(
-                                        turns=[types.Content(role="user", parts=[types.Part.from_text(text=str(_lbl))])],
-                                        turn_complete=False,
-                                    )
-                                await session.send_realtime_input(
-                                    video=types.Blob(data=rbytes, mime_type="image/jpeg")
-                                )
-                            for img_b in (frames_list or []):
-                                await session.send_realtime_input(
-                                    video=types.Blob(data=img_b, mime_type="image/jpeg")
-                                )
-                            _tot_kb = sum(len(b) for b in (frames_list or [])) / 1024.0
-                            _ref_kb = sum(len(b) for _, b in (ref_list or [])) / 1024.0
-                            logger.info(
-                                f"[TG-GW] on_media streamed {len(frames_list or [])} frame(s) ({_tot_kb:.1f} KB) "
-                                f"+ {len(ref_list or [])} ref(s) ({_ref_kb:.1f} KB) to Gemini Live"
-                            )
-                            return True
-                        except Exception as e_om:
-                            logger.warning(f"[TG-GW] on_media error: {e_om}")
-                            return False
+                        call_media_holder["data"] = (list(frames_list or []), list(ref_list or []))
+                        return True
 
                     async def _consume():
                         nonlocal sent_to_same_chat
@@ -1272,12 +1256,14 @@ class TelegramBotGateway:
                                 got_any = True
                                 if response.tool_call:
                                     fn_resps = []
+                                    pending_fallback_media = []
                                     calls = list(response.tool_call.function_calls or [])
                                     rx_trace.append(f"tool:{','.join(c.name for c in calls)}")
                                     fast_card_done = False
                                     for call in calls:
                                         call_args = dict(call.args) if call.args else {}
                                         current_q = text_in or "".join(input_transcript_parts).strip()
+                                        call_media_holder["data"] = None
                                         logger.info(
                                             f"[TG-GW] Tool call: {call.name} args={json.dumps(call_args, ensure_ascii=False)[:300]}"
                                         )
@@ -1314,17 +1300,47 @@ class TelegramBotGateway:
                                         ):
                                             sent_to_same_chat = True
                                             fast_card_done = True
-                                        fn_resps.append(
-                                            types.FunctionResponse(
-                                                id=call.id,
-                                                name=call.name,
-                                                response=res,
+                                        _cm = call_media_holder["data"]
+                                        if _cm:
+                                            fr, attached = build_function_response_with_media(
+                                                call.id, call.name, res, _cm[0], _cm[1]
                                             )
-                                        )
+                                            if attached:
+                                                logger.info(
+                                                    f"[TG-GW] Attached {len(_cm[0])} frame(s) + {len(_cm[1])} ref(s) "
+                                                    f"into FunctionResponse.parts for {call.name}"
+                                                )
+                                                pending_fallback_media.append((call.id, call.name, res, _cm[0], _cm[1]))
+                                            else:
+                                                await send_live_media_via_client_content(
+                                                    session, _cm[0], _cm[1], tag="TG-GW"
+                                                )
+                                            fn_resps.append(fr)
+                                        else:
+                                            fn_resps.append(
+                                                types.FunctionResponse(
+                                                    id=call.id,
+                                                    name=call.name,
+                                                    response=res,
+                                                )
+                                            )
                                     if fast_card_done:
                                         turn_done = True
                                         break
-                                    await session.send_tool_response(function_responses=fn_resps)
+                                    try:
+                                        await session.send_tool_response(function_responses=fn_resps)
+                                    except Exception as e_tr:
+                                        if pending_fallback_media:
+                                            logger.warning(f"[TG-GW] FunctionResponse.parts rejected ({e_tr}), falling back to send_client_content")
+                                            for _, _, _, _f_list, _r_list in pending_fallback_media:
+                                                await send_live_media_via_client_content(session, _f_list, _r_list, tag="TG-GW")
+                                            plain_resps = [
+                                                types.FunctionResponse(id=fr.id, name=fr.name, response=fr.response)
+                                                for fr in fn_resps
+                                            ]
+                                            await session.send_tool_response(function_responses=plain_resps)
+                                        else:
+                                            raise
                                     waiting_for_tool_reply = True
                                     rx_trace.append("tool_resp_sent")
                                     continue

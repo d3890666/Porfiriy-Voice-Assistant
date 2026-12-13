@@ -41,7 +41,11 @@ from db import db_singleton
 from tool_executor import ToolExecutor
 
 from ha_api import HomeAssistantAPI
-from gemini_client import GeminiProxyClient
+from gemini_client import (
+    GeminiProxyClient,
+    build_function_response_with_media,
+    send_live_media_via_client_content,
+)
 from google.genai import types
 from phrase_manager import PhraseManager
 from device_manager import DeviceManager
@@ -1900,26 +1904,12 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                                     device_manager.set_device_state(client_mac, "thinking")
                                     await _send_json({"type": "state", "state": "thinking"})
                                     function_responses = []
+                                    station_media_holder = {"data": None}
+                                    station_fallback_media = []
 
                                     async def _station_on_media(frames_list, ref_list):
-                                        try:
-                                            for _lbl, rbytes in (ref_list or []):
-                                                if _lbl:
-                                                    await session.send_client_content(
-                                                        turns=[types.Content(role="user", parts=[types.Part.from_text(text=str(_lbl))])],
-                                                        turn_complete=False,
-                                                    )
-                                                await session.send_realtime_input(
-                                                    video=types.Blob(data=rbytes, mime_type="image/jpeg")
-                                                )
-                                            for img_b in (frames_list or []):
-                                                await session.send_realtime_input(
-                                                    video=types.Blob(data=img_b, mime_type="image/jpeg")
-                                                )
-                                            return True
-                                        except Exception as e_om:
-                                            logger.warning(f"[YANDEX-WS] on_media error: {e_om}")
-                                            return False
+                                        station_media_holder["data"] = (list(frames_list or []), list(ref_list or []))
+                                        return True
 
                                     for fc in response.tool_call.function_calls:
                                         if (
@@ -1928,6 +1918,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                                         ):
                                             await _stop_thinking_filler()
                                             asyncio.create_task(_play_thinking_filler_now())
+                                        station_media_holder["data"] = None
                                         tool_res = await tool_executor.execute(
                                             fc.name,
                                             dict(fc.args) if fc.args else {},
@@ -1937,12 +1928,42 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                                             on_progress=None,
                                             on_media=_station_on_media,
                                         )
-                                        function_responses.append(types.FunctionResponse(
-                                            name=fc.name,
-                                            id=fc.id,
-                                            response=tool_res,
-                                        ))
-                                    await session.send_tool_response(function_responses=function_responses)
+                                        _sm = station_media_holder["data"]
+                                        if _sm:
+                                            fr, attached = build_function_response_with_media(
+                                                fc.id, fc.name, tool_res, _sm[0], _sm[1]
+                                            )
+                                            if attached:
+                                                logger.info(
+                                                    f"[YANDEX-WS] Attached {len(_sm[0])} frame(s) + {len(_sm[1])} ref(s) "
+                                                    f"into FunctionResponse.parts for {fc.name}"
+                                                )
+                                                station_fallback_media.append((_sm[0], _sm[1]))
+                                            else:
+                                                await send_live_media_via_client_content(
+                                                    session, _sm[0], _sm[1], tag="YANDEX-WS"
+                                                )
+                                            function_responses.append(fr)
+                                        else:
+                                            function_responses.append(types.FunctionResponse(
+                                                name=fc.name,
+                                                id=fc.id,
+                                                response=tool_res,
+                                            ))
+                                    try:
+                                        await session.send_tool_response(function_responses=function_responses)
+                                    except Exception as e_tr:
+                                        if station_fallback_media:
+                                            logger.warning(f"[YANDEX-WS] FunctionResponse.parts rejected ({e_tr}), falling back to send_client_content")
+                                            for _f_list, _r_list in station_fallback_media:
+                                                await send_live_media_via_client_content(session, _f_list, _r_list, tag="YANDEX-WS")
+                                            plain_resps = [
+                                                types.FunctionResponse(id=fr.id, name=fr.name, response=fr.response)
+                                                for fr in function_responses
+                                            ]
+                                            await session.send_tool_response(function_responses=plain_resps)
+                                        else:
+                                            raise
                                     waiting_for_tool_reply = True
 
                                     # Тихое подтверждение earcon для громкости и простого УД — сразу закрываем сессию (без follow-up)
@@ -2947,29 +2968,16 @@ async def handle_watch_client(websocket, client_mac: str, reg_data: dict):
                                     if msg:
                                         await _send_json({"type": "tool_call", "name": "progress", "label": msg})
 
+                                watch_media_holder = {"data": None}
+                                watch_fallback_media = []
+
                                 async def _watch_on_media(frames_list, ref_list):
-                                    try:
-                                        async with gemini_send_lock:
-                                            for _lbl, rbytes in (ref_list or []):
-                                                if _lbl:
-                                                    await session.send_client_content(
-                                                        turns=[types.Content(role="user", parts=[types.Part.from_text(text=str(_lbl))])],
-                                                        turn_complete=False,
-                                                    )
-                                                await session.send_realtime_input(
-                                                    video=types.Blob(data=rbytes, mime_type="image/jpeg")
-                                                )
-                                            for img_b in (frames_list or []):
-                                                await session.send_realtime_input(
-                                                    video=types.Blob(data=img_b, mime_type="image/jpeg")
-                                                )
-                                        return True
-                                    except Exception as e_om:
-                                        logger.warning(f"[WATCH-WS] on_media error: {e_om}")
-                                        return False
+                                    watch_media_holder["data"] = (list(frames_list or []), list(ref_list or []))
+                                    return True
 
                                 for fc in response.tool_call.function_calls:
                                     await _send_json({"type": "tool_call", "name": fc.name})
+                                    watch_media_holder["data"] = None
                                     tool_res = await tool_executor.execute(
                                         fc.name,
                                         dict(fc.args) if fc.args else {},
@@ -2979,15 +2987,46 @@ async def handle_watch_client(websocket, client_mac: str, reg_data: dict):
                                         on_progress=_watch_progress,
                                         on_media=_watch_on_media,
                                     )
-                                    function_responses.append(types.FunctionResponse(
-                                        name=fc.name,
-                                        id=fc.id,
-                                        response=tool_res,
-                                    ))
+                                    _wm = watch_media_holder["data"]
+                                    if _wm:
+                                        fr, attached = build_function_response_with_media(
+                                            fc.id, fc.name, tool_res, _wm[0], _wm[1]
+                                        )
+                                        if attached:
+                                            logger.info(
+                                                f"[WATCH-WS] Attached {len(_wm[0])} frame(s) + {len(_wm[1])} ref(s) "
+                                                f"into FunctionResponse.parts for {fc.name}"
+                                            )
+                                            watch_fallback_media.append((_wm[0], _wm[1]))
+                                        else:
+                                            async with gemini_send_lock:
+                                                await send_live_media_via_client_content(
+                                                    session, _wm[0], _wm[1], tag="WATCH-WS"
+                                                )
+                                        function_responses.append(fr)
+                                    else:
+                                        function_responses.append(types.FunctionResponse(
+                                            name=fc.name,
+                                            id=fc.id,
+                                            response=tool_res,
+                                        ))
 
                                 if function_responses:
                                     async with gemini_send_lock:
-                                        await session.send_tool_response(function_responses=function_responses)
+                                        try:
+                                            await session.send_tool_response(function_responses=function_responses)
+                                        except Exception as e_tr:
+                                            if watch_fallback_media:
+                                                logger.warning(f"[WATCH-WS] FunctionResponse.parts rejected ({e_tr}), falling back to send_client_content")
+                                                for _f_list, _r_list in watch_fallback_media:
+                                                    await send_live_media_via_client_content(session, _f_list, _r_list, tag="WATCH-WS")
+                                                plain_resps = [
+                                                    types.FunctionResponse(id=fr.id, name=fr.name, response=fr.response)
+                                                    for fr in function_responses
+                                                ]
+                                                await session.send_tool_response(function_responses=plain_resps)
+                                            else:
+                                                raise
                                     waiting_for_tool_reply = True
                                 is_tool_pending = False
                                 continue

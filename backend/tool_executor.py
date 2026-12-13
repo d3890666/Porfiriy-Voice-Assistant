@@ -909,7 +909,7 @@ class ToolExecutor:
 
                 ref_photos: List[Tuple[str, bytes]] = []
                 ref_names: List[str] = []
-                if identify_people and question:
+                if identify_people and not (send_to_tg and not question):
                     for uname, _uid, rbytes in load_all_user_reference_photos(db_singleton, max_per_user=1):
                         ref_photos.append((f"Reference photo of resident {uname}", rbytes))
                         if uname not in ref_names:

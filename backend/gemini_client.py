@@ -15,6 +15,68 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 
+def build_function_response_with_media(
+    call_id: str,
+    call_name: str,
+    response: Any,
+    frames_list: List[bytes] | None = None,
+    ref_list: List[tuple] | None = None,
+):
+    """Формирует FunctionResponse с вложенными JPEG-кадрами в parts (если поддерживается SDK/моделью)."""
+    if (frames_list or ref_list) and hasattr(types, "FunctionResponsePart") and hasattr(types, "FunctionResponseBlob"):
+        fr_parts = []
+        order_labels = []
+        for lbl, rbytes in (ref_list or []):
+            order_labels.append(str(lbl or "Reference photo"))
+            fr_parts.append(
+                types.FunctionResponsePart(
+                    inline_data=types.FunctionResponseBlob(mime_type="image/jpeg", data=rbytes)
+                )
+            )
+        for idx, img_b in enumerate(frames_list or [], 1):
+            order_labels.append(f"Live camera snapshot #{idx}")
+            fr_parts.append(
+                types.FunctionResponsePart(
+                    inline_data=types.FunctionResponseBlob(mime_type="image/jpeg", data=img_b)
+                )
+            )
+        resp_copy = dict(response) if isinstance(response, dict) else {"result": response}
+        resp_copy["attached_images_order"] = order_labels
+        try:
+            fr = types.FunctionResponse(id=call_id, name=call_name, response=resp_copy, parts=fr_parts)
+            return fr, True
+        except Exception as e:
+            logger.debug(f"FunctionResponse.parts unsupported, will fallback: {e}")
+    return types.FunctionResponse(id=call_id, name=call_name, response=response), False
+
+
+async def send_live_media_via_client_content(
+    session: Any,
+    frames_list: List[bytes] | None = None,
+    ref_list: List[tuple] | None = None,
+    tag: str = "LIVE",
+) -> bool:
+    """Fallback: отправляет кадры и эталонные фото в Live-сессию через send_client_content (Part.from_bytes)."""
+    content_parts = []
+    for lbl, rbytes in (ref_list or []):
+        if lbl:
+            content_parts.append(types.Part.from_text(text=str(lbl)))
+        content_parts.append(types.Part.from_bytes(data=rbytes, mime_type="image/jpeg"))
+    for idx, img_b in enumerate(frames_list or [], 1):
+        content_parts.append(types.Part.from_text(text=f"Live camera snapshot #{idx}:"))
+        content_parts.append(types.Part.from_bytes(data=img_b, mime_type="image/jpeg"))
+    if content_parts:
+        await session.send_client_content(
+            turns=[types.Content(role="user", parts=content_parts)],
+            turn_complete=False,
+        )
+    logger.info(
+        f"[{tag}] Sent {len(frames_list or [])} frame(s) + {len(ref_list or [])} ref(s) "
+        f"via send_client_content (Part.from_bytes)"
+    )
+    return True
+
+
 def _json_schema_to_genai(schema_dict: Dict[str, Any], root_defs: Dict[str, Any] | None = None) -> types.Schema:
     """Конвертирует JSON Schema словарь (в т.ч. FastMCP/Pydantic anyOf/$ref) в types.Schema для FunctionDeclaration."""
     if not isinstance(schema_dict, dict):
