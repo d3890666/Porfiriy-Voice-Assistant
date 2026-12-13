@@ -134,13 +134,35 @@ class MaxUserbotPlugin(PorfiriyPlugin):
                 work_dir=os.path.dirname(sess_path),
             )
             try:
-                await client.start()
+                await client._ensure_runtime()
+                await client._app.start()
                 return await fn(client)
             finally:
                 try:
                     await client.close()
                 except Exception:
                     pass
+
+    @staticmethod
+    async def _load_all_chats(client: Any) -> List[Any]:
+        seen: Dict[int, Any] = {}
+        for c in (getattr(client, "chats", None) or []):
+            cid = int(getattr(c, "id", 0) or 0)
+            if cid:
+                seen[cid] = c
+        try:
+            fetched: List[Any] = []
+            if hasattr(client, "fetch_chats"):
+                fetched = list(await client.fetch_chats() or [])
+            elif hasattr(client, "_app") and hasattr(client._app.api.chats, "fetch_chats"):
+                fetched = list(await client._app.api.chats.fetch_chats() or [])
+            for c in fetched:
+                cid = int(getattr(c, "id", 0) or 0)
+                if cid and cid not in seen:
+                    seen[cid] = c
+        except Exception as e_fc:
+            logger.debug(f"[MAX] fetch_chats skipped: {e_fc}")
+        return list(seen.values())
 
     @staticmethod
     def _chat_title(c: Any) -> str:
@@ -221,7 +243,8 @@ class MaxUserbotPlugin(PorfiriyPlugin):
                     auth_flow=QrAuthFlow(_TgQrHandler()),
                 )
                 try:
-                    await client.start()
+                    await client._ensure_runtime()
+                    await client._app.start()
                     tg_prov = db.get_provider("builtin.telegram_bot", mask_secrets=False)
                     if tg_prov and tg_prov.get("enabled"):
                         await TelegramBotPlugin.send_message(
@@ -256,9 +279,7 @@ class MaxUserbotPlugin(PorfiriyPlugin):
                 limit = max(1, min(60, int(args.get("limit") or 25)))
 
                 async def _job(client: Any) -> List[Dict[str, Any]]:
-                    chats = list(getattr(client, "chats", None) or [])
-                    if not chats and hasattr(client, "fetch_chats"):
-                        chats = list(await client.fetch_chats() or [])
+                    chats = await self._load_all_chats(client)
                     return [
                         {
                             "id": int(getattr(c, "id", 0) or 0),
@@ -278,9 +299,7 @@ class MaxUserbotPlugin(PorfiriyPlugin):
                     return {"status": "error", "error": "Укажите название или ID чата MAX."}
 
                 async def _job(client: Any) -> Dict[str, Any]:
-                    chats = list(getattr(client, "chats", None) or [])
-                    if not chats and hasattr(client, "fetch_chats"):
-                        chats = list(await client.fetch_chats() or [])
+                    chats = await self._load_all_chats(client)
                     target_chat = None
                     if chat_q.lstrip("-").isdigit():
                         cid = int(chat_q)
@@ -311,9 +330,7 @@ class MaxUserbotPlugin(PorfiriyPlugin):
                     return {"status": "error", "error": "Укажите поисковый запрос."}
 
                 async def _job(client: Any) -> Dict[str, Any]:
-                    chats = list(getattr(client, "chats", None) or [])
-                    if not chats and hasattr(client, "fetch_chats"):
-                        chats = list(await client.fetch_chats() or [])
+                    chats = await self._load_all_chats(client)
                     if chat_q:
                         ql = chat_q.lower()
                         scan = [c for c in chats if ql in self._chat_title(c).lower() or str(getattr(c, "id", "")) == chat_q][:3]
