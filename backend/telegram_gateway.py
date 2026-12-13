@@ -28,6 +28,7 @@ except ImportError:
     GeminiProxyClient = None
 from prompt_builder import build_live_history_turns, build_system_prompt, format_dialogue_context_block
 from text_formatter import format_reply_text
+from tg_actions import action_manager
 from tg_approvals import approval_manager
 
 logger = logging.getLogger("tg_gateway")
@@ -191,6 +192,8 @@ class TelegramBotGateway:
                                 cb_data = str(cb.get("data") or "")
                                 if cb_data.startswith(("menu:", "sched:")):
                                     asyncio.create_task(self._handle_menu_callback(bot_token, cb))
+                                elif cb_data.startswith("act:"):
+                                    asyncio.create_task(action_manager.handle_callback(bot_token, cb, ha_api=self.ha_api))
                                 else:
                                     asyncio.create_task(approval_manager.handle_callback(bot_token, cb))
 

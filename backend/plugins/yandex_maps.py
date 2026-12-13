@@ -485,6 +485,22 @@ class YandexMapsPlugin(PorfiriyPlugin):
                     from plugins.telegram_bot import TelegramBotPlugin
                 tg_prov = db.get_provider("builtin.telegram_bot", mask_secrets=False)
                 if tg_prov and tg_prov.get("enabled"):
+                    ym_kb = None
+                    try:
+                        try:
+                            from ..tg_actions import action_manager
+                        except ImportError:
+                            from tg_actions import action_manager
+                        top_p = places[0] if places else {}
+                        ym_title = str(top_p.get("name") or top_p.get("address") or "Адрес").strip()[:100]
+                        ym_content = f"{ym_title} — {top_p.get('address') or ''} {top_p.get('url') or ''}".strip()
+                        ym_kb = action_manager.build_keyboard(
+                            [[{"text": "📌 Сохранить в память", "action_type": "save_memory", "payload": {"title": ym_title, "content": ym_content}}]],
+                            chat_id=tg_target,
+                            db=db,
+                        )
+                    except Exception:
+                        pass
                     tg_res = await TelegramBotPlugin.send_message(
                         db=db,
                         provider=tg_prov,
@@ -493,6 +509,7 @@ class YandexMapsPlugin(PorfiriyPlugin):
                         text=card_html,
                         parse_mode="HTML",
                         disable_web_page_preview=True,
+                        reply_markup=ym_kb,
                     )
                     tg_sent = (tg_res.get("status") == "ok")
                     tg_chat_id = str(tg_res.get("chat_id") or "")

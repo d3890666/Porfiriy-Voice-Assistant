@@ -493,9 +493,43 @@ class PluginRegistry:
                             if card_html.endswith("```"):
                                 card_html = card_html[:-3].strip()
 
+                        import re as _re
+                        plain_summary = _re.sub(r"<[^>]+>", "", card_html)
                         tg_target = mac[3:] if mac.startswith("tg_") and len(mac) > 3 else "family"
                         tg_sent = False
                         tg_dest_label = "этот Telegram-чат" if mac.startswith("tg_") else "общий семейный Telegram-чат"
+                        card_kb = None
+                        try:
+                            try:
+                                from .tg_actions import action_manager
+                            except ImportError:
+                                from tg_actions import action_manager
+                            card_kb = action_manager.build_keyboard(
+                                [[
+                                    {
+                                        "text": "🔔 Следить за ценой",
+                                        "action_type": "watch_price",
+                                        "payload": {
+                                            "query": user_q or tool_name,
+                                            "is_cian": is_cian_tool,
+                                            "summary": plain_summary[:500],
+                                        },
+                                    },
+                                    {
+                                        "text": "📌 В память",
+                                        "action_type": "save_memory",
+                                        "payload": {
+                                            "title": (user_q or tool_name)[:100],
+                                            "content": plain_summary[:600],
+                                        },
+                                    },
+                                ]],
+                                owner_user_id=speaker or "family",
+                                chat_id=tg_target,
+                                db=self.db,
+                            )
+                        except Exception as kb_ex:
+                            logger.warning(f"Failed to build marketplace action keyboard: {kb_ex}")
                         try:
                             try:
                                 from .plugins.telegram_bot import TelegramBotPlugin
@@ -511,15 +545,13 @@ class PluginRegistry:
                                     text=card_html,
                                     parse_mode="HTML",
                                     disable_web_page_preview=True,
+                                    reply_markup=card_kb,
                                 )
                                 tg_sent = tg_res.get("status") == "ok"
                                 if not tg_sent:
                                     logger.warning(f"Marketplace Telegram card send failed ({tg_target}): {tg_res.get('error')}")
                         except Exception as tg_ex:
                             logger.warning(f"Marketplace Telegram card send exception: {tg_ex}")
-
-                        import re as _re
-                        plain_summary = _re.sub(r"<[^>]+>", "", card_html)
                         try:
                             self.db.save_rich_result(
                                 kind="marketplace",

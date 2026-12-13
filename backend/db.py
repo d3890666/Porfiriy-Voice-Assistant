@@ -267,6 +267,18 @@ class PorfiriyDB:
                         created_at TEXT NOT NULL
                     );
 
+                    CREATE TABLE IF NOT EXISTS tg_card_actions (
+                        id TEXT PRIMARY KEY,
+                        action_type TEXT NOT NULL,
+                        payload_json TEXT NOT NULL,
+                        owner_user_id TEXT DEFAULT 'family',
+                        chat_id TEXT DEFAULT '',
+                        status TEXT DEFAULT 'active',
+                        created_at TEXT NOT NULL,
+                        expires_at TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_tg_card_actions_exp ON tg_card_actions(expires_at);
+
                     CREATE TABLE IF NOT EXISTS dialogue_messages (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
                         channel TEXT NOT NULL,
@@ -2127,6 +2139,107 @@ class PorfiriyDB:
                 )
                 conn.commit()
                 return int(cur.lastrowid) if cur.lastrowid is not None else None
+            finally:
+                conn.close()
+
+    def create_tg_card_action(
+        self,
+        *,
+        action_id: str,
+        action_type: str,
+        payload: Dict[str, Any],
+        owner_user_id: str = "family",
+        chat_id: str = "",
+        ttl_hours: int = 72,
+    ) -> Dict[str, Any]:
+        now_dt = datetime.datetime.now(datetime.timezone.utc)
+        now = now_dt.replace(microsecond=0).isoformat()
+        exp = (now_dt + datetime.timedelta(hours=max(1, int(ttl_hours or 72)))).replace(microsecond=0).isoformat()
+        payload_str = json.dumps(payload or {}, ensure_ascii=False)
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("DELETE FROM tg_card_actions WHERE expires_at < ?", (now,))
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO tg_card_actions
+                    (id, action_type, payload_json, owner_user_id, chat_id, status, created_at, expires_at)
+                    VALUES (?, ?, ?, ?, ?, 'active', ?, ?)
+                    """,
+                    (
+                        str(action_id).strip(),
+                        str(action_type).strip(),
+                        payload_str,
+                        (owner_user_id or "family").strip(),
+                        str(chat_id or "").strip(),
+                        now,
+                        exp,
+                    ),
+                )
+                conn.commit()
+                return {
+                    "id": str(action_id).strip(),
+                    "action_type": str(action_type).strip(),
+                    "payload": payload or {},
+                    "owner_user_id": (owner_user_id or "family").strip(),
+                    "chat_id": str(chat_id or "").strip(),
+                    "status": "active",
+                    "created_at": now,
+                    "expires_at": exp,
+                }
+            finally:
+                conn.close()
+
+    def get_tg_card_action(self, action_id: str) -> Optional[Dict[str, Any]]:
+        clean_id = (action_id or "").strip()
+        if not clean_id:
+            return None
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute("SELECT * FROM tg_card_actions WHERE id = ?", (clean_id,)).fetchone()
+                if not row:
+                    return None
+                try:
+                    payload = json.loads(row["payload_json"] or "{}")
+                    if not isinstance(payload, dict):
+                        payload = {}
+                except Exception:
+                    payload = {}
+                return {
+                    "id": row["id"],
+                    "action_type": row["action_type"],
+                    "payload": payload,
+                    "owner_user_id": row["owner_user_id"],
+                    "chat_id": row["chat_id"],
+                    "status": row["status"],
+                    "created_at": row["created_at"],
+                    "expires_at": row["expires_at"],
+                }
+            finally:
+                conn.close()
+
+    def mark_tg_card_action_done(self, action_id: str) -> bool:
+        clean_id = (action_id or "").strip()
+        if not clean_id:
+            return False
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.execute("UPDATE tg_card_actions SET status = 'done' WHERE id = ?", (clean_id,))
+                conn.commit()
+                return cur.rowcount > 0
+            finally:
+                conn.close()
+
+    def cleanup_expired_tg_card_actions(self) -> int:
+        now = _now_iso()
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.execute("DELETE FROM tg_card_actions WHERE expires_at < ?", (now,))
+                conn.commit()
+                return int(cur.rowcount or 0)
             finally:
                 conn.close()
 

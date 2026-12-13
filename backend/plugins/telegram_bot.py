@@ -126,6 +126,7 @@ class TelegramBotPlugin(PorfiriyPlugin):
         parse_mode: str = "",
         disable_web_page_preview: bool = False,
         disable_notification: bool = False,
+        reply_markup: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         if not provider:
             return {"status": "error", "error": "Провайдер builtin.telegram_bot не найден в БД"}
@@ -160,6 +161,8 @@ class TelegramBotPlugin(PorfiriyPlugin):
                 payload["disable_web_page_preview"] = True
             if disable_notification:
                 payload["disable_notification"] = True
+            if reply_markup:
+                payload["reply_markup"] = reply_markup
             async with aiohttp.ClientSession() as session:
                 async with session.post(url, json=payload, timeout=aiohttp.ClientTimeout(total=15)) as resp:
                     body = await resp.json(content_type=None)
@@ -175,9 +178,16 @@ class TelegramBotPlugin(PorfiriyPlugin):
                     # Если Telegram отклонил HTML-разметку — повторяем обычным текстом без тегов
                     if parse_mode and resp.status == 400:
                         plain_fallback = re.sub(r"<[^>]+>", "", full_text)[:4090]
+                        fb_payload: Dict[str, Any] = {
+                            "chat_id": chat_id,
+                            "text": plain_fallback,
+                            "disable_web_page_preview": disable_web_page_preview,
+                        }
+                        if reply_markup:
+                            fb_payload["reply_markup"] = reply_markup
                         async with session.post(
                             url,
-                            json={"chat_id": chat_id, "text": plain_fallback, "disable_web_page_preview": disable_web_page_preview},
+                            json=fb_payload,
                             timeout=aiohttp.ClientTimeout(total=15),
                         ) as resp2:
                             body2 = await resp2.json(content_type=None)
