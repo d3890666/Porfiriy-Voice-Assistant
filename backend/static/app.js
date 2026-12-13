@@ -179,7 +179,7 @@ function stepDeviceRange(btn, mac, key, delta, min, max, decimals, suffix) {
   const clamped = Math.min(max, Math.max(min, raw));
   const nextVal = decimals > 0 ? parseFloat(clamped.toFixed(decimals)) : Math.round(clamped);
   inp.value = nextVal;
-  const valSpan = row.querySelector('.slider-val');
+  const valSpan = row.querySelector('.slider-val') || (row.parentElement ? row.parentElement.querySelector('.slider-val') : null);
   if (valSpan) {
     valSpan.textContent = suffix === '%'
       ? Math.round(nextVal * 100) + '%'
@@ -601,23 +601,31 @@ function _renderDevicesGridInner() {
                       <span>🛡️ Voiceprint-отсечка чужого голоса (ТВ)</span>
                     </label>
                   </div>
-                  <div class="slider-row" title="Насколько громче фона ТВ должен быть голос, чтобы продлевать запись (по умолч. +3.5 дБ)">
-                    <span>📈 Запас над фоном (SNR):</span>
-                    <button type="button" class="stepper-btn" onclick="stepDeviceRange(this, '${dev.mac}', 'eos_snr_margin_db', -0.5, 1.0, 12.0, 1, ' дБ')">−</button>
-                    <input type="range" min="1.0" max="12.0" step="0.5" value="${eosSnrMarginDb}"
-                      oninput="this.parentElement.querySelector('.slider-val').innerText = parseFloat(this.value).toFixed(1) + ' дБ'"
-                      onchange="stageDeviceConfig('${dev.mac}', 'eos_snr_margin_db', parseFloat(this.value))">
-                    <button type="button" class="stepper-btn" onclick="stepDeviceRange(this, '${dev.mac}', 'eos_snr_margin_db', 0.5, 1.0, 12.0, 1, ' дБ')">+</button>
-                    <span class="slider-val" style="min-width: 48px; font-family: monospace; font-size: 12px; font-weight: 600;">${eosSnrMarginDb.toFixed(1)} дБ</span>
+                  <div title="Насколько громче фона ТВ должен быть голос, чтобы продлевать запись (по умолч. +3.5 дБ)">
+                    <div style="display:flex; justify-content:space-between; align-items:center; font-size:12px; margin-bottom:4px;">
+                      <span>📈 Запас над фоном (SNR):</span>
+                      <strong class="slider-val" style="font-family:monospace; font-size:12px;">${eosSnrMarginDb.toFixed(1)} дБ</strong>
+                    </div>
+                    <div class="slider-row" style="flex-wrap:nowrap; gap:8px;">
+                      <button type="button" class="stepper-btn" onclick="stepDeviceRange(this, '${dev.mac}', 'eos_snr_margin_db', -0.5, 1.0, 12.0, 1, ' дБ')">−</button>
+                      <input type="range" min="1.0" max="12.0" step="0.5" value="${eosSnrMarginDb}" style="flex:1; min-width:0;"
+                        oninput="this.closest('.slider-row').parentElement.querySelector('.slider-val').innerText = parseFloat(this.value).toFixed(1) + ' дБ'"
+                        onchange="stageDeviceConfig('${dev.mac}', 'eos_snr_margin_db', parseFloat(this.value))">
+                      <button type="button" class="stepper-btn" onclick="stepDeviceRange(this, '${dev.mac}', 'eos_snr_margin_db', 0.5, 1.0, 12.0, 1, ' дБ')">+</button>
+                    </div>
                   </div>
-                  <div class="slider-row" title="Порог вероятности речи Silero VAD для удержания записи открытой (по умолч. 0.35; выше = меньше залипаний на ТВ)">
-                    <span>🎚️ Порог удержания VAD:</span>
-                    <button type="button" class="stepper-btn" onclick="stepDeviceRange(this, '${dev.mac}', 'eos_vad_keep_threshold', -0.05, 0.35, 0.85, 2, '')">−</button>
-                    <input type="range" min="0.35" max="0.85" step="0.05" value="${eosVadKeepThr}"
-                      oninput="this.parentElement.querySelector('.slider-val').innerText = parseFloat(this.value).toFixed(2)"
-                      onchange="stageDeviceConfig('${dev.mac}', 'eos_vad_keep_threshold', parseFloat(this.value))">
-                    <button type="button" class="stepper-btn" onclick="stepDeviceRange(this, '${dev.mac}', 'eos_vad_keep_threshold', 0.05, 0.35, 0.85, 2, '')">+</button>
-                    <span class="slider-val" style="min-width: 40px; font-family: monospace; font-size: 12px; font-weight: 600;">${eosVadKeepThr.toFixed(2)}</span>
+                  <div title="Порог вероятности речи Silero VAD для удержания записи открытой (по умолч. 0.35; выше = меньше залипаний на ТВ)">
+                    <div style="display:flex; justify-content:space-between; align-items:center; font-size:12px; margin-bottom:4px;">
+                      <span>🎚️ Порог удержания VAD:</span>
+                      <strong class="slider-val" style="font-family:monospace; font-size:12px;">${eosVadKeepThr.toFixed(2)}</strong>
+                    </div>
+                    <div class="slider-row" style="flex-wrap:nowrap; gap:8px;">
+                      <button type="button" class="stepper-btn" onclick="stepDeviceRange(this, '${dev.mac}', 'eos_vad_keep_threshold', -0.05, 0.35, 0.85, 2, '')">−</button>
+                      <input type="range" min="0.35" max="0.85" step="0.05" value="${eosVadKeepThr}" style="flex:1; min-width:0;"
+                        oninput="this.closest('.slider-row').parentElement.querySelector('.slider-val').innerText = parseFloat(this.value).toFixed(2)"
+                        onchange="stageDeviceConfig('${dev.mac}', 'eos_vad_keep_threshold', parseFloat(this.value))">
+                      <button type="button" class="stepper-btn" onclick="stepDeviceRange(this, '${dev.mac}', 'eos_vad_keep_threshold', 0.05, 0.35, 0.85, 2, '')">+</button>
+                    </div>
                   </div>
                 </div>
               </div>
