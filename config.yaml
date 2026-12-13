@@ -1,6 +1,6 @@
 name: "Porfiriy Voice Assistant"
 description: "Voice Assistant proxy bridge for Gemini Live API and Home Assistant Assist Pipeline"
-version: "0.0.310"
+version: "0.0.311"
 
 slug: "porfiriy_voice_assistant"
 init: false
