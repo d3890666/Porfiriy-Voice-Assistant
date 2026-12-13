@@ -5,6 +5,8 @@ import datetime
 import io
 import logging
 import os
+import struct
+import zlib
 from typing import Any, Callable, Dict, List, Optional
 
 import aiohttp
@@ -25,6 +27,28 @@ MAX_SESSIONS_DIR = (
     if os.path.exists("/data")
     else os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "max_sessions")
 )
+
+
+def _render_qr_png(qr_link: str, scale: int = 10) -> bytes:
+    """Генерирует 8-битный grayscale PNG с QR-кодом на чистом Python (без зависимости от Pillow)."""
+    import qrcode
+    qr = qrcode.QRCode(border=4)
+    qr.add_data(qr_link)
+    qr.make(fit=True)
+    matrix = qr.get_matrix()
+    size = len(matrix) * scale
+    raw_rows = bytearray()
+    for row in matrix:
+        line = b"".join((b"\x00" if cell else b"\xff") * scale for cell in row)
+        for _ in range(scale):
+            raw_rows.append(0)
+            raw_rows.extend(line)
+
+    def _chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    ihdr = struct.pack(">IIBBBBB", size, size, 8, 0, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", zlib.compress(bytes(raw_rows))) + _chunk(b"IEND", b"")
 
 
 class MaxUserbotPlugin(PorfiriyPlugin):
@@ -140,11 +164,8 @@ class MaxUserbotPlugin(PorfiriyPlugin):
 
     @classmethod
     async def _send_qr_photo_to_tg(cls, db: Any, target: str, qr_link: str) -> None:
-        import qrcode
-        img = qrcode.make(qr_link)
-        buf = io.BytesIO()
-        img.save(buf, format="PNG")
-        png_bytes = buf.getvalue()
+        png_bytes = _render_qr_png(qr_link, scale=10)
+        logger.info(f"[MAX] Rendered QR PNG ({len(png_bytes)} bytes) for target={target}")
 
         prov = db.get_provider("builtin.telegram_bot", mask_secrets=False) or {}
         bot_token = str((prov.get("config") or {}).get("bot_token") or "").strip()
@@ -161,11 +182,16 @@ class MaxUserbotPlugin(PorfiriyPlugin):
             "📱 Отсканируй QR-код в приложении MAX:\nНастройки → Устройства → Подключить устройство",
         )
         async with aiohttp.ClientSession() as sess:
-            await sess.post(
+            async with sess.post(
                 f"https://api.telegram.org/bot{bot_token}/sendPhoto",
                 data=form,
                 timeout=aiohttp.ClientTimeout(total=20),
-            )
+            ) as resp:
+                body = await resp.text()
+                if resp.status == 200:
+                    logger.info(f"[MAX] QR photo sent OK to chat_id={chat_id}")
+                else:
+                    logger.warning(f"[MAX] QR sendPhoto failed HTTP {resp.status}: {body[:250]}")
 
     async def execute_tool(self, tool_name: str, args: Dict[str, Any], ctx: Dict[str, Any]) -> Dict[str, Any]:
         db = ctx.get("db")
@@ -174,7 +200,7 @@ class MaxUserbotPlugin(PorfiriyPlugin):
 
         if tool_name == "max_start_qr_auth":
             if self._auth_task and not self._auth_task.done():
-                return {"status": "ok", "message": "QR-авторизация MAX уже запущена, проверь Telegram."}
+                self._auth_task.cancel()
 
             try:
                 from pymax import QrAuthFlow, QrHandler, WebClient
