@@ -8,6 +8,7 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -30,10 +31,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         controller = PorfiriyController(
             context = this,
             onInstallApkReady = { apkFile -> launchApkInstaller(apkFile) },
+            onAutoDismiss = { if (!showSettingsState.value) finish() },
         )
 
         val hasMic = ContextCompat.checkSelfPermission(
@@ -53,6 +54,21 @@ class MainActivity : ComponentActivity() {
                 val uiState by controller.uiState.collectAsState()
                 val settings by controller.settingsStore.settings.collectAsState()
                 var showSettings by remember { showSettingsState }
+
+                LaunchedEffect(uiState.phase, showSettings) {
+                    val keepOn = !showSettings && (
+                        uiState.phase == WatchUiPhase.CONNECTING ||
+                            uiState.phase == WatchUiPhase.LISTENING ||
+                            uiState.phase == WatchUiPhase.THINKING ||
+                            uiState.phase == WatchUiPhase.RESPONDING ||
+                            uiState.phase == WatchUiPhase.UPDATING
+                        )
+                    if (keepOn) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
+                }
 
                 if (showSettings) {
                     SettingsScreen(
@@ -88,6 +104,7 @@ class MainActivity : ComponentActivity() {
                             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         },
                         onOpenSettings = {
+                            controller.cancelAutoDismiss()
                             controller.closeSession()
                             showSettings = true
                         },
@@ -115,6 +132,13 @@ class MainActivity : ComponentActivity() {
         } else {
             controller.onPermissionUpdated(false, autoStart = false)
             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        if (::controller.isInitialized && !showSettingsState.value) {
+            controller.notifyUserInteraction()
         }
     }
 

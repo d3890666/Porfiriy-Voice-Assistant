@@ -7,8 +7,10 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -60,6 +62,7 @@ data class WatchUiState(
 class PorfiriyController(
     context: Context,
     private val onInstallApkReady: (File) -> Unit = {},
+    private val onAutoDismiss: () -> Unit = {},
 ) {
     private val appContext = context.applicationContext
     val settingsStore = SettingsStore(appContext)
@@ -80,6 +83,8 @@ class PorfiriyController(
     private var hasAudioPermission = false
     private var wasBackgrounded = false
     private val speechChunksCount = AtomicInteger(0)
+    private var autoDismissJob: Job? = null
+    private var pendingBgDisconnectJob: Job? = null
 
     init {
         scope.launch {
@@ -96,7 +101,35 @@ class PorfiriyController(
         }
     }
 
+    fun cancelAutoDismiss() {
+        autoDismissJob?.cancel()
+        autoDismissJob = null
+    }
+
+    fun notifyUserInteraction() {
+        when (_uiState.value.phase) {
+            WatchUiPhase.DONE -> scheduleAutoDismiss(12_000L)
+            WatchUiPhase.IDLE, WatchUiPhase.ERROR -> scheduleAutoDismiss(6_000L)
+            else -> {}
+        }
+    }
+
+    private fun scheduleAutoDismiss(delayMs: Long) {
+        autoDismissJob?.cancel()
+        autoDismissJob = scope.launch {
+            delay(delayMs)
+            val ph = _uiState.value.phase
+            if (ph == WatchUiPhase.DONE || ph == WatchUiPhase.IDLE || ph == WatchUiPhase.ERROR) {
+                closeSession()
+                onAutoDismiss()
+            }
+        }
+    }
+
     fun startFreshSession() {
+        cancelAutoDismiss()
+        pendingBgDisconnectJob?.cancel()
+        pendingBgDisconnectJob = null
         if (!hasAudioPermission) {
             _uiState.update { it.copy(phase = WatchUiPhase.PERMISSION_NEEDED, statusText = "Нужен микрофон") }
             return
@@ -137,6 +170,7 @@ class PorfiriyController(
                 )
             }
             hapticTick()
+            scheduleAutoDismiss(6_000L)
             return
         }
         wsClient.sendEndOfSpeech()
@@ -157,9 +191,13 @@ class PorfiriyController(
             )
         }
         hapticTick()
+        scheduleAutoDismiss(6_000L)
     }
 
     fun continueDialogue() {
+        cancelAutoDismiss()
+        pendingBgDisconnectJob?.cancel()
+        pendingBgDisconnectJob = null
         if (!hasAudioPermission) return
         if (!wsClient.isConnected()) {
             startFreshSession()
@@ -269,12 +307,22 @@ class PorfiriyController(
     fun onBackgrounded() {
         wasBackgrounded = true
         mic.stop()
-        if (_uiState.value.phase != WatchUiPhase.UPDATING) {
+        cancelAutoDismiss()
+        val ph = _uiState.value.phase
+        if (ph == WatchUiPhase.THINKING || ph == WatchUiPhase.RESPONDING) {
+            pendingBgDisconnectJob?.cancel()
+            pendingBgDisconnectJob = scope.launch {
+                delay(12_000L)
+                wsClient.disconnect()
+            }
+        } else if (ph != WatchUiPhase.UPDATING) {
             wsClient.disconnect()
         }
     }
 
     fun onForegrounded(isInSettings: Boolean) {
+        pendingBgDisconnectJob?.cancel()
+        pendingBgDisconnectJob = null
         if (!wasBackgrounded) return
         wasBackgrounded = false
         if (isInSettings || !hasAudioPermission) return
@@ -287,6 +335,9 @@ class PorfiriyController(
     }
 
     fun closeSession() {
+        cancelAutoDismiss()
+        pendingBgDisconnectJob?.cancel()
+        pendingBgDisconnectJob = null
         mic.stop()
         wsClient.disconnect()
     }
@@ -385,8 +436,10 @@ class PorfiriyController(
             }
             is WatchWsEvent.TurnComplete -> {
                 mic.stop()
+                var finalTxtOut = ""
                 _uiState.update { st ->
                     val finalTxt = ev.fullText.ifBlank { st.replyText }.ifBlank { "Готово." }
+                    finalTxtOut = finalTxt
                     st.copy(
                         phase = WatchUiPhase.DONE,
                         rms = 0f,
@@ -395,6 +448,15 @@ class PorfiriyController(
                     )
                 }
                 hapticDouble()
+                if (wasBackgrounded) {
+                    pendingBgDisconnectJob?.cancel()
+                    pendingBgDisconnectJob = null
+                    wsClient.disconnect()
+                    onAutoDismiss()
+                } else {
+                    val delayMs = if (finalTxtOut.length <= 45) 4_500L else 12_000L
+                    scheduleAutoDismiss(delayMs)
+                }
             }
             is WatchWsEvent.TgSent -> {
                 if (ev.ok) {
@@ -429,6 +491,7 @@ class PorfiriyController(
                         statusText = "Ошибка",
                     )
                 }
+                scheduleAutoDismiss(6_000L)
             }
             WatchWsEvent.Disconnected -> {
                 val cur = _uiState.value.phase
@@ -437,6 +500,7 @@ class PorfiriyController(
                     _uiState.update {
                         it.copy(phase = WatchUiPhase.IDLE, rms = 0f, statusText = "Нажмите 🎤")
                     }
+                    scheduleAutoDismiss(6_000L)
                 }
             }
         }
