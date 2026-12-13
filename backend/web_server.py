@@ -202,6 +202,7 @@ class WebServer:
         self.app.router.add_post("/api/providers/builtin.kinowatch/auth/poll", self.handle_kinowatch_auth_poll)
         self.app.router.add_post("/api/providers/builtin.kinowatch/folders", self.handle_kinowatch_folders)
         self.app.router.add_post("/api/providers/builtin.yandex_maps/test", self.handle_test_yandex_maps)
+        self.app.router.add_post("/api/providers/builtin.homelab/test", self.handle_test_homelab)
         self.app.router.add_post("/api/providers/{provider_id}/accounts", self.handle_save_provider_account)
         self.app.router.add_delete("/api/providers/accounts/{account_id}", self.handle_delete_provider_account)
         self.app.router.add_delete("/api/providers/{provider_id}", self.handle_delete_provider)
@@ -1956,6 +1957,44 @@ class WebServer:
     async def handle_test_yandex_maps(self, request):
         res = await YandexMapsPlugin.test_connection(db_singleton)
         return web.json_response(res, status=200 if res.get("success") else 400)
+
+    async def handle_test_homelab(self, request):
+        try:
+            data = await request.json()
+        except Exception:
+            data = {}
+        data = data or {}
+        add_domain = bool(data.get("add_speedtest_domain", False))
+        send_tg = bool(data.get("send_to_telegram", True))
+        target = str(data.get("target") or "denis").strip() or "denis"
+
+        keenetic_res = None
+        if add_domain:
+            try:
+                from plugins.keenetic import KeeneticPlugin
+            except ImportError:
+                from .plugins.keenetic import KeeneticPlugin
+            k_prov = db_singleton.get_provider("builtin.keenetic", mask_secrets=False)
+            if k_prov and k_prov.get("enabled"):
+                keenetic_res = await KeeneticPlugin().execute_tool(
+                    "keenetic_add_domains",
+                    {"domains": ["speed.cloudflare.com"], "group": "domain-list12"},
+                    {"db": db_singleton, "provider": k_prov, "ha_api": self.ha_api},
+                )
+                await asyncio.sleep(2.0)
+
+        try:
+            from plugins.homelab import HomelabPlugin
+        except ImportError:
+            from .plugins.homelab import HomelabPlugin
+        diag = await HomelabPlugin()._diagnose_internet(
+            db_singleton,
+            with_speedtest=True,
+            send_to_telegram=send_tg,
+            ha_api=self.ha_api,
+            target=target,
+        )
+        return web.json_response({"success": True, "keenetic": keenetic_res, "diagnose": diag})
 
     async def handle_test_big_model(self, request):
         try:

@@ -83,10 +83,22 @@ class HomelabPlugin(PorfiriyPlugin):
             {
                 "name": "homelab_diagnose_internet",
                 "description": (
-                    "Пошаговая диагностика сети: DNS -> внешний HTTPS -> Google Gemini API -> Serper -> локальный MCP на ПК. "
-                    "Выявляет, на каком именно звене проблема."
+                    "Пошаговая диагностика сети: DNS -> внешний HTTPS -> Google Gemini API -> Serper -> локальный MCP "
+                    "+ короткий speedtest через speed.cloudflare.com. Честно выявляет высокий пинг и низкую скорость."
                 ),
-                "parameters": {"type": "object", "properties": {}},
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "with_speedtest": {
+                            "type": "boolean",
+                            "description": "Выполнить короткий замер скорости (5 МБ) через speed.cloudflare.com (по умолчанию true).",
+                        },
+                        "send_to_telegram": {
+                            "type": "boolean",
+                            "description": "Отправить подробный HTML-отчёт в Telegram (по умолчанию false).",
+                        },
+                    },
+                },
             },
             {
                 "name": "homelab_investigate",
@@ -244,7 +256,15 @@ class HomelabPlugin(PorfiriyPlugin):
 
         return out
 
-    async def _diagnose_internet(self, db: Any) -> Dict[str, Any]:
+    async def _diagnose_internet(
+        self,
+        db: Any,
+        *,
+        with_speedtest: bool = True,
+        send_to_telegram: bool = False,
+        ha_api: Any = None,
+        target: str = "denis",
+    ) -> Dict[str, Any]:
         checks: Dict[str, Any] = {}
         loop = asyncio.get_running_loop()
 
@@ -277,6 +297,59 @@ class HomelabPlugin(PorfiriyPlugin):
             if p.hostname:
                 checks["local_mcp"] = await _tcp_probe(p.hostname, p.port or (443 if p.scheme == "https" else 80), 2.5)
 
+        # 5. Short Western Speedtest via Cloudflare (5 MB)
+        if with_speedtest:
+            st_res: Dict[str, Any] = {"ok": False}
+            try:
+                async with aiohttp.ClientSession() as sess:
+                    t_st = time.monotonic()
+                    total_bytes = 0
+                    async with sess.get(
+                        "https://speed.cloudflare.com/__down?bytes=5000000",
+                        timeout=aiohttp.ClientTimeout(total=12.0),
+                    ) as resp:
+                        if resp.status == 200:
+                            async for chunk in resp.content.iter_chunked(65536):
+                                total_bytes += len(chunk)
+                            elapsed = max(0.05, time.monotonic() - t_st)
+                            mbps = round((total_bytes * 8) / (elapsed * 1_000_000), 1)
+                            st_res = {
+                                "ok": True,
+                                "download_mbps": mbps,
+                                "bytes": total_bytes,
+                                "elapsed_ms": int(elapsed * 1000),
+                            }
+                        else:
+                            st_res["error"] = f"HTTP {resp.status}"
+                    try:
+                        async with sess.get("https://speed.cloudflare.com/meta", timeout=aiohttp.ClientTimeout(total=3.0)) as mresp:
+                            if mresp.status == 200:
+                                meta = await mresp.json(content_type=None)
+                                if isinstance(meta, dict):
+                                    st_res["vpn_country"] = meta.get("country") or ""
+                                    st_res["vpn_city"] = meta.get("city") or ""
+                                    st_res["vpn_org"] = meta.get("asOrganization") or ""
+                    except Exception:
+                        pass
+            except Exception as e:
+                st_res["error"] = str(e)
+            checks["speedtest"] = st_res
+
+        # Честная оценка задержек и скорости
+        degraded: List[str] = []
+        if checks["dns"]["ok"] and checks["dns"].get("latency_ms", 0) > 150:
+            degraded.append(f"медленный DNS ({checks['dns']['latency_ms']} мс)")
+        if checks["https_ext"]["ok"] and checks["https_ext"].get("latency_ms", 0) > 450:
+            degraded.append(f"высокий пинг HTTPS ({checks['https_ext']['latency_ms']} мс)")
+        if checks["gemini_api"]["ok"] and checks["gemini_api"].get("latency_ms", 0) > 250:
+            degraded.append(f"высокий пинг до Gemini API ({checks['gemini_api']['latency_ms']} мс)")
+        if with_speedtest:
+            st = checks.get("speedtest") or {}
+            if not st.get("ok"):
+                degraded.append("спидтест speed.cloudflare.com недоступен")
+            elif float(st.get("download_mbps") or 0) < 10.0:
+                degraded.append(f"низкая скорость VPN ({st.get('download_mbps')} Мбит/с)")
+
         if not checks["dns"]["ok"]:
             verdict = "Проблема с DNS (не резолвятся домены)."
         elif not checks["https_ext"]["ok"]:
@@ -285,10 +358,59 @@ class HomelabPlugin(PorfiriyPlugin):
             verdict = "Интернет есть, но недоступен Google Gemini API."
         elif "local_mcp" in checks and not checks["local_mcp"]["ok"]:
             verdict = "Внешний интернет в норме, но отвалился локальный MCP на ПК."
+        elif degraded:
+            verdict = "Интернет есть, но канал тормозит: " + "; ".join(degraded) + "."
         else:
-            verdict = "Все ключевые узлы сети и API доступны."
+            gem_ms = checks["gemini_api"].get("latency_ms", "?")
+            if with_speedtest and (checks.get("speedtest") or {}).get("ok"):
+                mbps = checks["speedtest"]["download_mbps"]
+                verdict = f"Сеть и VPN в норме (Gemini {gem_ms} мс, скорость {mbps} Мбит/с)."
+            else:
+                verdict = f"Все ключевые узлы сети и API в норме (Gemini {gem_ms} мс)."
 
-        return {"status": "ok", "checks": checks, "verdict": verdict}
+        lines = [
+            f"🌐 <b>Диагностика сети и VPN</b>",
+            f"• DNS: {'✅ ' + str(checks['dns'].get('latency_ms', 0)) + ' мс' if checks['dns']['ok'] else '❌'}",
+            f"• HTTPS (Google): {'✅ ' + str(checks['https_ext'].get('latency_ms', 0)) + ' мс' if checks['https_ext']['ok'] else '❌'}",
+            f"• Gemini API: {'✅ ' + str(checks['gemini_api'].get('latency_ms', 0)) + ' мс' if checks['gemini_api']['ok'] else '❌'}",
+            f"• Serper API: {'✅ ' + str(checks['serper_api'].get('latency_ms', 0)) + ' мс' if checks['serper_api']['ok'] else '❌'}",
+        ]
+        if "local_mcp" in checks:
+            lines.append(f"• Локальный MCP: {'✅ ' + str(checks['local_mcp'].get('latency_ms', 0)) + ' мс' if checks['local_mcp']['ok'] else '❌'}")
+        if with_speedtest:
+            st = checks["speedtest"]
+            if st.get("ok"):
+                loc = ", ".join(x for x in (st.get("vpn_country"), st.get("vpn_city"), st.get("vpn_org")) if x)
+                loc_str = f" ({loc})" if loc else ""
+                lines.append(f"• Speedtest (Cloudflare): <b>{st['download_mbps']} Мбит/с</b>{loc_str}")
+            else:
+                lines.append(f"• Speedtest (Cloudflare): ❌ {st.get('error', 'ошибка')}")
+        lines.append(f"\n💡 <b>Вердикт:</b> {verdict}")
+        report_html = "\n".join(lines)
+
+        tg_sent = False
+        if send_to_telegram:
+            tg_prov = db.get_provider("builtin.telegram_bot", mask_secrets=False)
+            if tg_prov and tg_prov.get("enabled"):
+                s_res = await TelegramBotPlugin.send_message(
+                    db=db,
+                    provider=tg_prov,
+                    ha_api=ha_api,
+                    target=target,
+                    text=report_html,
+                    parse_mode="HTML",
+                    disable_web_page_preview=True,
+                )
+                tg_sent = s_res.get("status") == "ok"
+
+        return {
+            "status": "ok",
+            "checks": checks,
+            "degraded": degraded,
+            "verdict": verdict,
+            "report_html": report_html,
+            "sent_to_telegram": tg_sent,
+        }
 
     async def execute_tool(self, tool_name: str, args: Dict[str, Any], ctx: Dict[str, Any]) -> Dict[str, Any]:
         db = ctx.get("db")
@@ -302,7 +424,18 @@ class HomelabPlugin(PorfiriyPlugin):
             return {"status": "ok", **data}
 
         if tool_name == "homelab_diagnose_internet":
-            return await self._diagnose_internet(db)
+            with_sp = bool(args.get("with_speedtest", True))
+            send_tg = bool(args.get("send_to_telegram", False))
+            dev = ctx.get("dev") or {}
+            mac = str(dev.get("mac") or "")
+            tg_target = mac[3:] if mac.startswith("tg_") and len(mac) > 3 else "denis"
+            return await self._diagnose_internet(
+                db,
+                with_speedtest=with_sp,
+                send_to_telegram=send_tg,
+                ha_api=ctx.get("ha_api"),
+                target=tg_target,
+            )
 
         if tool_name == "homelab_investigate":
             question = str(args.get("question") or "Проверь общее состояние и ошибки").strip()
