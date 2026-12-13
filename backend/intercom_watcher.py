@@ -452,10 +452,11 @@ class IntercomWatcher:
                 if stream_url:
                     self.stats["stream_source"] = "hls"
                     logger.info(f"[INTERCOM] Stream connected via HLS ({cam_eid})")
+                    _ha_tok = getattr(ha_api, "supervisor_token", None) or getattr(ha_api, "fallback_token", "") or ""
                     cmd = [
                         "ffmpeg", "-loglevel", "error",
                         "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "3",
-                        "-headers", f"Authorization: Bearer {ha_api.token}\r\n",
+                        "-headers", f"Authorization: Bearer {_ha_tok}\r\n",
                         "-i", stream_url,
                         "-vf", f"fps={fps},scale={YUNET_W}:{YUNET_H}:force_original_aspect_ratio=decrease,pad={YUNET_W}:{YUNET_H}:(ow-iw)/2:(oh-ih)/2",
                         "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1",
