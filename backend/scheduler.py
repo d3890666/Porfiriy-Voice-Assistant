@@ -186,6 +186,32 @@ def _is_in_quiet_hours(quiet_hours: str, now_local: Optional[datetime.datetime] 
     return cur_min >= start_min or cur_min < end_min
 
 
+def _matches_ha_trigger(trig: Dict[str, Any], new_state: str, old_state: str = "") -> Tuple[bool, bool]:
+    """Проверяет срабатывание HA-триггера (above/below или to_state/from_state). Возвращает (matches_now, is_rising_edge)."""
+    above = trig.get("above")
+    below = trig.get("below")
+    if above is not None or below is not None:
+        try:
+            val = float(new_state)
+        except (ValueError, TypeError):
+            return False, False
+        matches_now = (above is None or val > float(above)) and (below is None or val < float(below))
+        if not matches_now:
+            return False, False
+        try:
+            prev_val = float(old_state)
+            prev_matched = (above is None or prev_val > float(above)) and (below is None or prev_val < float(below))
+        except (ValueError, TypeError):
+            prev_matched = False
+        return True, not prev_matched
+
+    to_target = str(trig.get("to_state") or "").strip()
+    from_target = str(trig.get("from_state") or "").strip()
+    matches_now = bool(to_target) and (new_state == to_target)
+    is_rising_edge = matches_now and (not from_target or old_state == from_target)
+    return matches_now, is_rising_edge
+
+
 class SchedulerEngine:
     """Универсальный персистентный планировщик задач (SQLite, HA events, direct_tool + ai_prompt)."""
 
@@ -277,6 +303,9 @@ class SchedulerEngine:
                     raise ValueError("Для send_to_telegram обязательно args.text")
                 if not act["args"].get("target"):
                     act["args"]["target"] = owner_user_id or "family"
+            elif tool_name == "voice_announce":
+                if not act["args"].get("text"):
+                    raise ValueError("Для voice_announce обязательно args.text")
         else:
             if not str(act.get("prompt") or "").strip():
                 raise ValueError("Для action.type='ai_prompt' обязательно непустое поле action.prompt")
@@ -346,18 +375,63 @@ class SchedulerEngine:
         elif t_type == "ha_event":
             eid = str(trig.get("entity_id") or "").strip()
             to_st = str(trig.get("to_state") or "").strip()
+            above_v = trig.get("above")
+            below_v = trig.get("below")
             if not eid or "." not in eid:
                 raise ValueError("Для trigger.type='ha_event' укажите корректный entity_id (например, person.denis)")
-            if not to_st:
-                raise ValueError("Для trigger.type='ha_event' обязательно поле to_state (например, 'home')")
+            if not to_st and above_v is None and below_v is None:
+                raise ValueError("Для trigger.type='ha_event' укажите to_state или пороги above/below")
             trig["entity_id"] = eid
-            trig["to_state"] = to_st
+            if to_st:
+                trig["to_state"] = to_st
+            if above_v is not None:
+                trig["above"] = float(above_v)
+            if below_v is not None:
+                trig["below"] = float(below_v)
+            if trig.get("attribute"):
+                trig["attribute"] = str(trig["attribute"]).strip()
             trig["for_seconds"] = max(0, min(86400, int(trig.get("for_seconds") or 0)))
             trig["cooldown_seconds"] = max(0, min(86400, int(trig.get("cooldown_seconds") or 300)))
-            cron_or_run_at = f"{eid}->{to_st}"
+            if to_st:
+                cron_or_run_at = f"{eid}->{to_st}"
+            else:
+                parts = []
+                if above_v is not None:
+                    parts.append(f">{trig['above']}")
+                if below_v is not None:
+                    parts.append(f"<{trig['below']}")
+                cron_or_run_at = f"{eid}({','.join(parts)})"
             next_run_iso = None
         else:
             raise ValueError("trigger.type должен быть одним из: 'once', 'interval', 'cron', 'ha_event'")
+
+        raw_conds = trig.get("conditions")
+        if raw_conds is not None:
+            if not isinstance(raw_conds, list) or len(raw_conds) > 5:
+                raise ValueError("trigger.conditions должен быть списком (макс. 5 условий)")
+            clean_conds: List[Dict[str, Any]] = []
+            for c in raw_conds:
+                if not isinstance(c, dict):
+                    raise ValueError("Каждое условие в trigger.conditions должно быть объектом")
+                ctype = str(c.get("type") or "").strip().lower()
+                if ctype == "ha_state":
+                    ceid = str(c.get("entity_id") or "").strip()
+                    if not ceid or "." not in ceid or (c.get("state") is None and c.get("not_state") is None):
+                        raise ValueError("Условие ha_state требует entity_id и state/not_state")
+                    clean_conds.append({k: v for k, v in c.items() if k in ("type", "entity_id", "state", "not_state")})
+                elif ctype == "weekdays":
+                    days = c.get("days")
+                    if not isinstance(days, list) or not all(isinstance(d, int) and 0 <= d <= 7 for d in days):
+                        raise ValueError("Условие weekdays требует список days из целых 0..7")
+                    clean_conds.append({"type": "weekdays", "days": days})
+                elif ctype == "time_window":
+                    f_hm, t_hm = str(c.get("from") or "").strip(), str(c.get("to") or "").strip()
+                    if not re.fullmatch(r"\d{1,2}:\d{2}", f_hm) or not re.fullmatch(r"\d{1,2}:\d{2}", t_hm):
+                        raise ValueError("Условие time_window требует 'from' и 'to' в формате HH:MM")
+                    clean_conds.append({"type": "time_window", "from": f_hm, "to": t_hm})
+                else:
+                    raise ValueError(f"Неизвестный тип условия: '{ctype}'")
+            trig["conditions"] = clean_conds
 
         return trig, act, cron_or_run_at, next_run_iso, resolved_one_shot
 
@@ -526,13 +600,12 @@ class SchedulerEngine:
             if str(trig.get("entity_id") or "").strip() != entity_id:
                 continue
 
-            to_target = str(trig.get("to_state") or "").strip()
-            from_target = str(trig.get("from_state") or "").strip()
             for_s = int(trig.get("for_seconds") or 0)
             cooldown_s = int(trig.get("cooldown_seconds") or 300)
             jid = job["id"]
 
-            if new_state == to_target and (not from_target or old_state == from_target):
+            matches_now, is_rising_edge = _matches_ha_trigger(trig, new_state, old_state)
+            if matches_now and is_rising_edge:
                 last_dt = _parse_iso_utc(job.get("last_run_at"))
                 if cooldown_s > 0 and last_dt and (now_utc - last_dt).total_seconds() < cooldown_s:
                     continue
@@ -540,24 +613,28 @@ class SchedulerEngine:
                 if old_task and not old_task.done():
                     old_task.cancel()
 
-                async def _delayed_fire(captured_job: Dict[str, Any], wait_s: int, target_eid: str, expected_state: str):
+                async def _delayed_fire(captured_job: Dict[str, Any], wait_s: int, target_eid: str, cap_trig: Dict[str, Any]):
                     try:
                         if wait_s > 0:
                             await asyncio.sleep(wait_s)
                         if self.ha_api and wait_s > 0:
                             cur = await self.ha_api.get_entity_state(target_eid)
-                            if isinstance(cur, dict) and cur.get("state") != expected_state:
-                                return
+                            if isinstance(cur, dict):
+                                attr_name = str(cap_trig.get("attribute") or "").strip()
+                                cur_val = (cur.get("attributes") or {}).get(attr_name) if attr_name else cur.get("state")
+                                still_ok, _ = _matches_ha_trigger(cap_trig, str(cur_val if cur_val is not None else ""), "")
+                                if not still_ok:
+                                    return
                         if captured_job["id"] not in self._running_jobs:
                             self._running_jobs.add(captured_job["id"])
                             await self._run_job_safe(captured_job, reason="ha_event")
                     except asyncio.CancelledError:
-                        logger.info(f"[SCHEDULER] Hold timer cancelled for {captured_job['id']} ({target_eid} left '{expected_state}')")
+                        logger.info(f"[SCHEDULER] Hold timer cancelled for {captured_job['id']} ({target_eid} left trigger)")
                     finally:
                         self._ha_hold_tasks.pop(captured_job["id"], None)
 
-                self._ha_hold_tasks[jid] = asyncio.create_task(_delayed_fire(job, for_s, entity_id, to_target))
-            elif new_state != to_target:
+                self._ha_hold_tasks[jid] = asyncio.create_task(_delayed_fire(job, for_s, entity_id, trig))
+            elif not matches_now:
                 pending = self._ha_hold_tasks.pop(jid, None)
                 if pending and not pending.done():
                     pending.cancel()
@@ -574,6 +651,32 @@ class SchedulerEngine:
         self._running_jobs.add(job["id"])
         return await self._run_job_safe(job, reason="manual")
 
+    async def _check_conditions(self, job: Dict[str, Any]) -> Tuple[bool, str]:
+        conditions = (job.get("trigger") or {}).get("conditions") or []
+        if not conditions:
+            return True, ""
+        now_local = datetime.datetime.now().astimezone()
+        for cond in conditions:
+            ctype = str(cond.get("type") or "").strip().lower()
+            if ctype == "weekdays":
+                days = {7 if d == 0 else int(d) for d in (cond.get("days") or [])}
+                if now_local.isoweekday() not in days:
+                    return False, f"день недели {now_local.isoweekday()} не в {sorted(days)}"
+            elif ctype == "time_window":
+                win = f"{cond.get('from')}-{cond.get('to')}"
+                if not _is_in_time_window(win, now_local):
+                    return False, f"вне окна {win}"
+            elif ctype == "ha_state":
+                if self.ha_api:
+                    eid = str(cond.get("entity_id") or "").strip()
+                    st = await self.ha_api.get_entity_state(eid)
+                    cur = str(st.get("state") or "") if isinstance(st, dict) else ""
+                    if cond.get("state") is not None and cur != str(cond["state"]):
+                        return False, f"{eid}=='{cur}' != '{cond['state']}'"
+                    if cond.get("not_state") is not None and cur == str(cond["not_state"]):
+                        return False, f"{eid}=='{cur}' == not_state"
+        return True, ""
+
     async def _run_job_safe(self, job: Dict[str, Any], *, reason: str = "schedule") -> Dict[str, Any]:
         jid = job["id"]
         t0 = time.monotonic()
@@ -584,6 +687,22 @@ class SchedulerEngine:
         timeout_s = 90.0 if a_type == "ai_prompt" else 25.0
 
         try:
+            if reason != "manual":
+                cond_ok, cond_reason = await self._check_conditions(job)
+                if not cond_ok:
+                    next_run = self._compute_following_run(trig) if t_type in ("interval", "cron") else None
+                    self.db.record_job_run(
+                        jid,
+                        status="skipped",
+                        duration_ms=int((time.monotonic() - t0) * 1000),
+                        summary=f"Пропущено по условию: {cond_reason}"[:240],
+                        next_run_at=next_run,
+                        new_status="active" if not job.get("one_shot") else "completed",
+                        enabled=not bool(job.get("one_shot")),
+                    )
+                    logger.info(f"[SCHEDULER] Job {jid} skipped by condition: {cond_reason}")
+                    return {"status": "skipped", "reason": cond_reason}
+
             result = await asyncio.wait_for(self._execute_action(job), timeout=timeout_s)
             dur_ms = int((time.monotonic() - t0) * 1000)
 
@@ -694,6 +813,16 @@ class SchedulerEngine:
                     "notify": not rang,
                     "message_html": f"⏰ <b>Таймер сработал:</b> {label}",
                     "summary": f"Будильник '{label}' ({'сигнал на колонку' if rang else 'в Telegram'})",
+                    "done": job.get("one_shot", True),
+                }
+
+            if tool_name == "voice_announce":
+                text = str(args.get("text") or "").strip()
+                return {
+                    "notify": True,
+                    "message_html": f"🔔 <b>{job['title']}</b>\n{text}",
+                    "message_voice": text,
+                    "summary": f"Голосовое напоминание: {text[:80]}",
                     "done": job.get("one_shot", True),
                 }
 
@@ -857,11 +986,25 @@ class SchedulerEngine:
         channel = (job.get("notify_channel") or "").strip().lower()
         owner = (job.get("owner_user_id") or "family").strip().lower()
 
-        if html_text:
+        wants_voice = bool(voice_text) and (
+            channel in ("voice", "tg_and_voice") or channel.startswith(("voice:", "tg_and_voice:"))
+        )
+        wants_tg = bool(html_text) and (
+            channel == "" or channel.startswith("tg_") or channel.startswith("tg_and_voice")
+        )
+
+        if wants_voice and in_quiet:
+            logger.info(f"[SCHEDULER] Voice suppressed by quiet mode for job {job['id']}")
+            if not wants_tg:
+                wants_tg = True
+                if not html_text:
+                    html_text = f"🔇 <b>{job.get('title') or 'Напоминание'}</b>\n{voice_text}"
+
+        if wants_tg and html_text:
             tg_prov = self.db.get_provider("builtin.telegram_bot", mask_secrets=False)
             if tg_prov and tg_prov.get("enabled"):
                 target = owner
-                if channel.startswith("tg_"):
+                if channel.startswith("tg_") and not channel.startswith("tg_and_voice"):
                     target = channel[3:] or owner
                 elif channel == "tg_family":
                     target = "family"
@@ -876,9 +1019,40 @@ class SchedulerEngine:
                     disable_notification=in_quiet,
                 )
 
-        # Голосовое оповещение на активные устройства вне тихих часов пока реализуем через earcon/позже TTS
-        if voice_text and not in_quiet and channel in ("voice", "tg_and_voice"):
-            logger.info(f"[SCHEDULER] Voice notification ready for job {job['id']}: {voice_text[:120]}")
+        if wants_voice and not in_quiet and self.device_manager:
+            room_filter = channel.split(":", 1)[1].strip().lower() if ":" in channel else ""
+            targets = []
+            for mac, ws in list(getattr(self.device_manager, "active_sockets", {}).items()):
+                if str(mac).startswith("tg_") or not ws or getattr(ws, "closed", False):
+                    continue
+                if room_filter:
+                    dev_info = (getattr(self.device_manager, "devices", {}) or {}).get(mac, {})
+                    hay = f"{mac} {dev_info.get('name', '')} {dev_info.get('room', '')}".lower()
+                    if room_filter not in hay:
+                        continue
+                targets.append((mac, ws))
+
+            if targets:
+                opts = self.options_callback() if self.options_callback else {}
+                try:
+                    try:
+                        from phrase_manager import phrase_manager_singleton
+                    except ImportError:
+                        from .phrase_manager import phrase_manager_singleton
+                    pcm = await phrase_manager_singleton.synthesize_text(voice_text, opts)
+                    if pcm:
+                        chunk_size = 4096
+                        for mac, ws in targets:
+                            try:
+                                for i in range(0, len(pcm), chunk_size):
+                                    await ws.send(pcm[i : i + chunk_size])
+                                    await asyncio.sleep(0.04)
+                                await ws.send(json.dumps({"type": "turn_complete"}))
+                                logger.info(f"[SCHEDULER] Delivered voice notification for job {job['id']} to {mac}")
+                            except Exception as e_ws:
+                                logger.warning(f"[SCHEDULER] Failed to send voice to {mac}: {e_ws}")
+                except Exception as e_syn:
+                    logger.warning(f"[SCHEDULER] Voice synthesis failed for job {job['id']}: {e_syn}")
 
 
 scheduler_singleton = SchedulerEngine()

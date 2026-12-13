@@ -70,8 +70,25 @@ def _build_schedule_trigger_and_action(
         trig["entity_id"] = str(args["entity_id"]).strip()
     if args.get("to_state"):
         trig["to_state"] = str(args["to_state"]).strip()
+    if args.get("above") is not None:
+        trig["above"] = float(args["above"])
+    if args.get("below") is not None:
+        trig["below"] = float(args["below"])
+    if args.get("attribute"):
+        trig["attribute"] = str(args["attribute"]).strip()
     if args.get("for_seconds") is not None:
         trig["for_seconds"] = args["for_seconds"]
+    if args.get("conditions_json"):
+        raw_conds = args["conditions_json"]
+        if isinstance(raw_conds, str) and raw_conds.strip().startswith("["):
+            try:
+                parsed_conds = json.loads(raw_conds)
+                if isinstance(parsed_conds, list):
+                    trig["conditions"] = parsed_conds
+            except Exception:
+                pass
+    elif isinstance(args.get("conditions"), list):
+        trig["conditions"] = args["conditions"]
 
     raw_act = args.get("action")
     if isinstance(raw_act, str) and raw_act.strip().startswith("{"):
@@ -128,6 +145,10 @@ def _build_schedule_trigger_and_action(
                 tool_args["mac"] = dev["mac"]
             if args.get("title") and not tool_args.get("label"):
                 tool_args["label"] = str(args["title"]).strip()
+        elif t_name == "voice_announce":
+            v_txt = str(args.get("voice_text") or args.get("telegram_text") or tool_args.get("text") or args.get("title") or "").strip()
+            if v_txt:
+                tool_args["text"] = v_txt
         act["args"] = tool_args
     elif act.get("type") == "ai_prompt":
         if args.get("prompt"):
@@ -466,6 +487,8 @@ class ToolExecutor:
                 default_owner = caller_mac[3:] if caller_mac.startswith("tg_") and len(caller_mac) > 3 else "family"
                 owner = str(args.get("owner_user_id") or default_owner).strip() or "family"
                 notify_ch = str(args.get("notify_channel") or "").strip()
+                if not notify_ch and act.get("type") == "direct_tool" and act.get("tool") == "voice_announce":
+                    notify_ch = "voice"
                 quiet_h = str(args.get("quiet_hours") or "").strip()
                 one_shot = args.get("one_shot")
                 if one_shot is not None:
