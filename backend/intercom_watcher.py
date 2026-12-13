@@ -391,6 +391,7 @@ class IntercomWatcher:
         from google.genai import types
         from db import db_singleton
         from media_utils import load_all_user_reference_photos
+        from config import get_active_api_key
 
         crop_bgr = enhance_face_crop_bgr(full_bgr, face_box)
         full_jpg, crop_jpg = await asyncio.gather(
@@ -408,7 +409,7 @@ class IntercomWatcher:
         if not refs:
             return {"matched": False, "person": "", "confidence": 0.0, "reason": "Нет эталонных фото"}, crop_jpg
 
-        api_key = str(options.get("gemini_api_key") or "").strip()
+        api_key = get_active_api_key(str(options.get("gemini_api_key") or "").strip())
         if not api_key:
             return {"matched": False, "person": "", "confidence": 0.0, "reason": "Нет gemini_api_key"}, crop_jpg
 
