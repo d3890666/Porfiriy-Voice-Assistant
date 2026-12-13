@@ -951,4 +951,21 @@ class HomeAssistantAPI:
                 await asyncio.sleep(max(0.2, float(interval_s)))
         return frames
 
+    async def get_camera_stream_url(self, entity_id: str, timeout_s: float = 8.0) -> Optional[str]:
+        """Возвращает полный URL живого HLS-потока камеры через HA WebSocket `camera/stream`."""
+        eid = (entity_id or "").strip()
+        if not eid:
+            return None
+        resp = await self._ws_send_and_receive({"type": "camera/stream", "entity_id": eid}, timeout=timeout_s)
+        if not resp.get("success"):
+            logger.warning(f"[HA-CAM] camera/stream failed for {eid}: {resp.get('error')}")
+            return None
+        rel_url = str((resp.get("result") or {}).get("url") or "").strip()
+        if not rel_url:
+            return None
+        if rel_url.startswith(("http://", "https://")):
+            return rel_url
+        root = self.base_url[:-4] if self.base_url.endswith("/api") else self.base_url.rstrip("/")
+        return f"{root}{rel_url}"
+
 

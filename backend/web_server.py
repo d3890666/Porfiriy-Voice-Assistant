@@ -137,6 +137,8 @@ class WebServer:
         self.app.router.add_get("/api/media_players", self.handle_get_media_players)
         self.app.router.add_get("/api/global", self.handle_get_global)
         self.app.router.add_post("/api/global", self.handle_set_global)
+        self.app.router.add_get("/api/intercom_watch", self.handle_get_intercom_watch)
+        self.app.router.add_post("/api/intercom_watch", self.handle_post_intercom_watch)
         self.app.router.add_post("/api/models/refresh", self.handle_refresh_models)
         self.app.router.add_post("/api/phrases/regenerate", self.handle_regenerate_phrases)
         self.app.router.add_get("/api/phrases/status", self.handle_phrases_status)
@@ -459,6 +461,51 @@ class WebServer:
         if serper_key:
             safe["serper_api_key"] = serper_key[:4] + "..." + serper_key[-4:] if len(serper_key) >= 8 else "********"
         return safe
+
+    async def handle_get_intercom_watch(self, request):
+        from intercom_watcher import intercom_watcher_singleton
+
+        opts = self.options_callback() if self.options_callback else {}
+        return web.json_response(intercom_watcher_singleton.get_status(opts))
+
+    async def handle_post_intercom_watch(self, request):
+        from intercom_watcher import intercom_watcher_singleton
+
+        opts = self.options_callback() if self.options_callback else {}
+        data = await request.json()
+        changed = {}
+        for k in (
+            "intercom_camera_entity",
+            "intercom_switch_entity",
+            "intercom_min_face_pct",
+            "intercom_yunet_score",
+            "intercom_gemini_confidence",
+            "intercom_fps",
+            "intercom_debug_tg",
+            "intercom_dry_run",
+        ):
+            if k in data:
+                opts[k] = data[k]
+                changed[k] = data[k]
+        if changed and self.options_save_callback:
+            await self.options_save_callback(changed)
+
+        act = str(data.get("action") or "").strip().lower()
+        if act == "start":
+            st = await intercom_watcher_singleton.start(
+                self.ha_api,
+                opts,
+                duration_minutes=float(data.get("duration_minutes") or 15.0),
+                delay_seconds=float(data.get("delay_seconds") or 0.0),
+                target_person=str(data.get("target_person") or "").strip(),
+                dry_run=data.get("dry_run"),
+                debug_tg=data.get("debug_tg"),
+            )
+            return web.json_response(st)
+        if act == "stop":
+            st = await intercom_watcher_singleton.stop("webui_stopped")
+            return web.json_response(st)
+        return web.json_response(intercom_watcher_singleton.get_status(opts))
 
     async def handle_get_global(self, request):
         opts = self.options_callback() if self.options_callback else {}

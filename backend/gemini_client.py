@@ -467,6 +467,42 @@ class GeminiProxyClient:
             ),
         )
         base_decls.append(inspect_camera_tool)
+        intercom_watch_tool = _make_decl(
+            name="intercom_watch",
+            description=(
+                "Start, stop, or check status of background intercom face-recognition auto-unlock. "
+                "When started, watches the street intercom camera locally with YuNet face detection, verifies known residents "
+                "via Gemini vision, and automatically unlocks the entrance door + sends a Telegram photo report."
+            ),
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "action": types.Schema(
+                        type=types.Type.STRING,
+                        enum=["start", "stop", "status"],
+                        description="Action: 'start' to begin watching, 'stop' to cancel, 'status' to check current state.",
+                    ),
+                    "duration_minutes": types.Schema(
+                        type=types.Type.NUMBER,
+                        description="How many minutes to watch (1-60, default 15; use 30-40 for walking the dog).",
+                    ),
+                    "delay_seconds": types.Schema(
+                        type=types.Type.NUMBER,
+                        description="Optional start delay in seconds (0-300). Use ~30 when leaving home so it doesn't unlock while exiting; 0 when approaching.",
+                    ),
+                    "target_person": types.Schema(
+                        type=types.Type.STRING,
+                        description="Optional specific resident name. Omit to recognize ANY known resident.",
+                    ),
+                    "dry_run": types.Schema(
+                        type=types.Type.BOOLEAN,
+                        description="Optional test mode: detect and report in Telegram without unlocking the door.",
+                    ),
+                },
+                required=["action"],
+            ),
+        )
+        base_decls.append(intercom_watch_tool)
         set_dialogue_mode_tool = _make_decl(
             name="set_dialogue_mode",
             description=(

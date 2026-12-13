@@ -1021,6 +1021,43 @@ class ToolExecutor:
                     turn_state["dialogue_mode_cmd"] = mode_val
                 return {"status": "ok", "dialogue_mode": mode_val}
 
+            if name == "intercom_watch":
+                try:
+                    from .intercom_watcher import intercom_watcher_singleton
+                except ImportError:
+                    from intercom_watcher import intercom_watcher_singleton
+
+                act = str(args.get("action") or "status").strip().lower()
+                if act == "start":
+                    dur = float(args.get("duration_minutes") or 15.0)
+                    dly = float(args.get("delay_seconds") or 0.0)
+                    tp = str(args.get("target_person") or "").strip()
+                    dry = args.get("dry_run")
+                    if dry is not None:
+                        dry = bool(dry)
+                    mac = (dev or {}).get("mac", "")
+                    nt = mac[3:] if mac.startswith("tg_") and len(mac) > 3 else ""
+                    if not nt and dev:
+                        nt = str((dev.get("config") or {}).get("user_id") or "").strip()
+                    st = await intercom_watcher_singleton.start(
+                        self.ha_api,
+                        options,
+                        duration_minutes=dur,
+                        delay_seconds=dly,
+                        target_person=tp,
+                        dry_run=dry,
+                        notify_target=nt or "denis",
+                    )
+                    if turn_state is not None:
+                        turn_state["tool_executed"] = True
+                    return {"status": "success", "intercom_watch": st}
+                if act == "stop":
+                    st = await intercom_watcher_singleton.stop("user_requested")
+                    if turn_state is not None:
+                        turn_state["tool_executed"] = True
+                    return {"status": "success", "intercom_watch": st}
+                return {"status": "success", "intercom_watch": intercom_watcher_singleton.get_status(options)}
+
             if plugin_registry_singleton and plugin_registry_singleton.handles_tool(name):
                 tool_logger.info(
                     f"[PLUGIN-TOOL] Calling {name} args={json.dumps(args, ensure_ascii=False)[:300]}"

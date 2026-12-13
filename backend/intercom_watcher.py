@@ -1,0 +1,575 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import re
+import time
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+
+logger = logging.getLogger("intercom_watcher")
+
+YUNET_W = 640
+YUNET_H = 384
+STRIDES = (8, 16, 32)
+
+
+def _default_yunet_path() -> str:
+    return os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "models",
+        "face_detection_yunet_2023mar.onnx",
+    )
+
+
+class YuNetFaceDetector:
+    """Локальный ONNX-детектор лиц YuNet (640x384 BGR) с декодером на numpy."""
+
+    def __init__(self, model_path: Optional[str] = None):
+        self.model_path = model_path or _default_yunet_path()
+        self.session = None
+        self.input_name = "input"
+        self.ready = False
+        self.error = ""
+        self._load()
+
+    def _load(self) -> None:
+        if not os.path.exists(self.model_path):
+            self.error = f"Model not found: {self.model_path}"
+            logger.warning(f"[INTERCOM] {self.error}")
+            return
+        try:
+            import onnxruntime as ort
+
+            so = ort.SessionOptions()
+            so.intra_op_num_threads = 2
+            so.inter_op_num_threads = 1
+            self.session = ort.InferenceSession(
+                self.model_path,
+                sess_options=so,
+                providers=["CPUExecutionProvider"],
+            )
+            self.input_name = self.session.get_inputs()[0].name
+            self.ready = True
+            logger.info(f"[INTERCOM] YuNet ONNX loaded: {os.path.basename(self.model_path)}")
+        except Exception as e:
+            self.error = str(e)
+            logger.warning(f"[INTERCOM] Failed to load YuNet ONNX ({e}), will use motion fallback")
+
+    def detect(self, bgr: np.ndarray, score_thr: float = 0.65, nms_thr: float = 0.3) -> List[Tuple[float, float, float, float, float]]:
+        if not self.ready or self.session is None:
+            return []
+        inp = np.transpose(bgr.astype(np.float32), (2, 0, 1))[None, ...]  # (1, 3, H, W)
+        outputs = self.session.run(None, {self.input_name: inp})
+        # YuNet outputs: cls_8, cls_16, cls_32, obj_8, obj_16, obj_32, bbox_8, bbox_16, bbox_32, [kps_...]
+        cls_list = outputs[0:3]
+        obj_list = outputs[3:6]
+        bbox_list = outputs[6:9]
+
+        boxes_all = []
+        scores_all = []
+        for idx, stride in enumerate(STRIDES):
+            cls_v = np.clip(cls_list[idx].reshape(-1), 0.0, 1.0)
+            obj_v = np.clip(obj_list[idx].reshape(-1), 0.0, 1.0)
+            scores = np.sqrt(cls_v * obj_v)
+            mask = scores >= score_thr
+            if not np.any(mask):
+                continue
+
+            cols = YUNET_W // stride
+            rows = YUNET_H // stride
+            gy, gx = np.meshgrid(np.arange(rows, dtype=np.float32), np.arange(cols, dtype=np.float32), indexing="ij")
+            grid_x = gx.reshape(-1)[mask]
+            grid_y = gy.reshape(-1)[mask]
+
+            bb = bbox_list[idx].reshape(-1, 4)[mask]
+            cx = (grid_x + bb[:, 0]) * stride
+            cy = (grid_y + bb[:, 1]) * stride
+            bw = np.exp(np.clip(bb[:, 2], -10.0, 10.0)) * stride
+            bh = np.exp(np.clip(bb[:, 3], -10.0, 10.0)) * stride
+
+            x1 = np.clip(cx - bw * 0.5, 0.0, float(YUNET_W))
+            y1 = np.clip(cy - bh * 0.5, 0.0, float(YUNET_H))
+            x2 = np.clip(cx + bw * 0.5, 0.0, float(YUNET_W))
+            y2 = np.clip(cy + bh * 0.5, 0.0, float(YUNET_H))
+
+            boxes_all.append(np.stack([x1, y1, x2, y2], axis=1))
+            scores_all.append(scores[mask])
+
+        if not boxes_all:
+            return []
+
+        boxes = np.concatenate(boxes_all, axis=0)
+        scores = np.concatenate(scores_all, axis=0)
+        order = np.argsort(-scores)
+        keep: List[Tuple[float, float, float, float, float]] = []
+
+        while order.size > 0:
+            i = int(order[0])
+            b = boxes[i]
+            keep.append((float(b[0]), float(b[1]), float(b[2]), float(b[3]), float(scores[i])))
+            if order.size == 1:
+                break
+            rest = boxes[order[1:]]
+            xx1 = np.maximum(b[0], rest[:, 0])
+            yy1 = np.maximum(b[1], rest[:, 1])
+            xx2 = np.minimum(b[2], rest[:, 2])
+            yy2 = np.minimum(b[3], rest[:, 3])
+            inter = np.maximum(0.0, xx2 - xx1) * np.maximum(0.0, yy2 - yy1)
+            area_i = max(1e-6, (b[2] - b[0]) * (b[3] - b[1]))
+            area_r = np.maximum(1e-6, (rest[:, 2] - rest[:, 0]) * (rest[:, 3] - rest[:, 1]))
+            iou = inter / (area_i + area_r - inter)
+            order = order[1:][iou <= nms_thr]
+
+        return keep
+
+
+def enhance_face_crop_bgr(bgr: np.ndarray, box: Tuple[float, float, float, float, float]) -> np.ndarray:
+    """Вырезает лицо с запасом 1.8x и осветляет тени (gamma + contrast stretch) против зимнего контрового света."""
+    h, w, _ = bgr.shape
+    x1, y1, x2, y2, _ = box
+    bw = max(16.0, x2 - x1)
+    bh = max(16.0, y2 - y1)
+    cx = (x1 + x2) * 0.5
+    cy = (y1 + y2) * 0.5
+    half_w = bw * 0.9
+    half_h = bh * 0.9
+
+    ix1 = max(0, int(round(cx - half_w)))
+    iy1 = max(0, int(round(cy - half_h)))
+    ix2 = min(w, int(round(cx + half_w)))
+    iy2 = min(h, int(round(cy + half_h)))
+    crop = bgr[iy1:iy2, ix1:ix2].astype(np.float32) / 255.0
+    if crop.size == 0:
+        return bgr
+
+    # Поднимаем тени (gamma=0.68) и растягиваем контраст 2..98 перцентиль
+    crop = np.power(np.clip(crop, 0.0, 1.0), 0.68)
+    lo = float(np.percentile(crop, 2))
+    hi = float(np.percentile(crop, 98))
+    if hi - lo > 0.05:
+        crop = np.clip((crop - lo) / (hi - lo), 0.0, 1.0)
+    return (crop * 255.0).astype(np.uint8)
+
+
+async def bgr_to_jpeg(bgr: np.ndarray, quality: int = 4) -> bytes:
+    """Кодирует BGR-массив в JPEG через ffmpeg."""
+    h, w, _ = bgr.shape
+    proc = await asyncio.create_subprocess_exec(
+        "ffmpeg",
+        "-y",
+        "-loglevel", "error",
+        "-f", "rawvideo",
+        "-pix_fmt", "bgr24",
+        "-s", f"{w}x{h}",
+        "-i", "pipe:0",
+        "-q:v", str(quality),
+        "-f", "image2pipe",
+        "-vcodec", "mjpeg",
+        "pipe:1",
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    out, _ = await asyncio.wait_for(proc.communicate(input=bgr.tobytes()), timeout=8.0)
+    return out or b""
+
+
+def _parse_json_safe(text: str) -> Dict[str, Any]:
+    raw = (text or "").strip()
+    m = re.search(r"\{[\s\S]*\}", raw)
+    if m:
+        raw = m.group(0)
+    try:
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+class IntercomWatcher:
+    """Фоновый вотчер домофона: живой HLS -> YuNet локально -> Gemini верификация -> открытие + фото-отчёт."""
+
+    def __init__(self):
+        self.detector = YuNetFaceDetector()
+        self._task: Optional[asyncio.Task] = None
+        self.state: str = "idle"  # idle | waiting_delay | watching
+        self.started_at: float = 0.0
+        self.expires_at: float = 0.0
+        self.delay_until: float = 0.0
+        self.target_person: str = ""
+        self.dry_run: bool = False
+        self.debug_tg: bool = False
+        self.notify_target: str = "denis"
+        self.stats: Dict[str, Any] = {
+            "frames": 0,
+            "faces_detected": 0,
+            "gemini_checks": 0,
+            "last_event": "",
+        }
+        self._ffmpeg_proc: Optional[asyncio.subprocess.Process] = None
+
+    def get_config(self, options: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "intercom_camera_entity": str(options.get("intercom_camera_entity") or "camera.251_vol_nyj_11").strip(),
+            "intercom_switch_entity": str(options.get("intercom_switch_entity") or "switch.251_vol_nyj_11").strip(),
+            "intercom_min_face_pct": float(options.get("intercom_min_face_pct") or 5.5),
+            "intercom_yunet_score": float(options.get("intercom_yunet_score") or 0.65),
+            "intercom_gemini_confidence": float(options.get("intercom_gemini_confidence") or 0.85),
+            "intercom_fps": float(options.get("intercom_fps") or 1.5),
+            "intercom_debug_tg": bool(options.get("intercom_debug_tg", False)),
+            "intercom_dry_run": bool(options.get("intercom_dry_run", False)),
+        }
+
+    def get_status(self, options: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        now = time.time()
+        rem_s = max(0, int(self.expires_at - now)) if self.state != "idle" else 0
+        delay_rem_s = max(0, int(self.delay_until - now)) if self.state == "waiting_delay" else 0
+        res: Dict[str, Any] = {
+            "state": self.state,
+            "active": self.state != "idle",
+            "remaining_seconds": rem_s,
+            "delay_remaining_seconds": delay_rem_s,
+            "target_person": self.target_person or "любой жилец",
+            "dry_run": self.dry_run,
+            "debug_tg": self.debug_tg,
+            "yunet_ready": self.detector.ready,
+            "yunet_error": self.detector.error,
+            "stats": dict(self.stats),
+        }
+        if options is not None:
+            res["config"] = self.get_config(options)
+        return res
+
+    async def stop(self, reason: str = "stopped") -> Dict[str, Any]:
+        if self._ffmpeg_proc and self._ffmpeg_proc.returncode is None:
+            try:
+                self._ffmpeg_proc.kill()
+            except Exception:
+                pass
+            self._ffmpeg_proc = None
+        if self._task and not self._task.done():
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                pass
+        self._task = None
+        self.state = "idle"
+        self.stats["last_event"] = reason
+        logger.info(f"[INTERCOM] Watcher stopped ({reason})")
+        return self.get_status()
+
+    async def start(
+        self,
+        ha_api,
+        options: Dict[str, Any],
+        duration_minutes: float = 15.0,
+        delay_seconds: float = 0.0,
+        target_person: str = "",
+        dry_run: Optional[bool] = None,
+        debug_tg: Optional[bool] = None,
+        notify_target: str = "denis",
+    ) -> Dict[str, Any]:
+        await self.stop("restarted")
+        cfg = self.get_config(options)
+        dur_m = max(1.0, min(60.0, float(duration_minutes or 15.0)))
+        del_s = max(0.0, min(300.0, float(delay_seconds or 0.0)))
+
+        now = time.time()
+        self.started_at = now
+        self.delay_until = now + del_s
+        self.expires_at = now + del_s + dur_m * 60.0
+        self.target_person = (target_person or "").strip()
+        self.dry_run = cfg["intercom_dry_run"] if dry_run is None else bool(dry_run)
+        self.debug_tg = cfg["intercom_debug_tg"] if debug_tg is None else bool(debug_tg)
+        self.notify_target = (notify_target or "denis").strip() or "denis"
+        self.stats = {"frames": 0, "faces_detected": 0, "gemini_checks": 0, "last_event": "started"}
+        self.state = "waiting_delay" if del_s > 0 else "watching"
+
+        self._task = asyncio.create_task(self._run_loop(ha_api, options, cfg))
+        logger.info(
+            f"[INTERCOM] Started: cam={cfg['intercom_camera_entity']} sw={cfg['intercom_switch_entity']} "
+            f"dur={dur_m}m delay={del_s}s dry_run={self.dry_run} debug_tg={self.debug_tg}"
+        )
+        return self.get_status(options)
+
+    async def _send_tg_notice(self, ha_api, text: str, photo_bytes: Optional[bytes] = None) -> None:
+        try:
+            from db import db_singleton
+            from plugins.telegram_bot import TelegramBotPlugin
+
+            prov = db_singleton.get_provider("builtin.telegram_bot", mask_secrets=False)
+            if photo_bytes:
+                await TelegramBotPlugin.send_photo(
+                    db=db_singleton,
+                    provider=prov,
+                    ha_api=ha_api,
+                    target=self.notify_target,
+                    photo_bytes=photo_bytes,
+                    caption=text,
+                    filename="intercom_match.jpg",
+                )
+            else:
+                await TelegramBotPlugin.send_message(
+                    db=db_singleton,
+                    provider=prov,
+                    ha_api=ha_api,
+                    target=self.notify_target,
+                    text=text,
+                )
+        except Exception as e:
+            logger.warning(f"[INTERCOM] Telegram notify failed: {e}")
+
+    async def _verify_with_gemini(
+        self,
+        full_bgr: np.ndarray,
+        face_box: Tuple[float, float, float, float, float],
+        options: Dict[str, Any],
+    ) -> Tuple[Dict[str, Any], bytes]:
+        from db import db_singleton
+        from media_utils import load_all_user_reference_photos
+        from big_models import big_model_pool_singleton
+
+        crop_bgr = enhance_face_crop_bgr(full_bgr, face_box)
+        full_jpg, crop_jpg = await asyncio.gather(
+            bgr_to_jpeg(full_bgr, quality=4),
+            bgr_to_jpeg(crop_bgr, quality=3),
+        )
+
+        refs = load_all_user_reference_photos(db_singleton, max_per_user=1)
+        if self.target_person:
+            tp = self.target_person.lower()
+            filtered = [r for r in refs if tp in r[0].lower() or tp in r[1].lower()]
+            if filtered:
+                refs = filtered
+
+        if not refs:
+            return {"matched": False, "person": "", "confidence": 0.0, "reason": "Нет эталонных фото"}, crop_jpg
+
+        labeled_imgs: List[Tuple[str, bytes]] = []
+        names = []
+        for uname, _uid, rbytes in refs:
+            labeled_imgs.append((f"Reference photo of resident {uname}", rbytes))
+            if uname not in names:
+                names.append(uname)
+        labeled_imgs.append(("Intercom full frame", full_jpg))
+        labeled_imgs.append(("Enhanced close-up face crop from intercom", crop_jpg))
+
+        prompt = (
+            f"Ты проверяешь лицо человека у подъездного домофона.\n"
+            f"Эталонные жильцы: {', '.join(names)}.\n"
+            f"Учти: камера уличная, с розовым ИК-оттенком и ярким фоном; человек может быть в шапке или капюшоне.\n"
+            f"Сравни черты лица (глаза, нос, брови, овал лица, щетину) с эталонными фото.\n"
+            f"Ответь СТРОГО одним JSON-объектом без markdown:\n"
+            f'{{"matched": true/false, "person": "имя жильца или empty", "confidence": 0.0-1.0, "reason": "кратко по-русски"}}'
+        )
+        res = await big_model_pool_singleton.run_vision_task(prompt, labeled_imgs, options)
+        if not res.get("success"):
+            return {"matched": False, "person": "", "confidence": 0.0, "reason": res.get("error", "vision error")}, crop_jpg
+        parsed = _parse_json_safe(res.get("text", ""))
+        return parsed, crop_jpg
+
+    async def _run_loop(self, ha_api, options: Dict[str, Any], cfg: Dict[str, Any]) -> None:
+        cam_eid = cfg["intercom_camera_entity"]
+        sw_eid = cfg["intercom_switch_entity"]
+        min_face_pct = cfg["intercom_min_face_pct"]
+        yunet_thr = cfg["intercom_yunet_score"]
+        min_conf = cfg["intercom_gemini_confidence"]
+        fps = max(0.5, min(3.0, cfg["intercom_fps"]))
+
+        try:
+            while self.state == "waiting_delay" and time.time() < self.delay_until:
+                await asyncio.sleep(1.0)
+            if time.time() >= self.expires_at:
+                self.state = "idle"
+                return
+
+            self.state = "watching"
+            frame_bytes_len = YUNET_W * YUNET_H * 3
+            last_gemini_ts = 0.0
+            gemini_window: List[float] = []
+            hls_failures = 0
+            prev_gray: Optional[np.ndarray] = None
+
+            while time.time() < self.expires_at:
+                stream_url = None
+                if hls_failures < 3:
+                    stream_url = await ha_api.get_camera_stream_url(cam_eid)
+
+                if stream_url:
+                    cmd = [
+                        "ffmpeg", "-loglevel", "error",
+                        "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "3",
+                        "-headers", f"Authorization: Bearer {ha_api.token}\r\n",
+                        "-i", stream_url,
+                        "-vf", f"fps={fps},scale={YUNET_W}:{YUNET_H}:force_original_aspect_ratio=decrease,pad={YUNET_W}:{YUNET_H}:(ow-iw)/2:(oh-ih)/2",
+                        "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1",
+                    ]
+                    self._ffmpeg_proc = await asyncio.create_subprocess_exec(
+                        *cmd,
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.PIPE,
+                    )
+                    got_frame_in_stream = False
+                    while time.time() < self.expires_at:
+                        try:
+                            raw = await asyncio.wait_for(
+                                self._ffmpeg_proc.stdout.readexactly(frame_bytes_len),
+                                timeout=10.0,
+                            )
+                            got_frame_in_stream = True
+                            hls_failures = 0
+                        except Exception:
+                            break
+
+                        bgr = np.frombuffer(raw, dtype=np.uint8).reshape((YUNET_H, YUNET_W, 3))
+                        opened = await self._process_frame(
+                            bgr, ha_api, options, sw_eid, min_face_pct, yunet_thr, min_conf,
+                            gemini_window, last_gemini_ts_ref := [last_gemini_ts], prev_gray_ref := [prev_gray],
+                        )
+                        last_gemini_ts = last_gemini_ts_ref[0]
+                        prev_gray = prev_gray_ref[0]
+                        if opened:
+                            self.state = "idle"
+                            return
+
+                    if self._ffmpeg_proc and self._ffmpeg_proc.returncode is None:
+                        try:
+                            self._ffmpeg_proc.kill()
+                        except Exception:
+                            pass
+                    self._ffmpeg_proc = None
+                    if not got_frame_in_stream:
+                        hls_failures += 1
+                    await asyncio.sleep(1.0)
+                else:
+                    # Fallback на snapshot
+                    snap = await ha_api.get_camera_snapshot(cam_eid, timeout_s=5.0)
+                    if snap:
+                        proc = await asyncio.create_subprocess_exec(
+                            "ffmpeg", "-y", "-loglevel", "error", "-i", "pipe:0",
+                            "-vf", f"scale={YUNET_W}:{YUNET_H}:force_original_aspect_ratio=decrease,pad={YUNET_W}:{YUNET_H}:(ow-iw)/2:(oh-ih)/2",
+                            "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1",
+                            stdin=asyncio.subprocess.PIPE,
+                            stdout=asyncio.subprocess.PIPE,
+                            stderr=asyncio.subprocess.PIPE,
+                        )
+                        raw, _ = await asyncio.wait_for(proc.communicate(input=snap), timeout=8.0)
+                        if raw and len(raw) == frame_bytes_len:
+                            bgr = np.frombuffer(raw, dtype=np.uint8).reshape((YUNET_H, YUNET_W, 3))
+                            last_gemini_ts_ref = [last_gemini_ts]
+                            prev_gray_ref = [prev_gray]
+                            opened = await self._process_frame(
+                                bgr, ha_api, options, sw_eid, min_face_pct, yunet_thr, min_conf,
+                                gemini_window, last_gemini_ts_ref, prev_gray_ref,
+                            )
+                            last_gemini_ts = last_gemini_ts_ref[0]
+                            prev_gray = prev_gray_ref[0]
+                            if opened:
+                                self.state = "idle"
+                                return
+                    await asyncio.sleep(2.0)
+
+            self.state = "idle"
+            self.stats["last_event"] = "timeout"
+            await self._send_tg_notice(ha_api, "⏱ Ожидание у домофона завершено (таймер истёк).")
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.error(f"[INTERCOM] Watcher crashed: {e}")
+            self.state = "idle"
+            self.stats["last_event"] = f"error: {e}"
+
+    async def _process_frame(
+        self,
+        bgr: np.ndarray,
+        ha_api,
+        options: Dict[str, Any],
+        sw_eid: str,
+        min_face_pct: float,
+        yunet_thr: float,
+        min_conf: float,
+        gemini_window: List[float],
+        last_gemini_ts_ref: List[float],
+        prev_gray_ref: List[Optional[np.ndarray]],
+    ) -> bool:
+        self.stats["frames"] += 1
+        qualifying_box = None
+
+        if self.detector.ready:
+            faces = await asyncio.to_thread(self.detector.detect, bgr, yunet_thr)
+            for box in faces:
+                x1, y1, x2, y2, sc = box
+                face_h_pct = (y2 - y1) / float(YUNET_H) * 100.0
+                cy_norm = ((y1 + y2) * 0.5) / float(YUNET_H)
+                if face_h_pct >= min_face_pct and 0.05 <= cy_norm <= 0.90:
+                    qualifying_box = box
+                    break
+        else:
+            # Простой motion fallback если ONNX недоступен
+            gray = bgr.mean(axis=2)
+            prev = prev_gray_ref[0]
+            prev_gray_ref[0] = gray
+            if prev is not None and float(np.mean(np.abs(gray - prev))) > 12.0:
+                qualifying_box = (YUNET_W * 0.25, YUNET_H * 0.15, YUNET_W * 0.75, YUNET_H * 0.85, 0.5)
+
+        if not qualifying_box:
+            return False
+
+        self.stats["faces_detected"] += 1
+        now = time.time()
+        if now - last_gemini_ts_ref[0] < 4.0:
+            return False
+
+        gemini_window[:] = [t for t in gemini_window if now - t < 60.0]
+        if len(gemini_window) >= 10:
+            return False
+
+        last_gemini_ts_ref[0] = now
+        gemini_window.append(now)
+        self.stats["gemini_checks"] += 1
+
+        face_h_pct = (qualifying_box[3] - qualifying_box[1]) / float(YUNET_H) * 100.0
+        parsed, crop_jpg = await self._verify_with_gemini(bgr, qualifying_box, options)
+        matched = bool(parsed.get("matched", False))
+        person = str(parsed.get("person") or "").strip()
+        try:
+            conf = float(parsed.get("confidence") or 0.0)
+        except Exception:
+            conf = 0.0
+        reason = str(parsed.get("reason") or "").strip()
+        self.stats["last_event"] = f"face={face_h_pct:.1f}% matched={matched} person={person} conf={conf:.2f}"
+        logger.info(f"[INTERCOM] Gemini verify: {self.stats['last_event']} reason={reason}")
+
+        if matched and conf >= min_conf:
+            if self.dry_run:
+                await self._send_tg_notice(
+                    ha_api,
+                    f"🧪 [DRY RUN] Узнал {person or 'жильца'} у домофона ({int(conf * 100)}%, лицо {face_h_pct:.1f}%), дверь НЕ открывал.\n{reason}",
+                    photo_bytes=crop_jpg,
+                )
+                return False
+            await ha_api.call_service("switch", "turn_on", {"entity_id": sw_eid})
+            await self._send_tg_notice(
+                ha_api,
+                f"🔓 Узнал {person or 'жильца'} у домофона ({int(conf * 100)}%), открыл дверь!\n{reason}",
+                photo_bytes=crop_jpg,
+            )
+            return True
+
+        if self.debug_tg:
+            await self._send_tg_notice(
+                ha_api,
+                f"🐛 [DEBUG] Лицо {face_h_pct:.1f}% (YuNet {qualifying_box[4]:.2f})\nmatched={matched}, person={person or '-'}, conf={conf:.2f}\n{reason}",
+                photo_bytes=crop_jpg,
+            )
+        return False
+
+
+intercom_watcher_singleton = IntercomWatcher()

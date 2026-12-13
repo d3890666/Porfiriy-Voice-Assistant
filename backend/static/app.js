@@ -5617,3 +5617,79 @@ window.loadQuietModeCandidates = loadQuietModeCandidates;
 window.selectQuietGroup = selectQuietGroup;
 window.clearQuietEntities = clearQuietEntities;
 window.refreshQuietModeStatus = refreshQuietModeStatus;
+
+
+// ---- Intercom Watch Debug Panel ----
+async function refreshIntercomStatus() {
+  try {
+    const res = await fetch('api/intercom_watch');
+    if (!res.ok) return;
+    const d = await res.json();
+    const badge = document.getElementById('iw-status-badge');
+    const stats = document.getElementById('iw-stats');
+    if (badge) {
+      if (d.state === 'watching') {
+        badge.textContent = `Активен (${d.remaining_seconds}с)`;
+        badge.style.background = 'rgba(34,197,94,0.22)';
+      } else if (d.state === 'waiting_delay') {
+        badge.textContent = `Задержка (${d.delay_remaining_seconds}с)`;
+        badge.style.background = 'rgba(234,179,8,0.22)';
+      } else {
+        badge.textContent = 'Ожидание';
+        badge.style.background = 'rgba(148,163,184,0.2)';
+      }
+    }
+    if (stats) {
+      const s = d.stats || {};
+      stats.textContent = `YuNet=${d.yunet_ready ? 'OK' : 'OFF'} | кадров=${s.frames || 0} | лиц=${s.faces_detected || 0} | Gemini=${s.gemini_checks || 0} | ${s.last_event || '-'}`;
+    }
+    const c = d.config;
+    if (c && !document.activeElement?.id?.startsWith('iw-')) {
+      const setV = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+      const setC = (id, v) => { const el = document.getElementById(id); if (el) el.checked = !!v; };
+      setV('iw-cam', c.intercom_camera_entity);
+      setV('iw-sw', c.intercom_switch_entity);
+      setV('iw-min-face', c.intercom_min_face_pct);
+      setV('iw-yunet', c.intercom_yunet_score);
+      setV('iw-conf', c.intercom_gemini_confidence);
+      setV('iw-fps', c.intercom_fps);
+      setC('iw-debug-tg', c.intercom_debug_tg);
+      setC('iw-dry-run', c.intercom_dry_run);
+    }
+  } catch (e) {}
+}
+
+async function intercomAction(mode) {
+  const payload = {
+    intercom_camera_entity: document.getElementById('iw-cam')?.value || 'camera.251_vol_nyj_11',
+    intercom_switch_entity: document.getElementById('iw-sw')?.value || 'switch.251_vol_nyj_11',
+    intercom_min_face_pct: parseFloat(document.getElementById('iw-min-face')?.value || '5.5'),
+    intercom_yunet_score: parseFloat(document.getElementById('iw-yunet')?.value || '0.65'),
+    intercom_gemini_confidence: parseFloat(document.getElementById('iw-conf')?.value || '0.85'),
+    intercom_fps: parseFloat(document.getElementById('iw-fps')?.value || '1.5'),
+    intercom_debug_tg: !!document.getElementById('iw-debug-tg')?.checked,
+    intercom_dry_run: !!document.getElementById('iw-dry-run')?.checked,
+  };
+  if (mode === 'start_dry') {
+    payload.action = 'start';
+    payload.duration_minutes = 5;
+    payload.dry_run = true;
+    payload.debug_tg = true;
+  } else if (mode === 'start') {
+    payload.action = 'start';
+    payload.duration_minutes = 15;
+  } else if (mode === 'stop') {
+    payload.action = 'stop';
+  }
+  await fetch('api/intercom_watch', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  await refreshIntercomStatus();
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  refreshIntercomStatus();
+  setInterval(refreshIntercomStatus, 4000);
+});
