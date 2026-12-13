@@ -196,6 +196,8 @@ class WebServer:
         self.app.router.add_post("/api/providers/builtin.telegram_bot/test", self.handle_test_telegram_bot)
         self.app.router.add_post("/api/providers/builtin.telegram_userbot/accounts/{account_id}/auth/start", self.handle_tg_userbot_auth_start)
         self.app.router.add_post("/api/providers/builtin.telegram_userbot/accounts/{account_id}/auth/verify", self.handle_tg_userbot_auth_verify)
+        self.app.router.add_post("/api/providers/builtin.max_userbot/accounts/{account_id}/auth/qr", self.handle_max_account_qr_start)
+        self.app.router.add_get("/api/providers/builtin.max_userbot/accounts/{account_id}/auth/status", self.handle_max_account_auth_status)
         self.app.router.add_post("/api/providers/builtin.mail_imap/accounts/{account_id}/test", self.handle_mail_imap_test)
         self.app.router.add_post("/api/providers/builtin.keenetic/test", self.handle_test_keenetic)
         self.app.router.add_post("/api/providers/builtin.kinowatch/auth/start", self.handle_kinowatch_auth_start)
@@ -1674,6 +1676,14 @@ class WebServer:
             return web.json_response({"success": False, "error": str(e)}, status=500)
 
     async def handle_get_providers(self, request):
+        try:
+            try:
+                from plugins.max_userbot import MaxUserbotPlugin
+            except ImportError:
+                from .plugins.max_userbot import MaxUserbotPlugin
+            MaxUserbotPlugin.sync_accounts_from_sessions(db_singleton)
+        except Exception:
+            pass
         return web.json_response({
             "success": True,
             "providers": db_singleton.list_providers(mask_secrets=True),
@@ -1783,9 +1793,19 @@ class WebServer:
     async def handle_delete_provider_account(self, request):
         aid = request.match_info.get("account_id", "").strip()
         try:
+            acc = db_singleton.get_provider_account(aid, mask_secrets=False)
             deleted = db_singleton.delete_provider_account(aid)
             if not deleted:
                 return web.json_response({"success": False, "error": "Аккаунт не найден"}, status=404)
+            if acc and acc.get("provider_id") == "builtin.max_userbot":
+                try:
+                    try:
+                        from plugins.max_userbot import MaxUserbotPlugin
+                    except ImportError:
+                        from .plugins.max_userbot import MaxUserbotPlugin
+                    MaxUserbotPlugin.delete_account_session(acc, db_singleton)
+                except Exception:
+                    pass
             return web.json_response({"success": True})
         except Exception as e:
             return web.json_response({"success": False, "error": str(e)}, status=500)
@@ -1996,6 +2016,24 @@ class WebServer:
             target=target,
         )
         return web.json_response({"success": True, "keenetic": keenetic_res, "diagnose": diag})
+
+    async def handle_max_account_qr_start(self, request):
+        aid = request.match_info.get("account_id", "").strip()
+        try:
+            from plugins.max_userbot import MaxUserbotPlugin
+        except ImportError:
+            from .plugins.max_userbot import MaxUserbotPlugin
+        res = await MaxUserbotPlugin.start_qr_auth_for_account(db_singleton, aid, ha_api=self.ha_api)
+        return web.json_response(res, status=200 if res.get("success") else 400)
+
+    async def handle_max_account_auth_status(self, request):
+        aid = request.match_info.get("account_id", "").strip()
+        try:
+            from plugins.max_userbot import MaxUserbotPlugin
+        except ImportError:
+            from .plugins.max_userbot import MaxUserbotPlugin
+        res = MaxUserbotPlugin.get_auth_status(db_singleton, aid)
+        return web.json_response(res, status=200 if res.get("success") else 404)
 
     async def handle_max_qr_auth(self, request):
         try:

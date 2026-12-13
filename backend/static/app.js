@@ -4293,7 +4293,7 @@ function renderBuiltinConfigForm(p) {
 }
 
 function renderAccountsBlock(p) {
-  if (p.id !== 'builtin.mail_imap' && p.id !== 'builtin.telegram_userbot') return '';
+  if (p.id !== 'builtin.mail_imap' && p.id !== 'builtin.telegram_userbot' && p.id !== 'builtin.max_userbot') return '';
   const pid = escapeHtml(p.id);
   const accounts = p.accounts || [];
   const rows = accounts.length
@@ -4313,6 +4313,14 @@ function renderAccountsBlock(p) {
           };
           authBadge = stMap[a.status] || '<span class="p2-chip p2-chip-muted">⚪ Не авторизован</span>';
           authBtn = `<button type="button" class="btn btn-secondary btn-sm" onclick="openTgUserbotAuthModal('${escapeHtml(a.id)}', '${escapeHtml(a.label).replace(/'/g, "\\'")}')" title="Войти в Telegram">🔐 Войти</button>`;
+        } else if (p.id === 'builtin.max_userbot') {
+          const stMap = {
+            authorized: '<span class="p2-chip p2-chip-ok">✅ Авторизован</span>',
+            awaiting_qr: '<span class="p2-chip">⏳ Ждёт скан QR</span>',
+            error: `<span class="p2-chip" style="color:#f87171;" title="${escapeHtml(a.last_error || '')}">⚠️ Ошибка</span>`,
+          };
+          authBadge = stMap[a.status] || '<span class="p2-chip p2-chip-muted">⚪ Не авторизован</span>';
+          authBtn = `<button type="button" class="btn btn-secondary btn-sm" onclick="openMaxUserbotQrModal('${escapeHtml(a.id)}', '${escapeHtml(a.label).replace(/'/g, "\\'")}')" title="Войти в MAX по QR-коду">📱 Войти по QR</button>`;
         } else if (p.id === 'builtin.mail_imap') {
           const stMap = {
             authorized: '<span class="p2-chip p2-chip-ok">✅ Подключена</span>',
@@ -4656,6 +4664,12 @@ function openProviderAccountModal(providerId, accountId) {
         <input type="text" id="acc-cred-phone" value="${escapeHtml(creds.phone || '')}" placeholder="+79991234567">
       </div>
     `;
+  } else if (providerId === 'builtin.max_userbot') {
+    fieldsEl.innerHTML = `
+      <div style="font-size:13px; color:#94a3b8; line-height:1.45; background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.08); border-radius:8px; padding:10px 12px;">
+        Для MAX API-ключи и телефон не требуются. Выберите владельца, сохраните аккаунт и нажмите <b>«📱 Войти по QR»</b> — QR-код появится на экране и придёт в личный Telegram владельца.
+      </div>
+    `;
   } else {
     fieldsEl.innerHTML = `
       <div class="form-group" style="margin:0;">
@@ -4697,6 +4711,8 @@ async function submitProviderAccountModal() {
       api_hash: (document.getElementById('acc-cred-api-hash')?.value || '').trim(),
       phone: (document.getElementById('acc-cred-phone')?.value || '').trim(),
     };
+  } else if (providerId === 'builtin.max_userbot') {
+    credentials = {};
   } else {
     credentials = {
       token: (document.getElementById('acc-cred-token')?.value || '').trim(),
@@ -4739,6 +4755,91 @@ async function deleteProviderAccount(accountId, label) {
     showToast(`Сетевая ошибка: ${e.message}`, true);
   }
 }
+window.deleteProviderAccount = deleteProviderAccount;
+
+let _maxQrAccountId = '';
+let _maxQrPollTimer = null;
+
+function closeMaxUserbotQrModal() {
+  if (_maxQrPollTimer) {
+    clearInterval(_maxQrPollTimer);
+    _maxQrPollTimer = null;
+  }
+  const modal = document.getElementById('modal-max-qr-auth');
+  if (modal) modal.style.display = 'none';
+}
+window.closeMaxUserbotQrModal = closeMaxUserbotQrModal;
+
+async function refreshMaxUserbotQr() {
+  if (!_maxQrAccountId) return;
+  const statusEl = document.getElementById('max-qr-status');
+  const wrapEl = document.getElementById('max-qr-img-wrap');
+  const imgEl = document.getElementById('max-qr-img');
+  if (statusEl) statusEl.textContent = 'Генерирую QR-код...';
+  if (wrapEl) wrapEl.style.display = 'none';
+  try {
+    const res = await fetch(`${API_BASE}/api/providers/builtin.max_userbot/accounts/${encodeURIComponent(_maxQrAccountId)}/auth/qr`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+    const data = await res.json();
+    if (!data.success) {
+      if (statusEl) statusEl.textContent = `⚠️ ${data.error || 'Ошибка генерации QR'}`;
+      return;
+    }
+    if (data.qr_png_b64 && imgEl && wrapEl) {
+      imgEl.src = `data:image/png;base64,${data.qr_png_b64}`;
+      wrapEl.style.display = 'flex';
+      if (statusEl) statusEl.textContent = 'Отсканируйте QR-код в приложении MAX...';
+    } else if (statusEl) {
+      statusEl.textContent = 'Ожидаю QR-код...';
+    }
+  } catch (e) {
+    if (statusEl) statusEl.textContent = `⚠️ Сетевая ошибка: ${e.message}`;
+  }
+}
+window.refreshMaxUserbotQr = refreshMaxUserbotQr;
+
+async function pollMaxUserbotQrStatus() {
+  if (!_maxQrAccountId) return;
+  try {
+    const res = await fetch(`${API_BASE}/api/providers/builtin.max_userbot/accounts/${encodeURIComponent(_maxQrAccountId)}/auth/status`);
+    const data = await res.json();
+    if (!data.success) return;
+    const statusEl = document.getElementById('max-qr-status');
+    const wrapEl = document.getElementById('max-qr-img-wrap');
+    const imgEl = document.getElementById('max-qr-img');
+    if (data.qr_png_b64 && imgEl && wrapEl) {
+      imgEl.src = `data:image/png;base64,${data.qr_png_b64}`;
+      wrapEl.style.display = 'flex';
+    }
+    if (data.status === 'authorized') {
+      closeMaxUserbotQrModal();
+      showToast('✅ MAX авторизован!');
+      fetchProviders();
+    } else if (data.status === 'error') {
+      if (statusEl) statusEl.textContent = `⚠️ Ошибка: ${data.last_error || 'сбой авторизации'}`;
+    } else if (data.status === 'awaiting_qr' && statusEl && data.qr_png_b64) {
+      statusEl.textContent = 'Отсканируйте QR-код в приложении MAX...';
+    }
+  } catch (e) {
+    // ignore transient poll errors
+  }
+}
+window.pollMaxUserbotQrStatus = pollMaxUserbotQrStatus;
+
+async function openMaxUserbotQrModal(accountId, label) {
+  _maxQrAccountId = accountId;
+  const modal = document.getElementById('modal-max-qr-auth');
+  const labelEl = document.getElementById('max-qr-label');
+  if (labelEl) labelEl.textContent = label || 'Аккаунт MAX';
+  if (modal) modal.style.display = 'flex';
+  await refreshMaxUserbotQr();
+  if (_maxQrPollTimer) clearInterval(_maxQrPollTimer);
+  _maxQrPollTimer = setInterval(pollMaxUserbotQrStatus, 2000);
+}
+window.openMaxUserbotQrModal = openMaxUserbotQrModal;
 window.deleteProviderAccount = deleteProviderAccount;
 
 function openExternalProviderModal() {

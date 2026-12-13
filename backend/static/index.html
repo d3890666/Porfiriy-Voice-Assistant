@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Порфирий — Управление парком колонок</title>
-  <link rel="stylesheet" href="static/style.css?v=0.0.317">
+  <link rel="stylesheet" href="static/style.css?v=0.0.318">
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -20,7 +20,7 @@
         </div>
         <div>
           <h1 class="brand-title">ПОРФИРИЙ</h1>
-          <p class="brand-subtitle">Голосовой алгоритмический следователь • <span id="app-version">v0.0.317</span></p>
+          <p class="brand-subtitle">Голосовой алгоритмический следователь • <span id="app-version">v0.0.318</span></p>
         </div>
       </div>
       
@@ -1367,6 +1367,30 @@
     </div>
   </div>
 
+  <!-- Modal: Авторизация MAX по QR-коду -->
+  <div id="modal-max-qr-auth" class="modal-backdrop p2-modal-backdrop" style="display: none;">
+    <div class="p2-modal-dialog" style="max-width: 440px;">
+      <div class="p2-modal-header">
+        <h3>📱 Авторизация MAX по QR-коду</h3>
+        <button type="button" class="p2-modal-close" onclick="closeMaxUserbotQrModal()">×</button>
+      </div>
+      <div class="p2-modal-body" style="text-align: center;">
+        <div id="max-qr-label" style="font-weight: 600; color: #e2e8f0; margin-bottom: 4px;"></div>
+        <div id="max-qr-status" style="font-size: 13px; color: #94a3b8; margin-bottom: 12px;">Генерирую QR-код...</div>
+        <div id="max-qr-img-wrap" style="display: none; justify-content: center; margin: 8px auto 12px; padding: 12px; background: #ffffff; border-radius: 12px; width: fit-content;">
+          <img id="max-qr-img" src="" alt="MAX QR" style="width: 240px; height: 240px; display: block; image-rendering: pixelated;">
+        </div>
+        <small class="field-hint" style="display: block; text-align: left; line-height: 1.45;">
+          Откройте приложение <b>MAX</b> → <b>Настройки</b> → <b>Устройства</b> → <b>Подключить устройство</b> и отсканируйте код. QR-код также отправлен в личный Telegram владельца.
+        </small>
+      </div>
+      <div class="p2-modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="refreshMaxUserbotQr()">🔄 Обновить QR</button>
+        <button type="button" class="btn btn-primary" onclick="closeMaxUserbotQrModal()">Закрыть</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Modal: Добавление внешнего MCP-сервера / LLM-делегата -->
   <div id="modal-external-provider" class="modal-backdrop p2-modal-backdrop" style="display: none;">
     <div class="p2-modal-dialog">
@@ -1505,6 +1529,6 @@
 
   <div id="toast" class="toast">Успешно обновлено</div>
 
-  <script src="static/app.js?v=0.0.317"></script>
+  <script src="static/app.js?v=0.0.318"></script>
 </body>
 </html>

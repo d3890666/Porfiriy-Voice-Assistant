@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import datetime
 import io
 import logging
 import os
 import struct
+import time
 import zlib
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -57,6 +59,7 @@ class MaxUserbotPlugin(PorfiriyPlugin):
     provider_id = "builtin.max_userbot"
     _lock = asyncio.Lock()
     _auth_tasks: Dict[str, asyncio.Task] = {}
+    _pending_qr: Dict[str, Dict[str, Any]] = {}
 
     def get_tool_specs(self, db: PorfiriyDB, provider: Dict[str, Any]) -> List[Dict[str, Any]]:
         owner_prop = {
@@ -120,6 +123,81 @@ class MaxUserbotPlugin(PorfiriyPlugin):
         return os.path.join(MAX_SESSIONS_DIR, f"{clean}.db")
 
     @classmethod
+    def _session_path_for_account(cls, acc: Dict[str, Any]) -> str:
+        os.makedirs(MAX_SESSIONS_DIR, exist_ok=True)
+        sname = str(((acc or {}).get("settings") or {}).get("session_name") or "").strip()
+        if sname:
+            base = os.path.basename(sname)
+            if base and base != "." and base != "..":
+                if not base.endswith(".db"):
+                    base = f"{base}.db"
+                return os.path.join(MAX_SESSIONS_DIR, base)
+        owner_or_id = (acc or {}).get("owner_user_id") or (acc or {}).get("id") or "denis"
+        return cls._session_path_for(str(owner_or_id))
+
+    @classmethod
+    def sync_accounts_from_sessions(cls, db: Any) -> None:
+        if not db:
+            return
+        prov = db.get_provider(cls.provider_id, mask_secrets=False) or {}
+        accounts = prov.get("accounts") or []
+        referenced_basenames = set()
+        for a in accounts:
+            sp = cls._session_path_for_account(a)
+            referenced_basenames.add(os.path.basename(sp))
+            exists = os.path.exists(sp)
+            st = str(a.get("status") or "")
+            if exists and st not in ("authorized", "awaiting_qr"):
+                db.update_provider_account_status(a["id"], "authorized", "")
+            elif not exists and st == "authorized":
+                db.update_provider_account_status(a["id"], "unconfigured", "")
+
+        if not os.path.isdir(MAX_SESSIONS_DIR):
+            return
+        users = db.list_users(active_only=False) or []
+        users_by_id = {(u.get("id") or "").lower(): u for u in users if u.get("id")}
+        for fn in sorted(os.listdir(MAX_SESSIONS_DIR)):
+            if not fn.endswith(".db") or fn in referenced_basenames:
+                continue
+            uid_guess = fn[:-3].lower()
+            matched = users_by_id.get(uid_guess)
+            owner_uid = matched["id"] if matched else None
+            uname = (matched.get("name") if matched else None) or fn[:-3]
+            acc = db.upsert_provider_account(
+                provider_id=cls.provider_id,
+                label=f"MAX ({uname})",
+                owner_user_id=owner_uid,
+                settings={"session_name": fn},
+                enabled=True,
+            )
+            db.update_provider_account_status(acc["id"], "authorized", "")
+
+    @classmethod
+    def delete_account_session(cls, acc: Dict[str, Any], db: Any = None) -> None:
+        aid = str((acc or {}).get("id") or "")
+        if aid:
+            task = cls._auth_tasks.pop(aid, None)
+            if task and not task.done():
+                task.cancel()
+            cls._pending_qr.pop(aid, None)
+        sp = cls._session_path_for_account(acc)
+        target_base = os.path.basename(sp)
+        if db is not None:
+            prov = db.get_provider(cls.provider_id, mask_secrets=False) or {}
+            for other in (prov.get("accounts") or []):
+                if str(other.get("id") or "") == aid:
+                    continue
+                if os.path.basename(cls._session_path_for_account(other)) == target_base:
+                    return
+        for suffix in ("", "-wal", "-shm"):
+            p = sp + suffix
+            if os.path.exists(p):
+                try:
+                    os.remove(p)
+                except Exception as e:
+                    logger.warning(f"[MAX] Failed to remove session file {p}: {e}")
+
+    @classmethod
     def _resolve_user(cls, db: Any, raw_owner: str = "", ctx: Optional[Dict[str, Any]] = None) -> Tuple[str, str]:
         users = db.list_users(active_only=True) if db else []
         q = (raw_owner or "").strip().lower()
@@ -176,19 +254,54 @@ class MaxUserbotPlugin(PorfiriyPlugin):
         return out
 
     def _select_targets(self, db: Any, raw_owner: str, ctx: Optional[Dict[str, Any]]) -> List[Tuple[str, str]]:
+        try:
+            self.sync_accounts_from_sessions(db)
+        except Exception:
+            pass
+        prov = db.get_provider(self.provider_id, mask_secrets=False) if db else None
+        accounts = [a for a in ((prov or {}).get("accounts") or []) if a.get("enabled")]
+        auth_accounts = [a for a in accounts if os.path.exists(self._session_path_for_account(a))]
+
         if (raw_owner or "").strip():
             uid, uname = self._resolve_user(db, raw_owner, ctx)
+            for a in auth_accounts:
+                if (a.get("owner_user_id") or "").lower() == uid.lower():
+                    return [(self._session_path_for_account(a), a.get("owner_user_name") or uname)]
             return [(uid, uname)]
+
         speaker = str((ctx or {}).get("speaker_user_id") or "").strip().lower()
         if speaker:
             uid, uname = self._resolve_user(db, speaker, ctx)
+            for a in auth_accounts:
+                if (a.get("owner_user_id") or "").lower() == uid.lower():
+                    return [(self._session_path_for_account(a), a.get("owner_user_name") or uname)]
             if os.path.exists(self._session_path_for(uid)):
                 return [(uid, uname)]
+
+        if auth_accounts:
+            return [
+                (self._session_path_for_account(a), a.get("owner_user_name") or a.get("label") or "Дом")
+                for a in auth_accounts
+            ]
         return self._list_authorized_owners(db)
 
     def get_prompt_snippet(self, db: PorfiriyDB, provider: Dict[str, Any], options: Dict[str, Any]) -> str:
-        auth = self._list_authorized_owners(db)
-        accs_text = ", ".join(f"{name} (owner={uid})" for uid, name in auth) if auth else "авторизованных аккаунтов пока нет"
+        try:
+            self.sync_accounts_from_sessions(db)
+        except Exception:
+            pass
+        prov = db.get_provider(self.provider_id, mask_secrets=False) if db else provider
+        accounts = [a for a in ((prov or {}).get("accounts") or []) if a.get("enabled")]
+        auth_accs = [
+            f"{a['label']} (owner={a.get('owner_user_name') or 'Дом'}, id={a.get('owner_user_id') or 'family'})"
+            for a in accounts
+            if a.get("status") == "authorized" or os.path.exists(self._session_path_for_account(a))
+        ]
+        if auth_accs:
+            accs_text = ", ".join(auth_accs)
+        else:
+            auth = self._list_authorized_owners(db)
+            accs_text = ", ".join(f"{name} (owner={uid})" for uid, name in auth) if auth else "авторизованных аккаунтов пока нет"
         return (
             "### MAX MESSENGER (builtin.max_userbot, read-only):\n"
             f"- Подключённые аккаунты MAX: {accs_text}.\n"
@@ -197,8 +310,11 @@ class MaxUserbotPlugin(PorfiriyPlugin):
             "- Ты видишь прикреплённые фото и названия файлов в чатах MAX. Плагин строго read-only: отправлять сообщения в MAX нельзя."
         )
 
-    async def _with_client(self, owner_id: str, fn: Callable[[Any], Any]) -> Any:
-        sess_path = self._session_path_for(owner_id)
+    async def _with_client(self, owner_or_path: str, fn: Callable[[Any], Any]) -> Any:
+        if owner_or_path.endswith(".db") and os.path.isabs(owner_or_path):
+            sess_path = owner_or_path
+        else:
+            sess_path = self._session_path_for(owner_or_path)
         if not os.path.exists(sess_path):
             raise FileNotFoundError(f"Сессия MAX для '{owner_id}' не найдена. Вызови max_start_qr_auth(owner='{owner_id}') и отсканируй QR-код.")
         try:
@@ -321,73 +437,141 @@ class MaxUserbotPlugin(PorfiriyPlugin):
                 else:
                     logger.warning(f"[MAX] QR sendPhoto failed HTTP {resp.status}: {body[:250]}")
 
+    @classmethod
+    async def start_qr_auth_for_account(cls, db: Any, account_id: str, ha_api: Any = None) -> Dict[str, Any]:
+        acc = db.get_provider_account(account_id, mask_secrets=False) if db else None
+        if not acc:
+            return {"success": False, "error": "Аккаунт не найден"}
+
+        try:
+            from pymax import QrAuthFlow, QrHandler, WebClient
+        except ImportError as e:
+            return {"success": False, "error": f"Библиотека pymax не установлена: {e}"}
+
+        sess_path = cls._session_path_for_account(acc)
+        sess_name = os.path.basename(sess_path)
+        try:
+            db.upsert_provider_account(
+                provider_id=cls.provider_id,
+                label=acc.get("label") or f"MAX ({acc.get('owner_user_name') or 'Дом'})",
+                owner_user_id=acc.get("owner_user_id"),
+                settings={"session_name": sess_name},
+                account_id=account_id,
+                enabled=bool(acc.get("enabled", True)),
+            )
+        except Exception:
+            pass
+
+        prev = cls._auth_tasks.pop(account_id, None)
+        if prev and not prev.done():
+            prev.cancel()
+        cls._pending_qr.pop(account_id, None)
+        db.update_provider_account_status(account_id, "awaiting_qr", "")
+
+        tg_target = str(acc.get("owner_user_id") or "denis").strip() or "denis"
+        owner_name = str(acc.get("owner_user_name") or acc.get("label") or tg_target)
+        first_qr_evt = asyncio.Event()
+
+        class _WebAndTgQrHandler(QrHandler):
+            async def show_qr(self, qr_link: str) -> None:
+                png_bytes = _render_qr_png(qr_link, scale=10)
+                cls._pending_qr[account_id] = {
+                    "png_b64": base64.b64encode(png_bytes).decode("ascii"),
+                    "updated_at": time.time(),
+                }
+                first_qr_evt.set()
+                await MaxUserbotPlugin._send_qr_photo_to_tg(db, tg_target, qr_link)
+
+        async def _run_qr() -> None:
+            client = WebClient(
+                session_name=sess_name,
+                work_dir=os.path.dirname(sess_path),
+                auth_flow=QrAuthFlow(_WebAndTgQrHandler()),
+            )
+            try:
+                await client._ensure_runtime()
+                await client._app.start()
+                db.update_provider_account_status(account_id, "authorized", "")
+                cls._pending_qr.pop(account_id, None)
+                tg_prov = db.get_provider("builtin.telegram_bot", mask_secrets=False)
+                if tg_prov and tg_prov.get("enabled"):
+                    await TelegramBotPlugin.send_message(
+                        db=db,
+                        provider=tg_prov,
+                        ha_api=ha_api,
+                        target=tg_target,
+                        text=f"✅ MAX для {owner_name} успешно подключён (read-only)!",
+                    )
+            except asyncio.CancelledError:
+                cls._pending_qr.pop(account_id, None)
+                raise
+            except Exception as e_qr:
+                logger.warning(f"[MAX] QR auth failed for account={account_id}: {e_qr}")
+                db.update_provider_account_status(account_id, "error", str(e_qr))
+                cls._pending_qr.pop(account_id, None)
+                tg_prov = db.get_provider("builtin.telegram_bot", mask_secrets=False)
+                if tg_prov and tg_prov.get("enabled"):
+                    await TelegramBotPlugin.send_message(
+                        db=db,
+                        provider=tg_prov,
+                        ha_api=ha_api,
+                        target=tg_target,
+                        text=f"⚠️ Ошибка QR-авторизации MAX: {e_qr}",
+                    )
+            finally:
+                try:
+                    await client.close()
+                except Exception:
+                    pass
+
+        cls._auth_tasks[account_id] = asyncio.create_task(_run_qr())
+        try:
+            await asyncio.wait_for(first_qr_evt.wait(), timeout=4.0)
+        except asyncio.TimeoutError:
+            pass
+
+        qr_b64 = (cls._pending_qr.get(account_id) or {}).get("png_b64", "")
+        return {
+            "success": True,
+            "account_id": account_id,
+            "status": "awaiting_qr",
+            "qr_png_b64": qr_b64,
+        }
+
+    @classmethod
+    def get_auth_status(cls, db: Any, account_id: str) -> Dict[str, Any]:
+        acc = db.get_provider_account(account_id, mask_secrets=False) if db else None
+        if not acc:
+            return {"success": False, "error": "Аккаунт не найден"}
+        return {
+            "success": True,
+            "status": acc.get("status") or "unconfigured",
+            "last_error": acc.get("last_error") or "",
+            "qr_png_b64": (cls._pending_qr.get(account_id) or {}).get("png_b64", ""),
+        }
+
     async def execute_tool(self, tool_name: str, args: Dict[str, Any], ctx: Dict[str, Any]) -> Dict[str, Any]:
         db = ctx.get("db")
         raw_owner = str(args.get("owner") or "").strip()
 
         if tool_name == "max_start_qr_auth":
             owner_id, owner_name = self._resolve_user(db, raw_owner, ctx)
-            prev = self._auth_tasks.get(owner_id)
-            if prev and not prev.done():
-                prev.cancel()
-
-            try:
-                from pymax import QrAuthFlow, QrHandler, WebClient
-            except ImportError as e:
-                return {"status": "error", "error": f"Библиотека pymax не установлена: {e}"}
-
-            sess_path = self._session_path_for(owner_id)
-
-            class _TgQrHandler(QrHandler):
-                async def show_qr(self, qr_link: str) -> None:
-                    await MaxUserbotPlugin._send_qr_photo_to_tg(db, owner_id, qr_link)
-
-            async def _run_qr() -> None:
-                client = WebClient(
-                    session_name=os.path.basename(sess_path),
-                    work_dir=os.path.dirname(sess_path),
-                    auth_flow=QrAuthFlow(_TgQrHandler()),
+            prov = db.get_provider(self.provider_id, mask_secrets=False) if db else None
+            existing_acc = next(
+                (a for a in ((prov or {}).get("accounts") or []) if (a.get("owner_user_id") or "").lower() == owner_id.lower()),
+                None,
+            )
+            if not existing_acc:
+                existing_acc = db.upsert_provider_account(
+                    provider_id=self.provider_id,
+                    label=f"MAX ({owner_name})",
+                    owner_user_id=owner_id,
+                    settings={"session_name": os.path.basename(self._session_path_for(owner_id))},
+                    enabled=True,
                 )
-                try:
-                    await client._ensure_runtime()
-                    await client._app.start()
-                    try:
-                        db.upsert_provider_account(
-                            provider_id=self.provider_id,
-                            label=f"MAX ({owner_name})",
-                            owner_user_id=owner_id,
-                            settings={"session_name": os.path.basename(sess_path)},
-                            enabled=True,
-                        )
-                    except Exception:
-                        pass
-                    tg_prov = db.get_provider("builtin.telegram_bot", mask_secrets=False)
-                    if tg_prov and tg_prov.get("enabled"):
-                        await TelegramBotPlugin.send_message(
-                            db=db,
-                            provider=tg_prov,
-                            ha_api=ctx.get("ha_api"),
-                            target=owner_id,
-                            text=f"✅ MAX для {owner_name} успешно подключён (read-only)!",
-                        )
-                except Exception as e_qr:
-                    logger.warning(f"[MAX] QR auth failed for {owner_id}: {e_qr}")
-                    tg_prov = db.get_provider("builtin.telegram_bot", mask_secrets=False)
-                    if tg_prov and tg_prov.get("enabled"):
-                        await TelegramBotPlugin.send_message(
-                            db=db,
-                            provider=tg_prov,
-                            ha_api=ctx.get("ha_api"),
-                            target=owner_id,
-                            text=f"⚠️ Ошибка QR-авторизации MAX: {e_qr}",
-                        )
-                finally:
-                    try:
-                        await client.close()
-                    except Exception:
-                        pass
-
-            self._auth_tasks[owner_id] = asyncio.create_task(_run_qr())
+            res = await self.start_qr_auth_for_account(db, existing_acc["id"], ha_api=ctx.get("ha_api"))
+            if not res.get("success"):
+                return {"status": "error", "error": res.get("error") or "Ошибка запуска QR-авторизации"}
             return {"status": "ok", "owner": owner_name, "message": f"QR-код для входа в MAX отправляется в Telegram ({owner_name})."}
 
         targets = self._select_targets(db, raw_owner, ctx)
