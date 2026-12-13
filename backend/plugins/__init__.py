@@ -10,13 +10,14 @@ from .keenetic import KeeneticPlugin
 from .kinowatch import KinoWatchPlugin
 from .yandex_maps import YandexMapsPlugin
 from .digest import DigestPlugin
+from .homelab import HomelabPlugin
 
 logger = logging.getLogger("plugins")
 
 
 def register_builtin_plugins(registry) -> None:
     """Регистрирует все встроенные плагины в едином реестре."""
-    for plugin_cls in (TelegramBotPlugin, MemoryPlugin, TelegramUserbotPlugin, MailImapPlugin, KeeneticPlugin, KinoWatchPlugin, YandexMapsPlugin, DigestPlugin):
+    for plugin_cls in (TelegramBotPlugin, MemoryPlugin, TelegramUserbotPlugin, MailImapPlugin, KeeneticPlugin, KinoWatchPlugin, YandexMapsPlugin, DigestPlugin, HomelabPlugin):
         try:
             registry.register_builtin(plugin_cls())
         except Exception as e:
@@ -32,5 +33,6 @@ __all__ = [
     "KinoWatchPlugin",
     "YandexMapsPlugin",
     "DigestPlugin",
+    "HomelabPlugin",
     "register_builtin_plugins",
 ]

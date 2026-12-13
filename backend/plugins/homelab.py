@@ -1,0 +1,518 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import re
+import socket
+import time
+from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
+
+import aiohttp
+
+try:
+    from ..big_models import big_model_pool_singleton
+    from ..db import PorfiriyDB
+    from ..plugin_registry import PorfiriyPlugin
+    from ..tg_approvals import approval_manager
+    from .telegram_bot import TelegramBotPlugin
+except ImportError:
+    from big_models import big_model_pool_singleton
+    from db import PorfiriyDB
+    from plugin_registry import PorfiriyPlugin
+    from tg_approvals import approval_manager
+    from plugins.telegram_bot import TelegramBotPlugin
+
+logger = logging.getLogger("plugins.homelab")
+
+WATCHDOG_KV_KEY = "homelab_watchdog_state"
+ALLOWED_ACTIONS = {"resume_job", "restart_addon", "wol", "ha_button"}
+
+
+async def _tcp_probe(host: str, port: int, timeout_s: float = 3.0) -> Dict[str, Any]:
+    t0 = time.monotonic()
+    try:
+        fut = asyncio.open_connection(host, port)
+        _, writer = await asyncio.wait_for(fut, timeout=timeout_s)
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except Exception:
+            pass
+        return {"ok": True, "latency_ms": int((time.monotonic() - t0) * 1000)}
+    except Exception as e:
+        return {"ok": False, "latency_ms": int((time.monotonic() - t0) * 1000), "error": str(e)}
+
+
+def _send_wol_packet(mac_str: str) -> None:
+    clean = re.sub(r"[^0-9a-fA-F]", "", mac_str or "")
+    if len(clean) != 12:
+        raise ValueError(f"Некорректный MAC-адрес: '{mac_str}'")
+    packet = b"\xff" * 6 + bytes.fromhex(clean) * 16
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        sock.sendto(packet, ("255.255.255.255", 9))
+
+
+class HomelabPlugin(PorfiriyPlugin):
+    """Домашний сисадмин: read-only диагностика, разбор логов через BigModelPool, watchdog и безопасные действия через tg_approvals."""
+
+    provider_id = "builtin.homelab"
+
+    def get_tool_specs(self, db: PorfiriyDB, provider: Dict[str, Any]) -> List[Dict[str, Any]]:
+        return [
+            {
+                "name": "homelab_status",
+                "description": (
+                    "Быстрый read-only чекап домашней инфраструктуры: колонки, MCP-серверы, Home Assistant, "
+                    "упавшие задачи планировщика и недавние ошибки инструментов."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "scope": {
+                            "type": "string",
+                            "enum": ["all", "devices", "mcp", "ha", "jobs", "audit"],
+                            "description": "Область проверки (по умолчанию 'all').",
+                        },
+                    },
+                },
+            },
+            {
+                "name": "homelab_diagnose_internet",
+                "description": (
+                    "Пошаговая диагностика сети: DNS -> внешний HTTPS -> Google Gemini API -> Serper -> локальный MCP на ПК. "
+                    "Выявляет, на каком именно звене проблема."
+                ),
+                "parameters": {"type": "object", "properties": {}},
+            },
+            {
+                "name": "homelab_investigate",
+                "description": (
+                    "Глубокий многошаговый read-only разбор проблемы через большую модель: анализирует логи HA, "
+                    "логи Порфирия, ошибки инструментов и состояние сети, находит первопричину."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "question": {
+                            "type": "string",
+                            "description": "Что именно проверить или почему что-то не работает.",
+                        },
+                        "send_to_telegram": {
+                            "type": "boolean",
+                            "description": "Отправить подробный диагноз в Telegram (по умолчанию true).",
+                        },
+                    },
+                    "required": ["question"],
+                },
+            },
+            {
+                "name": "homelab_action",
+                "description": (
+                    "Безопасное действие из строгого белого списка (resume_job, restart_addon, wol, ha_button). "
+                    "НИКОГДА не выполняется без подтверждения кнопкой в Telegram."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {
+                            "type": "string",
+                            "enum": ["resume_job", "restart_addon", "wol", "ha_button"],
+                            "description": "Разрешённое действие: resume_job, restart_addon, wol, ha_button.",
+                        },
+                        "target": {
+                            "type": "string",
+                            "description": "Цель (job_id, slug аддона или 'self', имя/MAC ПК для WoL, entity_id кнопки).",
+                        },
+                        "reason": {
+                            "type": "string",
+                            "description": "Короткое пояснение, зачем это действие.",
+                        },
+                    },
+                    "required": ["action", "target"],
+                },
+            },
+            {
+                "name": "homelab_watchdog_tick",
+                "description": (
+                    "Фоновая проверка здоровья (интернет, MCP, упавшие задачи) без траты LLM. "
+                    "Шлёт алерт в Telegram только при смене состояния после порога сбоев."
+                ),
+                "parameters": {"type": "object", "properties": {}},
+            },
+        ]
+
+    def get_prompt_snippet(self, db: PorfiriyDB, provider: Dict[str, Any], options: Dict[str, Any]) -> str:
+        return (
+            "### HOMELAB SYSADMIN (builtin.homelab):\n"
+            "- На «что с домом/сервером/колонками», «статус системы» -> `homelab_status`.\n"
+            "- На «почему тупит интернет / не работает сеть» -> `homelab_diagnose_internet`.\n"
+            "- На «посмотри логи / разберись почему падает X» -> `homelab_investigate`.\n"
+            "- На безопасное восстановление (перезапустить аддон, разбудить ПК по WoL, возобновить задачу) -> `homelab_action` (отправит кнопку подтверждения в Telegram)."
+        )
+
+    @staticmethod
+    async def _supervisor_get(path: str, timeout_s: float = 6.0) -> Optional[Any]:
+        token = os.environ.get("SUPERVISOR_TOKEN") or ""
+        if not token:
+            return None
+        url = f"http://supervisor{path}"
+        headers = {"Authorization": f"Bearer {token}"}
+        try:
+            async with aiohttp.ClientSession() as sess:
+                async with sess.get(url, headers=headers, timeout=aiohttp.ClientTimeout(total=timeout_s)) as resp:
+                    if resp.status != 200:
+                        return None
+                    ctype = (resp.headers.get("Content-Type") or "").lower()
+                    if "json" in ctype:
+                        return await resp.json(content_type=None)
+                    return await resp.text()
+        except Exception:
+            return None
+
+    async def _collect_status(self, scope: str, db: Any, ctx: Dict[str, Any]) -> Dict[str, Any]:
+        out: Dict[str, Any] = {"scope": scope}
+
+        if scope in ("all", "devices"):
+            dm = ctx.get("device_manager")
+            devs = dm.get_all_devices() if dm and hasattr(dm, "get_all_devices") else []
+            out["devices"] = [
+                {
+                    "name": d.get("name") or d.get("mac"),
+                    "type": d.get("device_type"),
+                    "online": bool(d.get("is_online") or d.get("online")),
+                    "fw": d.get("fw_version") or d.get("firmware_version") or "",
+                }
+                for d in devs
+            ]
+
+        if scope in ("all", "mcp"):
+            mcp_list = []
+            for p in db.list_providers(mask_secrets=True, enabled_only=True):
+                if p.get("kind") != "mcp_http":
+                    continue
+                url = str((p.get("config") or {}).get("url") or "").strip()
+                parsed = urlparse(url)
+                host = parsed.hostname or ""
+                port = parsed.port or (443 if parsed.scheme == "https" else 80)
+                probe = await _tcp_probe(host, port, 2.5) if host else {"ok": False, "error": "no host"}
+                mcp_list.append({"id": p["id"], "title": p.get("title"), **probe})
+            out["mcp"] = mcp_list
+
+        if scope in ("all", "ha"):
+            ha_info: Dict[str, Any] = {}
+            core = await self._supervisor_get("/core/info")
+            if isinstance(core, dict):
+                ha_info["core_version"] = (core.get("data") or {}).get("version")
+            host_i = await self._supervisor_get("/host/info")
+            if isinstance(host_i, dict):
+                d = host_i.get("data") or {}
+                ha_info["hostname"] = d.get("hostname")
+                ha_info["disk_free_gb"] = d.get("disk_free")
+            ha_api = ctx.get("ha_api")
+            if ha_api:
+                try:
+                    states = await ha_api.get_states()
+                    sensors = []
+                    for s in states or []:
+                        eid = str(s.get("entity_id") or "")
+                        if any(k in eid for k in ("cpu", "memory", "disk_use", "processor_temperature", "keenetic")):
+                            sensors.append({"entity_id": eid, "state": s.get("state")})
+                    ha_info["key_sensors"] = sensors[:15]
+                except Exception:
+                    pass
+            out["ha"] = ha_info
+
+        if scope in ("all", "jobs"):
+            jobs = db.list_scheduled_jobs()
+            out["failed_jobs"] = [
+                {"id": j["id"], "title": j.get("title"), "status": j.get("status"), "last_error": j.get("last_error")}
+                for j in jobs
+                if j.get("status") in ("paused_error", "error")
+            ]
+
+        if scope in ("all", "audit"):
+            logs = db.list_audit_log(limit=40)
+            out["recent_errors"] = [
+                {"ts": r.get("ts"), "tool": r.get("tool_name"), "error": r.get("error")}
+                for r in logs
+                if r.get("status") != "ok"
+            ][:10]
+
+        return out
+
+    async def _diagnose_internet(self, db: Any) -> Dict[str, Any]:
+        checks: Dict[str, Any] = {}
+        loop = asyncio.get_running_loop()
+
+        # 1. DNS
+        t0 = time.monotonic()
+        try:
+            await asyncio.wait_for(loop.getaddrinfo("google.com", 443), timeout=3.0)
+            checks["dns"] = {"ok": True, "latency_ms": int((time.monotonic() - t0) * 1000)}
+        except Exception as e:
+            checks["dns"] = {"ok": False, "error": str(e)}
+
+        # 2. External HTTPS
+        t1 = time.monotonic()
+        try:
+            async with aiohttp.ClientSession() as sess:
+                async with sess.get("https://www.google.com/generate_204", timeout=aiohttp.ClientTimeout(total=4.0)) as resp:
+                    checks["https_ext"] = {"ok": resp.status in (200, 204), "status": resp.status, "latency_ms": int((time.monotonic() - t1) * 1000)}
+        except Exception as e:
+            checks["https_ext"] = {"ok": False, "error": str(e)}
+
+        # 3. Gemini API & Serper
+        checks["gemini_api"] = await _tcp_probe("generativelanguage.googleapis.com", 443, 3.0)
+        checks["serper_api"] = await _tcp_probe("google.serper.dev", 443, 3.0)
+
+        # 4. Local MCP
+        mcp_prov = db.get_provider("mcp.marketplaces", mask_secrets=True)
+        if mcp_prov and mcp_prov.get("enabled"):
+            url = str((mcp_prov.get("config") or {}).get("url") or "").strip()
+            p = urlparse(url)
+            if p.hostname:
+                checks["local_mcp"] = await _tcp_probe(p.hostname, p.port or (443 if p.scheme == "https" else 80), 2.5)
+
+        if not checks["dns"]["ok"]:
+            verdict = "Проблема с DNS (не резолвятся домены)."
+        elif not checks["https_ext"]["ok"]:
+            verdict = "Нет внешнего интернета (HTTPS недоступен)."
+        elif not checks["gemini_api"]["ok"]:
+            verdict = "Интернет есть, но недоступен Google Gemini API."
+        elif "local_mcp" in checks and not checks["local_mcp"]["ok"]:
+            verdict = "Внешний интернет в норме, но отвалился локальный MCP на ПК."
+        else:
+            verdict = "Все ключевые узлы сети и API доступны."
+
+        return {"status": "ok", "checks": checks, "verdict": verdict}
+
+    async def execute_tool(self, tool_name: str, args: Dict[str, Any], ctx: Dict[str, Any]) -> Dict[str, Any]:
+        db = ctx.get("db")
+        prov = ctx.get("provider") or {}
+        cfg = dict(prov.get("config") or {})
+        opts = ctx.get("options") or {}
+
+        if tool_name == "homelab_status":
+            scope = str(args.get("scope") or "all").strip().lower()
+            data = await self._collect_status(scope, db, ctx)
+            return {"status": "ok", **data}
+
+        if tool_name == "homelab_diagnose_internet":
+            return await self._diagnose_internet(db)
+
+        if tool_name == "homelab_investigate":
+            question = str(args.get("question") or "Проверь общее состояние и ошибки").strip()
+            send_tg = bool(args.get("send_to_telegram", cfg.get("auto_send_telegram", True)))
+            observations: List[Dict[str, Any]] = []
+            diagnosis_html = ""
+            voice_summary = ""
+
+            for step in range(4):
+                prompt = (
+                    "Ты — домашний сисадмин Порфирий (строго READ-ONLY диагностика, никаких деструктивных советов).\n"
+                    f"ВОПРОС: {question}\n"
+                    f"НАБЛЮДЕНИЯ: {json.dumps(observations, ensure_ascii=False)[:35000]}\n\n"
+                    "ДОСТУПНЫЕ READ-ONLY ЗОНДЫ:\n"
+                    "- status: состояние колонок, MCP, HA, упавших задач\n"
+                    "- diagnose_internet: проверка DNS, HTTPS, Gemini API, Serper, MCP\n"
+                    "- ha_error_log: последние строки error_log Home Assistant\n"
+                    "- self_logs: последние строки логов аддона Порфирия\n"
+                    "- audit_errors: последние ошибки инструментов из SQLite\n\n"
+                    "ОТВЕТЬ СТРОГО ОДНИМ JSON-ОБЪЕКТОМ:\n"
+                    "- Если нужен зонд (макс. 3 шага): {\"probe\": \"status|diagnose_internet|ha_error_log|self_logs|audit_errors\"}\n"
+                    "- Если готов диагноз: {\"diagnosis_html\": \"Telegram HTML (<b>, <code>, <i>)\", \"voice_summary\": \"2-3 фразы для голоса\"}"
+                )
+                res = await big_model_pool_singleton.run_text_task(prompt, opts)
+                if not res.get("success"):
+                    return {"status": "error", "error": res.get("error") or "BigModelPool failed"}
+                raw = (res.get("text") or "").strip()
+                if raw.startswith("```"):
+                    raw = raw.split("\n", 1)[-1].rstrip("`").strip()
+                try:
+                    parsed = json.loads(raw)
+                except Exception:
+                    m = re.search(r"\{[\s\S]*\}", raw)
+                    parsed = json.loads(m.group(0)) if m else {"diagnosis_html": raw, "voice_summary": raw[:250]}
+
+                probe_name = str(parsed.get("probe") or "").strip()
+                if probe_name and step < 3:
+                    if probe_name == "status":
+                        p_res = await self._collect_status("all", db, ctx)
+                    elif probe_name == "diagnose_internet":
+                        p_res = await self._diagnose_internet(db)
+                    elif probe_name == "ha_error_log":
+                        txt = await self._supervisor_get("/core/api/error_log")
+                        p_res = (str(txt)[-8000:] if txt else "Supervisor API недоступен")
+                    elif probe_name == "self_logs":
+                        txt = await self._supervisor_get("/addons/self/logs")
+                        p_res = (str(txt)[-8000:] if txt else "Supervisor API недоступен")
+                    elif probe_name == "audit_errors":
+                        p_res = [r for r in db.list_audit_log(limit=50) if r.get("status") != "ok"][:15]
+                    else:
+                        p_res = f"Неизвестный зонд: {probe_name}"
+                    observations.append({"probe": probe_name, "result": p_res})
+                    continue
+
+                diagnosis_html = str(parsed.get("diagnosis_html") or "").strip()
+                voice_summary = str(parsed.get("voice_summary") or "").strip()
+                break
+
+            if not diagnosis_html:
+                diagnosis_html = f"🛠️ <b>Диагностика:</b> {question}\nНе удалось сформировать отчёт."
+            if not voice_summary:
+                voice_summary = re.sub(r"<[^>]+>", "", diagnosis_html)[:280]
+
+            tg_sent = False
+            if send_tg:
+                tg_prov = db.get_provider("builtin.telegram_bot", mask_secrets=False)
+                if tg_prov and tg_prov.get("enabled"):
+                    dev = ctx.get("dev") or {}
+                    mac = str(dev.get("mac") or "")
+                    tg_target = mac[3:] if mac.startswith("tg_") and len(mac) > 3 else "denis"
+                    s_res = await TelegramBotPlugin.send_message(
+                        db=db,
+                        provider=tg_prov,
+                        ha_api=ctx.get("ha_api"),
+                        target=tg_target,
+                        text=diagnosis_html,
+                        parse_mode="HTML",
+                        disable_web_page_preview=True,
+                    )
+                    tg_sent = s_res.get("status") == "ok"
+
+            return {
+                "status": "ok",
+                "sent_to_telegram": tg_sent,
+                "voice_summary": voice_summary,
+                "diagnosis_html": diagnosis_html,
+            }
+
+        if tool_name == "homelab_action":
+            action = str(args.get("action") or "").strip().lower()
+            target = str(args.get("target") or "").strip()
+            reason = str(args.get("reason") or "Запрос пользователя").strip()
+            if action not in ALLOWED_ACTIONS:
+                return {"status": "error", "error": f"Действие '{action}' запрещено политикой безопасности."}
+            if not target:
+                return {"status": "error", "error": "Не указана цель (target)."}
+
+            if action == "restart_addon":
+                allowed = set(str(x) for x in (cfg.get("allowed_restart_addons") or ["self"]))
+                if target not in allowed:
+                    return {"status": "error", "error": f"Перезапуск аддона '{target}' не разрешён в настройках."}
+
+            if action == "ha_button" and not target.startswith("button."):
+                return {"status": "error", "error": "Для ha_button разрешён только домен button.*"}
+
+            async def _exec() -> str:
+                if action == "resume_job":
+                    job = db.get_scheduled_job(target)
+                    if not job:
+                        return f"Задача '{target}' не найдена."
+                    db.upsert_scheduled_job(
+                        job_id=job["id"],
+                        job_type=job["job_type"],
+                        title=job["title"],
+                        owner_user_id=job["owner_user_id"],
+                        cron_or_run_at=job["cron_or_run_at"],
+                        trigger=job["trigger"],
+                        action=job["action"],
+                        notify_channel=job["notify_channel"],
+                        quiet_hours=job["quiet_hours"],
+                        one_shot=job["one_shot"],
+                        enabled=True,
+                        status="active",
+                        next_run_at=job.get("next_run_at"),
+                    )
+                    return f"Задача '{job['title']}' возобновлена."
+                if action == "wol":
+                    mac_addr = str((cfg.get("wol_targets") or {}).get(target) or target).strip()
+                    _send_wol_packet(mac_addr)
+                    return f"WoL-пакет отправлен на {mac_addr}."
+                if action == "ha_button":
+                    ha_api = ctx.get("ha_api")
+                    if not ha_api:
+                        return "HA API недоступен."
+                    await ha_api.call_service("button", "press", {"entity_id": target})
+                    return f"Кнопка {target} нажата."
+                if action == "restart_addon":
+                    token = os.environ.get("SUPERVISOR_TOKEN") or ""
+                    if not token:
+                        return "SUPERVISOR_TOKEN недоступен."
+                    async with aiohttp.ClientSession() as sess:
+                        async with sess.post(
+                            f"http://supervisor/addons/{target}/restart",
+                            headers={"Authorization": f"Bearer {token}"},
+                            timeout=aiohttp.ClientTimeout(total=15),
+                        ) as resp:
+                            return f"Рестарт аддона {target}: HTTP {resp.status}."
+                return "Выполнено."
+
+            appr = await approval_manager.request_approval(
+                title=f"🛠️ Homelab: {action}",
+                details_text=f"Цель: {target}\nПричина: {reason}",
+                on_approve=_exec,
+                db=db,
+            )
+            if not appr.get("success"):
+                return {"status": "error", "error": appr.get("error") or "Не удалось отправить подтверждение"}
+            return {
+                "status": "pending_approval",
+                "message": f"Запрос на '{action}' ({target}) отправлен в Telegram для подтверждения.",
+            }
+
+        if tool_name == "homelab_watchdog_tick":
+            threshold = max(1, int(cfg.get("watchdog_fail_threshold") or 2))
+            raw_state = db.get_kv(WATCHDOG_KV_KEY, "")
+            try:
+                state = json.loads(raw_state) if raw_state else {}
+            except Exception:
+                state = {}
+            if not isinstance(state, dict):
+                state = {}
+
+            checks: Dict[str, bool] = {}
+            if cfg.get("watchdog_check_internet", True):
+                inet = await self._diagnose_internet(db)
+                checks["internet"] = bool(inet["checks"]["dns"]["ok"] and inet["checks"]["https_ext"]["ok"])
+            if cfg.get("watchdog_check_mcp", True):
+                st_mcp = await self._collect_status("mcp", db, ctx)
+                mcp_items = st_mcp.get("mcp") or []
+                if mcp_items:
+                    checks["mcp"] = all(m.get("ok") for m in mcp_items)
+            if cfg.get("watchdog_check_jobs", True):
+                st_jobs = await self._collect_status("jobs", db, ctx)
+                checks["jobs"] = len(st_jobs.get("failed_jobs") or []) == 0
+
+            alerts: List[str] = []
+            for key, is_ok in checks.items():
+                entry = state.get(key) or {"status": "ok", "fails": 0}
+                if is_ok:
+                    if entry.get("status") == "fail":
+                        alerts.append(f"✅ <b>Восстановилось:</b> {key}")
+                    state[key] = {"status": "ok", "fails": 0}
+                else:
+                    fails = int(entry.get("fails") or 0) + 1
+                    prev_st = entry.get("status", "ok")
+                    new_st = prev_st
+                    if fails >= threshold and prev_st != "fail":
+                        new_st = "fail"
+                        alerts.append(f"🚨 <b>Сбой Homelab:</b> {key} (ошибок подряд: {fails})")
+                    state[key] = {"status": new_st, "fails": fails}
+
+            db.set_kv(WATCHDOG_KV_KEY, json.dumps(state, ensure_ascii=False))
+            if alerts:
+                return {
+                    "status": "ok",
+                    "notify": True,
+                    "alert_sent": True,
+                    "message_html": "\n".join(alerts),
+                    "state": state,
+                }
+            return {"status": "ok", "notify": False, "alert_sent": False, "state": state}
+
+        return {"status": "error", "error": f"Unknown tool: {tool_name}"}

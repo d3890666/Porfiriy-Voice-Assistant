@@ -463,9 +463,27 @@ class PorfiriyDB:
                     ensure_ascii=False,
                 ),
             ),
+            (
+                "builtin.homelab",
+                "builtin",
+                "Домашний сисадмин (Homelab)",
+                "Диагностика сети, колонок, Home Assistant, MCP и логов через большую модель; безопасные действия строго через подтверждение в Telegram.",
+                json.dumps(
+                    {
+                        "wol_targets": {},
+                        "watchdog_check_mcp": True,
+                        "watchdog_check_internet": True,
+                        "watchdog_check_jobs": True,
+                        "watchdog_fail_threshold": 2,
+                        "allowed_restart_addons": ["self"],
+                        "auto_send_telegram": True,
+                    },
+                    ensure_ascii=False,
+                ),
+            ),
         ]
         for pid, kind, title, desc, cfg in builtin_providers:
-            en_default = 1 if pid == "builtin.digest" else 0
+            en_default = 1 if pid in ("builtin.digest", "builtin.homelab") else 0
             conn.execute(
                 """
                 INSERT OR IGNORE INTO tool_providers(
