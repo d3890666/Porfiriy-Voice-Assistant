@@ -598,6 +598,12 @@ class IntercomWatcher:
             gemini_window: List[float] = []
             hls_failures = 0
             prev_gray: Optional[np.ndarray] = None
+            backoff_state: Dict[str, float] = {
+                "consec_rejects": 0,
+                "last_face_seen_ts": 0.0,
+                "last_reject_h": 0.0,
+                "last_reject_sc": 0.0,
+            }
 
             while time.time() < self.expires_at:
                 stream_url = None
@@ -640,11 +646,13 @@ class IntercomWatcher:
                         opened = await self._process_frame(
                             bgr, ha_api, options, sw_eid, min_face_pct, yunet_thr, min_conf,
                             gemini_window, last_gemini_ts_ref, last_nm_ref, prev_gray_ref,
+                            backoff_state,
                         )
                         last_gemini_ts = last_gemini_ts_ref[0]
                         last_nearmiss_ts = last_nm_ref[0]
                         prev_gray = prev_gray_ref[0]
                         if opened:
+                            logger.info("[INTERCOM] Watcher stopped (opened)")
                             self.state = "idle"
                             return
 
@@ -689,11 +697,13 @@ class IntercomWatcher:
                             opened = await self._process_frame(
                                 bgr, ha_api, options, sw_eid, min_face_pct, yunet_thr, min_conf,
                                 gemini_window, last_gemini_ts_ref, last_nm_ref, prev_gray_ref,
+                                backoff_state,
                             )
                             last_gemini_ts = last_gemini_ts_ref[0]
                             last_nearmiss_ts = last_nm_ref[0]
                             prev_gray = prev_gray_ref[0]
                             if opened:
+                                logger.info("[INTERCOM] Watcher stopped (opened)")
                                 self.state = "idle"
                                 return
                     await asyncio.sleep(2.0)
@@ -729,13 +739,14 @@ class IntercomWatcher:
         last_gemini_ts_ref: List[float],
         last_nm_ref: List[float],
         prev_gray_ref: List[Optional[np.ndarray]],
+        backoff_state: Dict[str, float],
     ) -> bool:
         self.stats["frames"] += 1
         qualifying_box = None
         best_nearmiss = None
 
         if self.detector.ready:
-            det_thr = min(0.35, yunet_thr) if self.debug_tg else yunet_thr
+            det_thr = min(0.50, yunet_thr) if self.debug_tg else yunet_thr
             faces = await asyncio.to_thread(self.detector.detect, bgr, det_thr)
             active_h = float(self.detector.input_w) * 9.0 / 16.0
             in_h_f = float(self.detector.input_h)
@@ -752,7 +763,7 @@ class IntercomWatcher:
                 if face_h_pct >= min_face_pct and sc >= yunet_thr:
                     qualifying_box = box
                     break
-                if self.debug_tg and face_h_pct >= 2.5 and sc >= 0.35 and best_nearmiss is None:
+                if self.debug_tg and face_h_pct >= 5.0 and sc >= 0.50 and best_nearmiss is None:
                     best_nearmiss = (box, face_h_pct, sc)
         else:
             # Простой motion fallback если ONNX недоступен
@@ -762,9 +773,18 @@ class IntercomWatcher:
             if prev is not None and float(np.mean(np.abs(gray - prev))) > 12.0:
                 qualifying_box = (YUNET_W * 0.25, YUNET_H * 0.15, YUNET_W * 0.75, YUNET_H * 0.85, 0.5)
 
+        now = time.time()
         if not qualifying_box:
-            if best_nearmiss is not None and (time.time() - last_nm_ref[0]) >= 3.0:
-                last_nm_ref[0] = time.time()
+            if (
+                backoff_state["consec_rejects"] > 0
+                and backoff_state["last_face_seen_ts"] > 0
+                and (now - backoff_state["last_face_seen_ts"]) >= 2.0
+            ):
+                backoff_state["consec_rejects"] = 0
+                backoff_state["last_reject_h"] = 0.0
+                backoff_state["last_reject_sc"] = 0.0
+            if best_nearmiss is not None and (now - last_nm_ref[0]) >= 3.0:
+                last_nm_ref[0] = now
                 self.stats["near_misses"] += 1
                 _, nm_h, nm_sc = best_nearmiss
                 logger.info(
@@ -776,8 +796,20 @@ class IntercomWatcher:
             return False
 
         self.stats["faces_detected"] += 1
-        now = time.time()
-        if now - last_gemini_ts_ref[0] < 4.0:
+        face_h_pct = (qualifying_box[3] - qualifying_box[1]) / (float(self.detector.input_w) * 9.0 / 16.0) * 100.0
+        face_sc = float(qualifying_box[4])
+        if backoff_state["consec_rejects"] > 0 and (
+            (backoff_state["last_face_seen_ts"] > 0 and (now - backoff_state["last_face_seen_ts"]) >= 2.0)
+            or abs(face_h_pct - backoff_state["last_reject_h"]) >= 4.0
+            or (face_sc - backoff_state["last_reject_sc"]) >= 0.10
+        ):
+            backoff_state["consec_rejects"] = 0
+            backoff_state["last_reject_h"] = 0.0
+            backoff_state["last_reject_sc"] = 0.0
+        backoff_state["last_face_seen_ts"] = now
+
+        cooldown = 9.0 if backoff_state["consec_rejects"] >= 3 else 4.0
+        if now - last_gemini_ts_ref[0] < cooldown:
             return False
 
         gemini_window[:] = [t for t in gemini_window if now - t < 60.0]
@@ -788,7 +820,6 @@ class IntercomWatcher:
         gemini_window.append(now)
         self.stats["gemini_checks"] += 1
 
-        face_h_pct = (qualifying_box[3] - qualifying_box[1]) / (float(self.detector.input_w) * 9.0 / 16.0) * 100.0
         parsed, crop_jpg = await self._verify_with_gemini(bgr, qualifying_box, options)
         matched = bool(parsed.get("matched", False))
         person = str(parsed.get("person") or "").strip()
@@ -801,6 +832,7 @@ class IntercomWatcher:
         logger.info(f"[INTERCOM] Gemini verify: {self.stats['last_event']} reason={reason}")
 
         if matched and conf >= min_conf:
+            backoff_state["consec_rejects"] = 0
             if self.dry_run:
                 await self._send_tg_notice(
                     ha_api,
@@ -809,12 +841,19 @@ class IntercomWatcher:
                 )
                 return False
             await ha_api.call_service("switch", "turn_on", {"entity_id": sw_eid})
+            logger.info(
+                f"[INTERCOM] OPENED {sw_eid} for {person or 'жильца'} (conf={conf:.2f}, face={face_h_pct:.1f}%)"
+            )
             await self._send_tg_notice(
                 ha_api,
                 f"🔓 Узнал {person or 'жильца'} у домофона ({int(conf * 100)}%), открыл дверь!\n{reason}",
                 photo_bytes=crop_jpg,
             )
             return True
+
+        backoff_state["consec_rejects"] = int(backoff_state["consec_rejects"]) + 1
+        backoff_state["last_reject_h"] = face_h_pct
+        backoff_state["last_reject_sc"] = face_sc
 
         if self.debug_tg:
             _save_debug_jpeg(crop_jpg, f"gemini_m{int(matched)}_c{int(conf * 100)}")
