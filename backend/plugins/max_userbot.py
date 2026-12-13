@@ -80,12 +80,13 @@ class MaxUserbotPlugin(PorfiriyPlugin):
             },
             {
                 "name": "max_read_messages",
-                "description": "Прочитать последние сообщения из указанного чата или канала MAX (только чтение).",
+                "description": "Прочитать последние сообщения из указанного чата или канала MAX (только чтение, с картинками и файлами).",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "chat": {"type": "string", "description": "Название чата/канала или числовой chat_id."},
                         "limit": {"type": "integer", "description": "Сколько сообщений прочитать (по умолчанию 20)."},
+                        "include_images": {"type": "boolean", "description": "Передать прикреплённые фото на просмотр (по умолчанию true)."},
                     },
                     "required": ["chat"],
                 },
@@ -110,7 +111,7 @@ class MaxUserbotPlugin(PorfiriyPlugin):
             "### MAX MESSENGER (builtin.max_userbot, read-only):\n"
             "- На «подключи Макс / авторизуй Макс» -> `max_start_qr_auth` (пришлёт QR-код в Telegram).\n"
             "- На «какие чаты в Максе / что пишут в Максе в чате X / найди в Максе ...» -> `max_list_chats`, `max_read_messages`, `max_search_messages`.\n"
-            "- Плагин строго read-only: отправлять сообщения в MAX нельзя."
+            "- Ты видишь прикреплённые фото и названия файлов в чатах MAX. Плагин строго read-only: отправлять сообщения в MAX нельзя."
         )
 
     @staticmethod
@@ -177,12 +178,40 @@ class MaxUserbotPlugin(PorfiriyPlugin):
             date_str = datetime.datetime.fromtimestamp(sec).strftime("%Y-%m-%d %H:%M")
         elif ts:
             date_str = str(ts)
-        return {
+
+        att_labels: List[str] = []
+        photo_urls: List[str] = []
+        for att in (getattr(m, "attaches", None) or []):
+            atype = str(getattr(att, "type", "") or "").upper()
+            if "PHOTO" in atype or getattr(att, "base_url", None):
+                att_labels.append("[📷 Фото]")
+                url = str(getattr(att, "base_url", "") or "").strip()
+                if url:
+                    photo_urls.append(url)
+            elif "FILE" in atype or (getattr(att, "file_id", None) is not None and getattr(att, "name", None)):
+                fname = str(getattr(att, "name", None) or "файл").strip()
+                fsize = int(getattr(att, "size", 0) or 0)
+                kb = max(1, fsize // 1024) if fsize else 0
+                att_labels.append(f"[📎 Файл: {fname}" + (f" ({kb} КБ)]" if kb else "]"))
+            elif "VIDEO" in atype:
+                att_labels.append("[🎬 Видео]")
+            elif "AUDIO" in atype:
+                att_labels.append("[🎤 Голосовое/Аудио]")
+            elif "SHARE" in atype:
+                stitle = str(getattr(att, "title", None) or getattr(att, "url", None) or "Ссылка").strip()
+                att_labels.append(f"[🔗 {stitle}]")
+
+        base_txt = str(getattr(m, "text", None) or "").strip()
+        full_txt = " ".join(x for x in (base_txt, " ".join(att_labels)) if x).strip()
+        out: Dict[str, Any] = {
             "id": int(getattr(m, "id", 0) or 0),
             "date": date_str,
             "sender": str(getattr(m, "sender", None) or getattr(m, "sender_id", "") or ""),
-            "text": str(getattr(m, "text", None) or "").strip(),
+            "text": full_txt,
         }
+        if photo_urls:
+            out["_photo_urls"] = photo_urls
+        return out
 
     @classmethod
     async def _send_qr_photo_to_tg(cls, db: Any, target: str, qr_link: str) -> None:
@@ -295,6 +324,7 @@ class MaxUserbotPlugin(PorfiriyPlugin):
             if tool_name == "max_read_messages":
                 chat_q = str(args.get("chat") or "").strip()
                 limit = max(1, min(50, int(args.get("limit") or cfg.get("default_limit") or 20)))
+                include_images = bool(args.get("include_images", True))
                 if not chat_q:
                     return {"status": "error", "error": "Укажите название или ID чата MAX."}
 
@@ -311,14 +341,40 @@ class MaxUserbotPlugin(PorfiriyPlugin):
                         return {"status": "error", "error": f"Чат '{chat_q}' не найден в MAX."}
                     cid = int(getattr(target_chat, "id", 0))
                     msgs = await client.fetch_history(chat_id=cid, backward=limit)
-                    parsed = [self._msg_to_dict(m) for m in (msgs or []) if str(getattr(m, "text", "") or "").strip()]
-                    return {
+                    parsed: List[Dict[str, Any]] = []
+                    all_photo_urls: List[str] = []
+                    for m in (msgs or []):
+                        d = self._msg_to_dict(m)
+                        purls = d.pop("_photo_urls", [])
+                        if d["text"]:
+                            parsed.append(d)
+                            all_photo_urls.extend(purls)
+
+                    out: Dict[str, Any] = {
                         "status": "ok",
                         "chat": self._chat_title(target_chat),
                         "chat_id": cid,
                         "message_count": len(parsed),
                         "messages": parsed,
                     }
+                    if include_images and all_photo_urls:
+                        images_out: List[Dict[str, Any]] = []
+                        try:
+                            async with aiohttp.ClientSession() as sess:
+                                for purl in all_photo_urls[-4:]:
+                                    try:
+                                        async with sess.get(purl, timeout=aiohttp.ClientTimeout(total=8.0)) as resp:
+                                            if resp.status == 200:
+                                                raw = await resp.read()
+                                                if 0 < len(raw) <= 8 * 1024 * 1024:
+                                                    images_out.append({"bytes": raw, "mime_type": "image/jpeg"})
+                                    except Exception:
+                                        pass
+                        except Exception:
+                            pass
+                        if images_out:
+                            out["_images"] = images_out
+                    return out
 
                 return await self._with_client(cfg, _job)
 
