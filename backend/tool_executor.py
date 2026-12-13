@@ -853,11 +853,18 @@ class ToolExecutor:
                     await asyncio.sleep(delay_s)
                 raw_frames = await self.ha_api.get_camera_frames(entity_id, count=frames_n, interval_s=1.0)
                 if not raw_frames:
+                    tool_logger.warning(f"[CAMERA] get_camera_frames returned 0 frames for {entity_id}")
                     return {"status": "error", "error": f"Не удалось получить кадр с камеры {entity_id}"}
 
                 live_frames: List[bytes] = []
                 for rf in raw_frames:
                     live_frames.append(await resize_image_jpeg(rf, max_dim=768, quality=4))
+                _raw_kb = sum(len(b) for b in raw_frames) / 1024.0
+                _live_kb = sum(len(b) for b in live_frames) / 1024.0
+                tool_logger.info(
+                    f"[CAMERA] Captured {len(live_frames)} frame(s) from {entity_id} "
+                    f"(raw={_raw_kb:.1f} KB -> resized={_live_kb:.1f} KB)"
+                )
 
                 ref_photos: List[Tuple[str, bytes]] = []
                 ref_names: List[str] = []
@@ -910,6 +917,10 @@ class ToolExecutor:
                         streamed = False
 
                 if streamed:
+                    tool_logger.info(
+                        f"[CAMERA] Delivered {len(live_frames)} frame(s) + {len(ref_photos)} ref(s) "
+                        f"({ref_names}) from {entity_id} directly to Gemini Live"
+                    )
                     if turn_state is not None:
                         turn_state["tool_executed"] = True
                     if on_feedback:
@@ -970,6 +981,9 @@ class ToolExecutor:
                 return {"status": "ok", "dialogue_mode": mode_val}
 
             if plugin_registry_singleton and plugin_registry_singleton.handles_tool(name):
+                tool_logger.info(
+                    f"[PLUGIN-TOOL] Calling {name} args={json.dumps(args, ensure_ascii=False)[:300]}"
+                )
                 res = await plugin_registry_singleton.execute_tool(
                     name,
                     args,
@@ -982,6 +996,10 @@ class ToolExecutor:
                         "user_query": user_query,
                         "on_progress": on_progress,
                     },
+                )
+                _p_status = res.get("status") if isinstance(res, dict) else type(res).__name__
+                tool_logger.info(
+                    f"[PLUGIN-TOOL] {name} done: status={_p_status} preview={str(res)[:200]}"
                 )
                 if turn_state is not None:
                     turn_state["tool_executed"] = True

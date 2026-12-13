@@ -1250,6 +1250,12 @@ class TelegramBotGateway:
                                 await session.send_realtime_input(
                                     video=types.Blob(data=img_b, mime_type="image/jpeg")
                                 )
+                            _tot_kb = sum(len(b) for b in (frames_list or [])) / 1024.0
+                            _ref_kb = sum(len(b) for _, b in (ref_list or [])) / 1024.0
+                            logger.info(
+                                f"[TG-GW] on_media streamed {len(frames_list or [])} frame(s) ({_tot_kb:.1f} KB) "
+                                f"+ {len(ref_list or [])} ref(s) ({_ref_kb:.1f} KB) to Gemini Live"
+                            )
                             return True
                         except Exception as e_om:
                             logger.warning(f"[TG-GW] on_media error: {e_om}")
@@ -1272,6 +1278,9 @@ class TelegramBotGateway:
                                     for call in calls:
                                         call_args = dict(call.args) if call.args else {}
                                         current_q = text_in or "".join(input_transcript_parts).strip()
+                                        logger.info(
+                                            f"[TG-GW] Tool call: {call.name} args={json.dumps(call_args, ensure_ascii=False)[:300]}"
+                                        )
                                         res = await self.tool_executor.execute(
                                             call.name,
                                             call_args,
@@ -1281,6 +1290,12 @@ class TelegramBotGateway:
                                             user_query=current_q,
                                             on_progress=_on_progress,
                                             on_media=_tg_on_media,
+                                        )
+                                        _res_status = res.get("status") if isinstance(res, dict) else type(res).__name__
+                                        _res_err = (res.get("error") if isinstance(res, dict) else None) or ""
+                                        logger.info(
+                                            f"[TG-GW] Tool result: {call.name} status={_res_status}"
+                                            + (f" err={str(_res_err)[:160]}" if _res_err else "")
                                         )
                                         if call.name == "send_to_telegram" and str(res.get("chat_id") or "") == chat_id:
                                             sent_to_same_chat = True
