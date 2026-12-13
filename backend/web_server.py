@@ -483,6 +483,8 @@ class WebServer:
             "intercom_fps",
             "intercom_debug_tg",
             "intercom_dry_run",
+            "intercom_ring_sensor",
+            "intercom_open_on_ring",
         ):
             if k in data:
                 opts[k] = data[k]

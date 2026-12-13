@@ -5653,6 +5653,8 @@ async function refreshIntercomStatus() {
       setV('iw-yunet', c.intercom_yunet_score);
       setV('iw-conf', c.intercom_gemini_confidence);
       setV('iw-fps', c.intercom_fps);
+      setV('iw-ring', c.intercom_ring_sensor);
+      setC('iw-open-ring', c.intercom_open_on_ring !== false);
       setC('iw-debug-tg', c.intercom_debug_tg);
       setC('iw-dry-run', c.intercom_dry_run);
     }
@@ -5667,6 +5669,8 @@ async function intercomAction(mode) {
     intercom_yunet_score: parseFloat(document.getElementById('iw-yunet')?.value || '0.65'),
     intercom_gemini_confidence: parseFloat(document.getElementById('iw-conf')?.value || '0.85'),
     intercom_fps: parseFloat(document.getElementById('iw-fps')?.value || '1.5'),
+    intercom_ring_sensor: document.getElementById('iw-ring')?.value || 'sensor.pixel_9_last_notification',
+    intercom_open_on_ring: !!document.getElementById('iw-open-ring')?.checked,
     intercom_debug_tg: !!document.getElementById('iw-debug-tg')?.checked,
     intercom_dry_run: !!document.getElementById('iw-dry-run')?.checked,
   };

@@ -256,6 +256,11 @@ class IntercomWatcher:
             "last_event": "",
         }
         self._ffmpeg_proc: Optional[asyncio.subprocess.Process] = None
+        self._ha_api = None
+        self._active_cfg: Dict[str, Any] = {}
+        self.ring_sensor_entity: str = "sensor.pixel_9_last_notification"
+        self._last_ring_ts: float = 0.0
+        self._last_ring_updated: str = ""
 
     def get_config(self, options: Dict[str, Any]) -> Dict[str, Any]:
         return {
@@ -267,6 +272,8 @@ class IntercomWatcher:
             "intercom_fps": float(options.get("intercom_fps") or 1.5),
             "intercom_debug_tg": bool(options.get("intercom_debug_tg", False)),
             "intercom_dry_run": bool(options.get("intercom_dry_run", False)),
+            "intercom_ring_sensor": str(options.get("intercom_ring_sensor") or "sensor.pixel_9_last_notification").strip(),
+            "intercom_open_on_ring": bool(options.get("intercom_open_on_ring", True)),
         }
 
     def get_status(self, options: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -334,6 +341,9 @@ class IntercomWatcher:
         self.dry_run = cfg["intercom_dry_run"] if dry_run is None else bool(dry_run)
         self.debug_tg = cfg["intercom_debug_tg"] if debug_tg is None else bool(debug_tg)
         self.notify_target = (notify_target or "denis").strip() or "denis"
+        self._ha_api = ha_api
+        self._active_cfg = dict(cfg)
+        self.ring_sensor_entity = cfg["intercom_ring_sensor"]
         self.stats = {
             "frames": 0,
             "faces_detected": 0,
@@ -353,6 +363,63 @@ class IntercomWatcher:
             f"dur={dur_m}m delay={del_s}s dry_run={self.dry_run} debug_tg={self.debug_tg}"
         )
         return self.get_status(options)
+
+    async def on_ha_event(self, entity_id: str, new_state: Dict[str, Any]) -> None:
+        if (
+            self.state != "watching"
+            or not self._ha_api
+            or not self._active_cfg.get("intercom_open_on_ring", True)
+            or entity_id != self.ring_sensor_entity
+        ):
+            return
+        st_val = str(new_state.get("state") or "").strip()
+        if st_val.lower() in ("", "unknown", "unavailable", "none"):
+            return
+        last_upd = str(new_state.get("last_updated") or "")
+        now = time.time()
+        if (last_upd and last_upd == self._last_ring_updated) or (now - self._last_ring_ts) < 5.0:
+            return
+
+        attrs = new_state.get("attributes") or {}
+        pkg = str(attrs.get("package") or "").strip()
+        title = str(attrs.get("android.title") or attrs.get("title") or "").strip()
+        body = str(attrs.get("android.text") or st_val).strip()
+        combined = f"{title} {body}".lower()
+
+        if not (
+            re.search(r"rt|key|domofon|intercom", pkg, re.I)
+            or re.search(r"звон|вызов|домофон|вход|call|ring|intercom|двер", combined, re.I)
+        ):
+            return
+
+        self._last_ring_ts = now
+        self._last_ring_updated = last_upd
+        logger.info(f"[INTERCOM] Ring event on {entity_id}: pkg={pkg!r} title={title!r} text={body!r}")
+
+        snap = None
+        try:
+            snap = await self._ha_api.get_camera_snapshot(self._active_cfg["intercom_camera_entity"], timeout_s=2.5)
+        except Exception:
+            pass
+
+        label = f"{title or pkg or 'домофон'}: {body}".strip(": ")
+        if self.dry_run:
+            await self._send_tg_notice(
+                self._ha_api,
+                f"🧪 [DRY RUN] Звонок в домофон ({label}), дверь НЕ открывал.",
+                photo_bytes=snap,
+            )
+            return
+
+        await self._ha_api.call_service(
+            "switch", "turn_on", {"entity_id": self._active_cfg["intercom_switch_entity"]}
+        )
+        await self._send_tg_notice(
+            self._ha_api,
+            f"🔔 Позвонили в домофон ({label}) — открыл дверь!",
+            photo_bytes=snap,
+        )
+        await self.stop("opened_by_ring")
 
     async def _send_tg_notice(self, ha_api, text: str, photo_bytes: Optional[bytes] = None) -> None:
         try:

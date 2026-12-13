@@ -310,6 +310,7 @@ async def build_system_prompt(
         "- When the user asks to watch the intercom and unlock the door when they/a resident arrives, call `intercom_watch(action='start', ...)`.\n"
         "- Leaving home / walking the dog ('выхожу гулять с собакой, впусти потом'): set `duration_minutes=35` (or requested duration) and `delay_seconds=60` so it doesn't unlock while exiting.\n"
         "- Approaching / pulling up ('подъезжаю / подхожу, впусти'): set `delay_seconds=0` and `duration_minutes=15`.\n"
+        "- While active, it also unlocks immediately if someone rings the intercom (useful for couriers too).\n"
         "- Omit `target_person` by default so ANY known resident is recognized. Use `action='stop'` if the user cancels."
     )
 

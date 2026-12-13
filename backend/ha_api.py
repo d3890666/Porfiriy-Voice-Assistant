@@ -896,6 +896,19 @@ class HomeAssistantAPI:
                             evt_data = msg.get("event", {}).get("data", {})
                             eid = evt_data.get("entity_id", "")
                             if eid:
+                                try:
+                                    from intercom_watcher import intercom_watcher_singleton
+                                    if (
+                                        intercom_watcher_singleton.state == "watching"
+                                        and eid == intercom_watcher_singleton.ring_sensor_entity
+                                    ):
+                                        asyncio.create_task(
+                                            intercom_watcher_singleton.on_ha_event(
+                                                eid, evt_data.get("new_state") or {}
+                                            )
+                                        )
+                                except Exception:
+                                    pass
                                 new_st = (evt_data.get("new_state") or {}).get("state", "")
                                 old_st = (evt_data.get("old_state") or {}).get("state", "")
                                 if new_st and new_st != old_st:
