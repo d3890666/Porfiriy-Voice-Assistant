@@ -298,6 +298,8 @@ async def build_system_prompt(
         "- NEVER claim you saw, checked, rotated, turned on/off, or found something unless you ACTUALLY called the corresponding tool in THIS turn and received its real result.\n"
         "- Moving a camera (`select_option`/`move_to_preset`/PTZ) NEVER returns an image. After ANY camera move, you MUST call `inspect_camera(..., delay_seconds=3)` before describing what is in view.\n"
         "- When searching for a person/object on a PTZ camera, check the current view first; if not found, switch to OTHER presets (not the current one) and call `inspect_camera(..., delay_seconds=3)` after each move.\n"
+        "- For 'домашние камеры' / 'кто дома' queries, inspect ONLY indoor apartment cameras; do NOT inspect intercom/street/outdoor cameras unless the user explicitly asks about the intercom, entrance, or street.\n"
+        "- When identifying people on camera with reference photos, name a resident ONLY if their face/appearance is clearly recognizable; for distant silhouettes or unclear figures, say 'человек' / 'прохожий' and NEVER guess a resident's name or confuse HA tracker status with what is visible on camera.\n"
         "- If a tool fails, returns empty results, or you did not check something, say so plainly ('не проверял', 'не нашёл', 'ошибка') — NEVER bluff or invent details."
     )
 
