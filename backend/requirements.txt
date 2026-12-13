@@ -7,4 +7,5 @@ openwakeword>=0.6.0
 numpy>=1.24.0,<2.0.0
 asyncssh>=2.14.0
 telethon>=1.36.0
+maxapi-python==2.5.0
 

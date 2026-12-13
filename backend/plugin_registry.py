@@ -16,7 +16,7 @@ except ImportError:
 
 logger = logging.getLogger("plugins")
 
-CONTEXT_GATE_TOOLS = {"tg_read_messages", "tg_search_messages", "mail_search", "mail_read_message"}
+CONTEXT_GATE_TOOLS = {"tg_read_messages", "tg_search_messages", "mail_search", "mail_read_message", "max_read_messages", "max_search_messages"}
 
 
 class PorfiriyPlugin:

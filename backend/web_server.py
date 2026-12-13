@@ -203,6 +203,7 @@ class WebServer:
         self.app.router.add_post("/api/providers/builtin.kinowatch/folders", self.handle_kinowatch_folders)
         self.app.router.add_post("/api/providers/builtin.yandex_maps/test", self.handle_test_yandex_maps)
         self.app.router.add_post("/api/providers/builtin.homelab/test", self.handle_test_homelab)
+        self.app.router.add_post("/api/providers/builtin.max_userbot/qr", self.handle_max_qr_auth)
         self.app.router.add_post("/api/providers/{provider_id}/accounts", self.handle_save_provider_account)
         self.app.router.add_delete("/api/providers/accounts/{account_id}", self.handle_delete_provider_account)
         self.app.router.add_delete("/api/providers/{provider_id}", self.handle_delete_provider)
@@ -1995,6 +1996,19 @@ class WebServer:
             target=target,
         )
         return web.json_response({"success": True, "keenetic": keenetic_res, "diagnose": diag})
+
+    async def handle_max_qr_auth(self, request):
+        try:
+            from plugins.max_userbot import MaxUserbotPlugin
+        except ImportError:
+            from .plugins.max_userbot import MaxUserbotPlugin
+        prov = db_singleton.get_provider("builtin.max_userbot", mask_secrets=False) or {}
+        res = await MaxUserbotPlugin().execute_tool(
+            "max_start_qr_auth",
+            {},
+            {"db": db_singleton, "provider": prov, "ha_api": self.ha_api},
+        )
+        return web.json_response(res, status=200 if res.get("status") == "ok" else 400)
 
     async def handle_test_big_model(self, request):
         try:

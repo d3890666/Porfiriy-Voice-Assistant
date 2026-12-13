@@ -1,0 +1,318 @@
+from __future__ import annotations
+
+import asyncio
+import datetime
+import io
+import logging
+import os
+from typing import Any, Callable, Dict, List, Optional
+
+import aiohttp
+
+try:
+    from ..db import PorfiriyDB
+    from ..plugin_registry import PorfiriyPlugin
+    from .telegram_bot import TelegramBotPlugin
+except ImportError:
+    from db import PorfiriyDB
+    from plugin_registry import PorfiriyPlugin
+    from plugins.telegram_bot import TelegramBotPlugin
+
+logger = logging.getLogger("plugins.max_userbot")
+
+MAX_SESSIONS_DIR = (
+    "/data/max_sessions"
+    if os.path.exists("/data")
+    else os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "max_sessions")
+)
+
+
+class MaxUserbotPlugin(PorfiriyPlugin):
+    """Read-only плагин для чтения и поиска сообщений в мессенджере MAX (max.ru) через PyMax."""
+
+    provider_id = "builtin.max_userbot"
+    _lock = asyncio.Lock()
+    _auth_task: Optional[asyncio.Task] = None
+
+    def get_tool_specs(self, db: PorfiriyDB, provider: Dict[str, Any]) -> List[Dict[str, Any]]:
+        return [
+            {
+                "name": "max_start_qr_auth",
+                "description": (
+                    "Запустить авторизацию в мессенджере MAX по QR-коду: сгенерирует QR и пришлёт картинку в Telegram "
+                    "для сканирования в приложении MAX (Настройки -> Устройства -> Подключить устройство)."
+                ),
+                "parameters": {"type": "object", "properties": {}},
+            },
+            {
+                "name": "max_list_chats",
+                "description": "Показать список доступных чатов, групп и каналов в мессенджере MAX (только чтение).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "limit": {"type": "integer", "description": "Максимум чатов (по умолчанию 25)."},
+                    },
+                },
+            },
+            {
+                "name": "max_read_messages",
+                "description": "Прочитать последние сообщения из указанного чата или канала MAX (только чтение).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "chat": {"type": "string", "description": "Название чата/канала или числовой chat_id."},
+                        "limit": {"type": "integer", "description": "Сколько сообщений прочитать (по умолчанию 20)."},
+                    },
+                    "required": ["chat"],
+                },
+            },
+            {
+                "name": "max_search_messages",
+                "description": "Поиск сообщений по ключевому слову в чатах MAX (только чтение).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "Поисковый запрос."},
+                        "chat": {"type": "string", "description": "Опционально: конкретный чат (иначе по последним 8 чатам)."},
+                        "limit": {"type": "integer", "description": "Максимум совпадений (по умолчанию 25)."},
+                    },
+                    "required": ["query"],
+                },
+            },
+        ]
+
+    def get_prompt_snippet(self, db: PorfiriyDB, provider: Dict[str, Any], options: Dict[str, Any]) -> str:
+        return (
+            "### MAX MESSENGER (builtin.max_userbot, read-only):\n"
+            "- На «подключи Макс / авторизуй Макс» -> `max_start_qr_auth` (пришлёт QR-код в Telegram).\n"
+            "- На «какие чаты в Максе / что пишут в Максе в чате X / найди в Максе ...» -> `max_list_chats`, `max_read_messages`, `max_search_messages`.\n"
+            "- Плагин строго read-only: отправлять сообщения в MAX нельзя."
+        )
+
+    @staticmethod
+    def _session_path(cfg: Dict[str, Any]) -> str:
+        os.makedirs(MAX_SESSIONS_DIR, exist_ok=True)
+        sname = os.path.basename(str(cfg.get("session_name") or "denis.db").strip()) or "denis.db"
+        return os.path.join(MAX_SESSIONS_DIR, sname)
+
+    async def _with_client(self, cfg: Dict[str, Any], fn: Callable[[Any], Any]) -> Any:
+        sess_path = self._session_path(cfg)
+        if not os.path.exists(sess_path):
+            raise FileNotFoundError("Сессия MAX не найдена. Сначала вызови max_start_qr_auth и отсканируй QR-код из Telegram.")
+        try:
+            from pymax import WebClient
+        except ImportError as e:
+            raise RuntimeError(f"Библиотека pymax не установлена: {e}")
+
+        async with self._lock:
+            client = WebClient(
+                session_name=os.path.basename(sess_path),
+                work_dir=os.path.dirname(sess_path),
+            )
+            try:
+                await client.start()
+                return await fn(client)
+            finally:
+                try:
+                    await client.close()
+                except Exception:
+                    pass
+
+    @staticmethod
+    def _chat_title(c: Any) -> str:
+        return str(getattr(c, "title", None) or getattr(c, "name", None) or getattr(c, "id", "")).strip()
+
+    @staticmethod
+    def _msg_to_dict(m: Any) -> Dict[str, Any]:
+        ts = getattr(m, "time", None) or getattr(m, "date", None) or 0
+        date_str = ""
+        if isinstance(ts, (int, float)) and ts > 0:
+            sec = ts / 1000.0 if ts > 10_000_000_000 else float(ts)
+            date_str = datetime.datetime.fromtimestamp(sec).strftime("%Y-%m-%d %H:%M")
+        elif ts:
+            date_str = str(ts)
+        return {
+            "id": int(getattr(m, "id", 0) or 0),
+            "date": date_str,
+            "sender": str(getattr(m, "sender", None) or getattr(m, "sender_id", "") or ""),
+            "text": str(getattr(m, "text", None) or "").strip(),
+        }
+
+    @classmethod
+    async def _send_qr_photo_to_tg(cls, db: Any, target: str, qr_link: str) -> None:
+        import qrcode
+        img = qrcode.make(qr_link)
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        png_bytes = buf.getvalue()
+
+        prov = db.get_provider("builtin.telegram_bot", mask_secrets=False) or {}
+        bot_token = str((prov.get("config") or {}).get("bot_token") or "").strip()
+        chat_id, _ = TelegramBotPlugin._resolve_chat_id(db, target)
+        if not bot_token or not chat_id:
+            logger.warning("[MAX] Cannot send QR photo: missing bot_token or chat_id")
+            return
+
+        form = aiohttp.FormData()
+        form.add_field("chat_id", chat_id)
+        form.add_field("photo", png_bytes, filename="max_qr.png", content_type="image/png")
+        form.add_field(
+            "caption",
+            "📱 Отсканируй QR-код в приложении MAX:\nНастройки → Устройства → Подключить устройство",
+        )
+        async with aiohttp.ClientSession() as sess:
+            await sess.post(
+                f"https://api.telegram.org/bot{bot_token}/sendPhoto",
+                data=form,
+                timeout=aiohttp.ClientTimeout(total=20),
+            )
+
+    async def execute_tool(self, tool_name: str, args: Dict[str, Any], ctx: Dict[str, Any]) -> Dict[str, Any]:
+        db = ctx.get("db")
+        prov = ctx.get("provider") or {}
+        cfg = dict(prov.get("config") or {})
+
+        if tool_name == "max_start_qr_auth":
+            if self._auth_task and not self._auth_task.done():
+                return {"status": "ok", "message": "QR-авторизация MAX уже запущена, проверь Telegram."}
+
+            try:
+                from pymax import QrAuthFlow, QrHandler, WebClient
+            except ImportError as e:
+                return {"status": "error", "error": f"Библиотека pymax не установлена: {e}"}
+
+            sess_path = self._session_path(cfg)
+            target = str(cfg.get("qr_target") or "denis").strip() or "denis"
+
+            class _TgQrHandler(QrHandler):
+                async def show_qr(self, qr_link: str) -> None:
+                    await MaxUserbotPlugin._send_qr_photo_to_tg(db, target, qr_link)
+
+            async def _run_qr() -> None:
+                client = WebClient(
+                    session_name=os.path.basename(sess_path),
+                    work_dir=os.path.dirname(sess_path),
+                    auth_flow=QrAuthFlow(_TgQrHandler()),
+                )
+                try:
+                    await client.start()
+                    tg_prov = db.get_provider("builtin.telegram_bot", mask_secrets=False)
+                    if tg_prov and tg_prov.get("enabled"):
+                        await TelegramBotPlugin.send_message(
+                            db=db,
+                            provider=tg_prov,
+                            ha_api=ctx.get("ha_api"),
+                            target=target,
+                            text="✅ MAX успешно подключён (read-only)!",
+                        )
+                except Exception as e_qr:
+                    logger.warning(f"[MAX] QR auth failed: {e_qr}")
+                    tg_prov = db.get_provider("builtin.telegram_bot", mask_secrets=False)
+                    if tg_prov and tg_prov.get("enabled"):
+                        await TelegramBotPlugin.send_message(
+                            db=db,
+                            provider=tg_prov,
+                            ha_api=ctx.get("ha_api"),
+                            target=target,
+                            text=f"⚠️ Ошибка QR-авторизации MAX: {e_qr}",
+                        )
+                finally:
+                    try:
+                        await client.close()
+                    except Exception:
+                        pass
+
+            self._auth_task = asyncio.create_task(_run_qr())
+            return {"status": "ok", "message": f"QR-код для входа в MAX отправляется в Telegram ({target})."}
+
+        try:
+            if tool_name == "max_list_chats":
+                limit = max(1, min(60, int(args.get("limit") or 25)))
+
+                async def _job(client: Any) -> List[Dict[str, Any]]:
+                    chats = list(getattr(client, "chats", None) or [])
+                    if not chats and hasattr(client, "fetch_chats"):
+                        chats = list(await client.fetch_chats() or [])
+                    return [
+                        {
+                            "id": int(getattr(c, "id", 0) or 0),
+                            "title": self._chat_title(c),
+                            "type": str(getattr(c, "type", "")),
+                        }
+                        for c in chats[:limit]
+                    ]
+
+                items = await self._with_client(cfg, _job)
+                return {"status": "ok", "count": len(items), "chats": items}
+
+            if tool_name == "max_read_messages":
+                chat_q = str(args.get("chat") or "").strip()
+                limit = max(1, min(50, int(args.get("limit") or cfg.get("default_limit") or 20)))
+                if not chat_q:
+                    return {"status": "error", "error": "Укажите название или ID чата MAX."}
+
+                async def _job(client: Any) -> Dict[str, Any]:
+                    chats = list(getattr(client, "chats", None) or [])
+                    if not chats and hasattr(client, "fetch_chats"):
+                        chats = list(await client.fetch_chats() or [])
+                    target_chat = None
+                    if chat_q.lstrip("-").isdigit():
+                        cid = int(chat_q)
+                        target_chat = next((c for c in chats if int(getattr(c, "id", 0) or 0) == cid), None)
+                    if not target_chat:
+                        ql = chat_q.lower()
+                        target_chat = next((c for c in chats if ql in self._chat_title(c).lower()), None)
+                    if not target_chat:
+                        return {"status": "error", "error": f"Чат '{chat_q}' не найден в MAX."}
+                    cid = int(getattr(target_chat, "id", 0))
+                    msgs = await client.fetch_history(chat_id=cid, backward=limit)
+                    parsed = [self._msg_to_dict(m) for m in (msgs or []) if str(getattr(m, "text", "") or "").strip()]
+                    return {
+                        "status": "ok",
+                        "chat": self._chat_title(target_chat),
+                        "chat_id": cid,
+                        "message_count": len(parsed),
+                        "messages": parsed,
+                    }
+
+                return await self._with_client(cfg, _job)
+
+            if tool_name == "max_search_messages":
+                query = str(args.get("query") or "").strip()
+                chat_q = str(args.get("chat") or "").strip()
+                limit = max(1, min(40, int(args.get("limit") or 25)))
+                if not query:
+                    return {"status": "error", "error": "Укажите поисковый запрос."}
+
+                async def _job(client: Any) -> Dict[str, Any]:
+                    chats = list(getattr(client, "chats", None) or [])
+                    if not chats and hasattr(client, "fetch_chats"):
+                        chats = list(await client.fetch_chats() or [])
+                    if chat_q:
+                        ql = chat_q.lower()
+                        scan = [c for c in chats if ql in self._chat_title(c).lower() or str(getattr(c, "id", "")) == chat_q][:3]
+                    else:
+                        scan = chats[:8]
+                    ql_q = query.lower()
+                    hits: List[Dict[str, Any]] = []
+                    for c in scan:
+                        cid = int(getattr(c, "id", 0) or 0)
+                        cname = self._chat_title(c)
+                        msgs = await client.fetch_history(chat_id=cid, backward=30)
+                        for m in msgs or []:
+                            d = self._msg_to_dict(m)
+                            if d["text"] and ql_q in d["text"].lower():
+                                hits.append({"chat": cname, **d})
+                                if len(hits) >= limit:
+                                    return {"status": "ok", "count": len(hits), "matches": hits}
+                    return {"status": "ok", "count": len(hits), "matches": hits}
+
+                return await self._with_client(cfg, _job)
+
+        except FileNotFoundError as fnf:
+            return {"status": "error", "error": str(fnf)}
+        except Exception as e:
+            logger.warning(f"[MAX] {tool_name} failed: {e}")
+            return {"status": "error", "error": str(e)}
+
+        return {"status": "error", "error": f"Unknown tool: {tool_name}"}

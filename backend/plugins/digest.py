@@ -43,8 +43,8 @@ class DigestPlugin(PorfiriyPlugin):
                     "properties": {
                         "scope": {
                             "type": "string",
-                            "enum": ["all", "telegram", "mail"],
-                            "description": "Источник: 'all' (по умолчанию), 'telegram' или 'mail'.",
+                            "enum": ["all", "telegram", "mail", "max"],
+                            "description": "Источник: 'all' (по умолчанию), 'telegram', 'mail' или 'max'.",
                         },
                         "hours_back": {
                             "type": "integer",
@@ -83,6 +83,11 @@ class DigestPlugin(PorfiriyPlugin):
                             "type": "string",
                             "description": "Название или @username канала/чата для add_channel / remove_channel.",
                         },
+                        "source": {
+                            "type": "string",
+                            "enum": ["telegram", "max"],
+                            "description": "Мессенджер (по умолчанию 'telegram').",
+                        },
                     },
                     "required": ["action"],
                 },
@@ -105,16 +110,17 @@ class DigestPlugin(PorfiriyPlugin):
     def _load_cursors(db: Any) -> Dict[str, Any]:
         raw = db.get_kv(CURSORS_KV_KEY, "")
         if not raw:
-            return {"tg": {}, "mail": []}
+            return {"tg": {}, "mail": [], "max": {}}
         try:
             data = json.loads(raw)
             if isinstance(data, dict):
                 data.setdefault("tg", {})
                 data.setdefault("mail", [])
+                data.setdefault("max", {})
                 return data
         except Exception:
             pass
-        return {"tg": {}, "mail": []}
+        return {"tg": {}, "mail": [], "max": {}}
 
     @staticmethod
     def _save_cursors(db: Any, cursors: Dict[str, Any]) -> None:
@@ -133,19 +139,21 @@ class DigestPlugin(PorfiriyPlugin):
         if tool_name == "digest_configure":
             action = str(args.get("action") or "get").strip().lower()
             channel = str(args.get("channel") or "").strip()
-            channels = [str(c).strip() for c in (cfg.get("tg_channels") or []) if str(c).strip()]
+            source = str(args.get("source") or "telegram").strip().lower()
+            cfg_key = "max_channels" if source == "max" else "tg_channels"
+            channels = [str(c).strip() for c in (cfg.get(cfg_key) or []) if str(c).strip()]
 
             if action == "get":
-                return {"status": "ok", "tg_channels": channels, "config": cfg}
+                return {"status": "ok", "tg_channels": cfg.get("tg_channels") or [], "max_channels": cfg.get("max_channels") or [], "config": cfg}
             if action == "reset_cursors":
-                db.set_kv(CURSORS_KV_KEY, json.dumps({"tg": {}, "mail": []}))
+                db.set_kv(CURSORS_KV_KEY, json.dumps({"tg": {}, "mail": [], "max": {}}))
                 return {"status": "ok", "message": "Курсоры прочитанного сброшены."}
             if action == "add_channel":
                 if not channel:
                     return {"status": "error", "error": "Укажите название или @username канала."}
                 if channel not in channels:
                     channels.append(channel)
-                    cfg["tg_channels"] = channels
+                    cfg[cfg_key] = channels
                     db.upsert_provider(
                         provider_id=self.provider_id,
                         kind="builtin",
@@ -154,10 +162,10 @@ class DigestPlugin(PorfiriyPlugin):
                         enabled=bool(prov.get("enabled", True)),
                         config=cfg,
                     )
-                return {"status": "ok", "tg_channels": channels, "added": channel}
+                return {"status": "ok", cfg_key: channels, "added": channel}
             if action == "remove_channel":
                 new_channels = [c for c in channels if c.lower() != channel.lower()]
-                cfg["tg_channels"] = new_channels
+                cfg[cfg_key] = new_channels
                 db.upsert_provider(
                     provider_id=self.provider_id,
                     kind="builtin",
@@ -166,7 +174,7 @@ class DigestPlugin(PorfiriyPlugin):
                     enabled=bool(prov.get("enabled", True)),
                     config=cfg,
                 )
-                return {"status": "ok", "tg_channels": new_channels, "removed": channel}
+                return {"status": "ok", cfg_key: new_channels, "removed": channel}
             return {"status": "error", "error": f"Неизвестное действие: {action}"}
 
         if tool_name == "digest_run":

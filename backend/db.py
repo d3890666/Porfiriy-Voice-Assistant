@@ -451,6 +451,7 @@ class PorfiriyDB:
                 json.dumps(
                     {
                         "tg_channels": [],
+                        "max_channels": [],
                         "tg_owner": "denis",
                         "mail_owner": "denis",
                         "mail_query": "",
@@ -481,9 +482,23 @@ class PorfiriyDB:
                     ensure_ascii=False,
                 ),
             ),
+            (
+                "builtin.max_userbot",
+                "builtin",
+                "MAX (Userbot, только чтение)",
+                "Read-only чтение и поиск сообщений в чатах и каналах мессенджера MAX (max.ru) с авторизацией по QR-коду через Telegram.",
+                json.dumps(
+                    {
+                        "session_name": "denis.db",
+                        "default_limit": 20,
+                        "qr_target": "denis",
+                    },
+                    ensure_ascii=False,
+                ),
+            ),
         ]
         for pid, kind, title, desc, cfg in builtin_providers:
-            en_default = 1 if pid in ("builtin.digest", "builtin.homelab") else 0
+            en_default = 1 if pid in ("builtin.digest", "builtin.homelab", "builtin.max_userbot") else 0
             conn.execute(
                 """
                 INSERT OR IGNORE INTO tool_providers(
