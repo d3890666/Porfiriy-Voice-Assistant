@@ -12,13 +12,14 @@ from .yandex_maps import YandexMapsPlugin
 from .digest import DigestPlugin
 from .homelab import HomelabPlugin
 from .max_userbot import MaxUserbotPlugin
+from .multi_home import MultiHomePlugin
 
 logger = logging.getLogger("plugins")
 
 
 def register_builtin_plugins(registry) -> None:
     """Регистрирует все встроенные плагины в едином реестре."""
-    for plugin_cls in (TelegramBotPlugin, MemoryPlugin, TelegramUserbotPlugin, MailImapPlugin, KeeneticPlugin, KinoWatchPlugin, YandexMapsPlugin, DigestPlugin, HomelabPlugin, MaxUserbotPlugin):
+    for plugin_cls in (TelegramBotPlugin, MemoryPlugin, TelegramUserbotPlugin, MailImapPlugin, KeeneticPlugin, KinoWatchPlugin, YandexMapsPlugin, DigestPlugin, HomelabPlugin, MaxUserbotPlugin, MultiHomePlugin):
         try:
             registry.register_builtin(plugin_cls())
         except Exception as e:
@@ -36,5 +37,6 @@ __all__ = [
     "DigestPlugin",
     "HomelabPlugin",
     "MaxUserbotPlugin",
+    "MultiHomePlugin",
     "register_builtin_plugins",
 ]

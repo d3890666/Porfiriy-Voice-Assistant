@@ -56,7 +56,12 @@ class TelegramBotGateway:
         self._dialogue_history: Dict[str, Dict[str, Any]] = {}
         self._chat_locks: Dict[str, asyncio.Lock] = {}
         self._running: bool = False
+        self._actively_polling: bool = False
         self._warned_conflict: bool = False
+
+    @property
+    def is_actively_polling(self) -> bool:
+        return bool(self._running and self._actively_polling)
 
     def _get_chat_lock(self, chat_id: str) -> asyncio.Lock:
         lock = self._chat_locks.get(chat_id)
@@ -135,11 +140,23 @@ class TelegramBotGateway:
                 polling_enabled = bool(cfg.get("polling_enabled", True))
 
                 if not prov or not prov.get("enabled") or not bot_token or not polling_enabled:
+                    self._actively_polling = False
                     logged_active = False
                     backoff_s = 2.0
                     await asyncio.sleep(5)
                     continue
 
+                try:
+                    from cluster_manager import cluster_manager_singleton
+                    if not cluster_manager_singleton.should_poll_telegram():
+                        self._actively_polling = False
+                        logged_active = False
+                        await asyncio.sleep(2.5)
+                        continue
+                except Exception:
+                    pass
+
+                self._actively_polling = True
                 if not logged_active:
                     logger.info("[TG-GW] Telegram long-polling started.")
                     asyncio.create_task(self._register_bot_commands(bot_token))
@@ -211,7 +228,15 @@ class TelegramBotGateway:
                 await asyncio.sleep(backoff_s)
                 backoff_s = min(60.0, backoff_s * 2.0)
 
-    async def _dispatch_message(self, bot_token: str, cfg: Dict[str, Any], msg: Dict[str, Any]) -> None:
+    async def handle_forwarded_peer_message(self, msg: Dict[str, Any]) -> None:
+        prov = db_singleton.get_provider("builtin.telegram_bot", mask_secrets=False)
+        cfg = (prov or {}).get("config") or {}
+        bot_token = (cfg.get("bot_token") or "").strip()
+        if not bot_token or not isinstance(msg, dict):
+            return
+        await self._dispatch_message(bot_token, cfg, msg, from_peer=True)
+
+    async def _dispatch_message(self, bot_token: str, cfg: Dict[str, Any], msg: Dict[str, Any], *, from_peer: bool = False) -> None:
         # Игнорируем слишком старые сообщения из бэклога (> 5 мин)
         msg_date = int(msg.get("date") or 0)
         if msg_date and (time.time() - msg_date > 300):
@@ -255,6 +280,21 @@ class TelegramBotGateway:
         else:
             speaker_id = chat_meta.get("user_id")
             speaker_name = from_obj.get("first_name") or chat_meta.get("user_name") or chat_id
+
+        # Если жилец сейчас в другом доме (и пир онлайн), пересылаем сообщение напрямую туда
+        if not from_peer:
+            raw_txt = (msg.get("text") or "").strip()
+            is_global_cmd = raw_txt.startswith(("/start", "/menu", "/jobs", "/schedule", "/memory", "/status"))
+            if not is_global_cmd:
+                try:
+                    from cluster_manager import cluster_manager_singleton
+                    u_home = cluster_manager_singleton.get_user_active_home(speaker_id)
+                    if u_home == cluster_manager_singleton.peer_site_id and cluster_manager_singleton.is_peer_online():
+                        if await cluster_manager_singleton.forward_tg_message_to_peer(msg):
+                            logger.info(f"[TG-GW] Forwarded message from {speaker_name} to peer '{u_home}'")
+                            return
+                except Exception:
+                    pass
 
         lock = self._get_chat_lock(chat_id)
         async with lock:
@@ -1174,6 +1214,17 @@ class TelegramBotGateway:
                 f"{thread_directive}\n"
                 f"- Execute any smart home, music, timer, memory, list, or plugin requests normally just as if spoken to a smart speaker."
             )
+            try:
+                from cluster_manager import cluster_manager_singleton
+                u_home = cluster_manager_singleton.get_user_active_home(speaker_id)
+                if u_home != cluster_manager_singleton.site_id:
+                    extra_context += (
+                        f"\n- RESIDENT ACTIVE HOME: {speaker_name} is currently at '{cluster_manager_singleton.peer_site_title}' ({u_home}), "
+                        f"while this server is '{cluster_manager_singleton.site_title}' ({cluster_manager_singleton.site_id}). "
+                        f"For smart-home commands without a house qualifier, route via `delegate_to_home(home='{u_home}', ...)` instead of toggling local devices."
+                    )
+            except Exception:
+                pass
 
             dev_ctx = {"mac": f"tg_{chat_id}", "name": f"Telegram ({speaker_name})", "area_name": ""}
             system_prompt = await build_system_prompt(

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import datetime
 import json
 import logging
@@ -8,12 +9,126 @@ import re
 import sqlite3
 import threading
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger("db")
 
 SECRET_KEY_MARKERS = ("pass", "token", "secret", "hash", "key", "session")
 MASK_VALUE = "••••••••"
+
+KV_SCOPE_REGISTRY: Dict[str, str] = {
+    "digest_cursors": "shared",
+    "cluster_user_homes": "shared",
+    "cluster_desired_primary": "shared",
+    "big_models_health_v1": "local",
+    "homelab_watchdog_state": "local",
+    "cluster_sync_cursors": "local",
+}
+
+KV_SCOPE_PREFIXES: Tuple[tuple, ...] = (
+    ("digest_cursors", "shared"),
+    ("cluster_user_", "shared"),
+    ("big_models", "local"),
+    ("homelab_", "local"),
+    ("cluster_sync_", "local"),
+)
+
+_LOCAL_BUILTIN_PROVIDERS = {
+    "builtin.keenetic",
+    "builtin.homelab",
+    "builtin.multi_home",
+    "builtin.telegram_userbot",
+    "builtin.max_userbot",
+}
+
+_SHARED_BUILTIN_PROVIDERS = {
+    "builtin.telegram_bot",
+    "builtin.memory",
+    "builtin.mail_imap",
+    "builtin.kinowatch",
+    "builtin.yandex_maps",
+    "builtin.digest",
+}
+
+_LOCAL_JOB_TOOLS = {
+    "call_ha_service",
+    "voice_announce",
+    "bus_watch_tick",
+    "get_ha_state",
+    "inspect_camera",
+    "intercom_watch",
+    "bus_watch",
+}
+
+
+def resolve_kv_scope(key: str, explicit_scope: Optional[str] = None, *, allow_unknown_fallback: bool = False) -> str:
+    """Определяет обязательный sync_scope ('shared' | 'local') для ключа kv_store."""
+    if explicit_scope is not None:
+        sc = str(explicit_scope).strip().lower()
+        if sc not in ("shared", "local"):
+            raise ValueError(f"Invalid sync_scope '{explicit_scope}' for kv_store key '{key}'")
+        return sc
+    k = (key or "").strip()
+    if k in KV_SCOPE_REGISTRY:
+        return KV_SCOPE_REGISTRY[k]
+    for prefix, sc in KV_SCOPE_PREFIXES:
+        if k.startswith(prefix):
+            return sc
+    if allow_unknown_fallback:
+        return "local"
+    raise ValueError(f"Unregistered kv_store key '{k}': explicit sync_scope ('shared' or 'local') is required")
+
+
+def resolve_provider_sync_scope(provider_id: str, kind: str = "builtin", config: Optional[Dict[str, Any]] = None) -> str:
+    pid = (provider_id or "").strip()
+    k = (kind or "builtin").strip().lower()
+    if pid in _LOCAL_BUILTIN_PROVIDERS or k == "mcp_stdio":
+        return "local"
+    if pid in _SHARED_BUILTIN_PROVIDERS:
+        return "shared"
+    if isinstance(config, dict) and config.get("sync_scope") in ("shared", "local"):
+        return str(config["sync_scope"])
+    return "local"
+
+
+def resolve_memory_sync_scope(kind: str, explicit_scope: Optional[str] = None) -> str:
+    if explicit_scope is not None:
+        sc = str(explicit_scope).strip().lower()
+        if sc in ("shared", "local"):
+            return sc
+    return "local" if (kind or "").strip().lower() == "playbook" else "shared"
+
+
+def resolve_job_sync_scope(
+    trigger: Optional[Dict[str, Any]],
+    action: Optional[Dict[str, Any]],
+    notify_channel: str = "",
+    explicit_scope: Optional[str] = None,
+) -> str:
+    if explicit_scope is not None:
+        sc = str(explicit_scope).strip().lower()
+        if sc in ("shared", "local"):
+            return sc
+    trig = trigger if isinstance(trigger, dict) else {}
+    act = action if isinstance(action, dict) else {}
+    if (
+        str(trig.get("type") or "").strip().lower() == "ha_event"
+        or bool(trig.get("entity_id"))
+        or bool(trig.get("conditions"))
+    ):
+        return "local"
+    a_type = str(act.get("type") or "").strip().lower()
+    if a_type == "direct_tool" and str(act.get("tool") or "").strip() in _LOCAL_JOB_TOOLS:
+        return "local"
+    args = act.get("args") if isinstance(act.get("args"), dict) else {}
+    if args.get("device_mac") or args.get("entity_id"):
+        return "local"
+    if str(notify_channel or "").strip().lower() == "voice":
+        return "local"
+    allowed = act.get("allowed_tools") if isinstance(act.get("allowed_tools"), list) else []
+    if any(str(t).strip() in _LOCAL_JOB_TOOLS for t in allowed):
+        return "local"
+    return "shared"
 
 _CYRILLIC_MAP = {
     "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e",
@@ -77,13 +192,30 @@ def _slugify(text: str, prefix: str = "user") -> str:
 class PorfiriyDB:
     """Единая локальная SQLite БД Порфирия 2.0 (пользователи, каналы, плагины, память, расписание, аудит)."""
 
-    def __init__(self, db_path: Optional[str] = None):
+    def __init__(self, db_path: Optional[str] = None, site_id: str = "moscow"):
         self.db_path = db_path or _default_db_path()
+        self.site_id = (site_id or "moscow").strip().lower() or "moscow"
         self._lock = threading.RLock()
         parent = os.path.dirname(os.path.abspath(self.db_path))
         if parent and not os.path.exists(parent):
             os.makedirs(parent, exist_ok=True)
         self._init_schema()
+        self._load_site_id_from_db()
+
+    def set_site_id(self, site_id: str) -> None:
+        clean = (site_id or "").strip().lower()
+        if clean:
+            self.site_id = clean
+
+    def _load_site_id_from_db(self) -> None:
+        try:
+            prov = self.get_provider("builtin.multi_home", mask_secrets=False)
+            cfg = (prov or {}).get("config") or {}
+            sid = str(cfg.get("site_id") or "").strip().lower()
+            if sid:
+                self.site_id = sid
+        except Exception:
+            pass
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=15.0, check_same_thread=False)
@@ -341,9 +473,135 @@ class PorfiriyDB:
                     (now,),
                 )
                 self._seed_defaults(conn, now)
+                self._run_migration_v2(conn, now)
                 conn.commit()
             finally:
                 conn.close()
+
+    @staticmethod
+    def _ensure_column(conn: sqlite3.Connection, table: str, col_name: str, col_def: str) -> None:
+        cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        if col_name not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}")
+
+    def _run_migration_v2(self, conn: sqlite3.Connection, now: str) -> None:
+        """Идемпотентная миграция v2: sync_uuid, sync_scope, origin_site, updated_at, deleted_at."""
+        site = self.site_id or "moscow"
+        self._ensure_column(conn, "users", "deleted_at", "TEXT")
+        self._ensure_column(conn, "user_channels", "sync_uuid", "TEXT")
+        self._ensure_column(conn, "user_channels", "sync_scope", "TEXT NOT NULL DEFAULT 'shared'")
+        self._ensure_column(conn, "user_channels", "origin_site", f"TEXT DEFAULT '{site}'")
+        self._ensure_column(conn, "user_channels", "updated_at", "TEXT")
+        self._ensure_column(conn, "user_channels", "deleted_at", "TEXT")
+
+        self._ensure_column(conn, "tool_providers", "sync_scope", "TEXT NOT NULL DEFAULT 'local'")
+        self._ensure_column(conn, "provider_accounts", "sync_scope", "TEXT NOT NULL DEFAULT 'local'")
+        self._ensure_column(conn, "provider_accounts", "deleted_at", "TEXT")
+
+        self._ensure_column(conn, "memory_items", "sync_uuid", "TEXT")
+        self._ensure_column(conn, "memory_items", "sync_scope", "TEXT NOT NULL DEFAULT 'shared'")
+        self._ensure_column(conn, "memory_items", "origin_site", f"TEXT DEFAULT '{site}'")
+        self._ensure_column(conn, "memory_items", "deleted_at", "TEXT")
+
+        self._ensure_column(conn, "scheduled_jobs", "sync_scope", "TEXT NOT NULL DEFAULT 'local'")
+        self._ensure_column(conn, "scheduled_jobs", "origin_site", f"TEXT DEFAULT '{site}'")
+        self._ensure_column(conn, "scheduled_jobs", "deleted_at", "TEXT")
+
+        self._ensure_column(conn, "rich_results", "sync_uuid", "TEXT")
+        self._ensure_column(conn, "rich_results", "origin_site", f"TEXT DEFAULT '{site}'")
+        self._ensure_column(conn, "rich_results", "updated_at", "TEXT")
+        self._ensure_column(conn, "rich_results", "deleted_at", "TEXT")
+
+        self._ensure_column(conn, "tg_card_actions", "origin_site", f"TEXT DEFAULT '{site}'")
+        self._ensure_column(conn, "tg_card_actions", "updated_at", "TEXT")
+        self._ensure_column(conn, "tg_card_actions", "deleted_at", "TEXT")
+
+        self._ensure_column(conn, "dialogue_messages", "sync_uuid", "TEXT")
+        self._ensure_column(conn, "dialogue_messages", "origin_site", f"TEXT DEFAULT '{site}'")
+        self._ensure_column(conn, "dialogue_messages", "updated_at", "TEXT")
+
+        self._ensure_column(conn, "kv_store", "sync_scope", "TEXT NOT NULL DEFAULT 'local'")
+        self._ensure_column(conn, "kv_store", "origin_site", f"TEXT DEFAULT '{site}'")
+
+        # Backfill user_channels
+        for r in conn.execute("SELECT id, channel_type, sync_uuid, updated_at FROM user_channels").fetchall():
+            suid = r["sync_uuid"] or uuid.uuid4().hex
+            sc = "local" if r["channel_type"] == "ha_tracker" else "shared"
+            upd = r["updated_at"] or now
+            conn.execute(
+                "UPDATE user_channels SET sync_uuid = ?, sync_scope = ?, origin_site = COALESCE(NULLIF(origin_site, ''), ?), updated_at = ? WHERE id = ?",
+                (suid, sc, site, upd, r["id"]),
+            )
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_user_channels_sync_uuid ON user_channels(sync_uuid)")
+
+        # Backfill tool_providers & provider_accounts
+        prov_scopes: Dict[str, str] = {}
+        for r in conn.execute("SELECT id, kind, config_json FROM tool_providers").fetchall():
+            try:
+                cfg = json.loads(r["config_json"] or "{}")
+            except Exception:
+                cfg = {}
+            sc = resolve_provider_sync_scope(r["id"], r["kind"], cfg)
+            prov_scopes[r["id"]] = sc
+            conn.execute("UPDATE tool_providers SET sync_scope = ? WHERE id = ?", (sc, r["id"]))
+        for r in conn.execute("SELECT id, provider_id FROM provider_accounts").fetchall():
+            sc = prov_scopes.get(r["provider_id"], "local")
+            conn.execute("UPDATE provider_accounts SET sync_scope = ? WHERE id = ?", (sc, r["id"]))
+
+        # Backfill memory_items
+        for r in conn.execute("SELECT id, kind, sync_uuid, origin_site FROM memory_items").fetchall():
+            suid = r["sync_uuid"] or uuid.uuid4().hex
+            sc = resolve_memory_sync_scope(r["kind"])
+            orig = r["origin_site"] or site
+            conn.execute(
+                "UPDATE memory_items SET sync_uuid = ?, sync_scope = ?, origin_site = ? WHERE id = ?",
+                (suid, sc, orig, r["id"]),
+            )
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_memory_sync_uuid ON memory_items(sync_uuid)")
+
+        # Backfill scheduled_jobs
+        for r in conn.execute("SELECT id, trigger_json, action_json, notify_channel, origin_site FROM scheduled_jobs").fetchall():
+            try:
+                trig = json.loads(r["trigger_json"] or "{}")
+            except Exception:
+                trig = {}
+            try:
+                act = json.loads(r["action_json"] or "{}")
+            except Exception:
+                act = {}
+            sc = resolve_job_sync_scope(trig, act, r["notify_channel"] or "")
+            orig = r["origin_site"] or site
+            conn.execute("UPDATE scheduled_jobs SET sync_scope = ?, origin_site = ? WHERE id = ?", (sc, orig, r["id"]))
+
+        # Backfill rich_results, tg_card_actions, dialogue_messages
+        for r in conn.execute("SELECT id, sync_uuid, created_at, updated_at FROM rich_results").fetchall():
+            conn.execute(
+                "UPDATE rich_results SET sync_uuid = ?, origin_site = COALESCE(NULLIF(origin_site, ''), ?), updated_at = ? WHERE id = ?",
+                (r["sync_uuid"] or uuid.uuid4().hex, site, r["updated_at"] or r["created_at"] or now, r["id"]),
+            )
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_rich_results_sync_uuid ON rich_results(sync_uuid)")
+
+        conn.execute(
+            "UPDATE tg_card_actions SET origin_site = COALESCE(NULLIF(origin_site, ''), ?), updated_at = COALESCE(NULLIF(updated_at, ''), created_at, ?)",
+            (site, now),
+        )
+
+        for r in conn.execute("SELECT id, sync_uuid, created_at, updated_at FROM dialogue_messages").fetchall():
+            conn.execute(
+                "UPDATE dialogue_messages SET sync_uuid = ?, origin_site = COALESCE(NULLIF(origin_site, ''), ?), updated_at = ? WHERE id = ?",
+                (r["sync_uuid"] or uuid.uuid4().hex, site, r["updated_at"] or r["created_at"] or now, r["id"]),
+            )
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_dialogue_sync_uuid ON dialogue_messages(sync_uuid)")
+
+        # Backfill kv_store
+        for r in conn.execute("SELECT key FROM kv_store").fetchall():
+            sc = resolve_kv_scope(r["key"], allow_unknown_fallback=True)
+            conn.execute(
+                "UPDATE kv_store SET sync_scope = ?, origin_site = COALESCE(NULLIF(origin_site, ''), ?) WHERE key = ?",
+                (sc, site, r["key"]),
+            )
+
+        conn.execute("INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (2, ?)", (now,))
 
     def _seed_defaults(self, conn: sqlite3.Connection, now: str) -> None:
         user_count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
@@ -496,9 +754,29 @@ class PorfiriyDB:
                     ensure_ascii=False,
                 ),
             ),
+            (
+                "builtin.multi_home",
+                "builtin",
+                "Дома & Кластер (Москва / Дача)",
+                "Связь двух домов по WireGuard: синхронизация общих чатов, списков и памяти, резервирование Telegram-бота, маршрутизация «где я сейчас» и поручения второму дому.",
+                json.dumps(
+                    {
+                        "site_id": self.site_id or "moscow",
+                        "site_title": "Дача" if self.site_id == "dacha" else "Москва",
+                        "peer_site_id": "moscow" if self.site_id == "dacha" else "dacha",
+                        "peer_site_title": "Москва" if self.site_id == "dacha" else "Дача",
+                        "peer_url": "",
+                        "peer_token": "",
+                        "preferred_role": "standby" if self.site_id == "dacha" else "primary",
+                        "failover_timeout_s": 35,
+                        "sync_interval_s": 20,
+                    },
+                    ensure_ascii=False,
+                ),
+            ),
         ]
         for pid, kind, title, desc, cfg in builtin_providers:
-            en_default = 1 if pid in ("builtin.digest", "builtin.homelab", "builtin.max_userbot") else 0
+            en_default = 1 if pid in ("builtin.digest", "builtin.homelab", "builtin.max_userbot", "builtin.multi_home") else 0
             conn.execute(
                 """
                 INSERT OR IGNORE INTO tool_providers(
@@ -519,7 +797,7 @@ class PorfiriyDB:
     def _row_to_user(self, conn: sqlite3.Connection, row: sqlite3.Row) -> Dict[str, Any]:
         uid = row["id"]
         ch_rows = conn.execute(
-            "SELECT id, channel_type, channel_value, label, is_primary FROM user_channels WHERE user_id = ? ORDER BY id",
+            "SELECT id, channel_type, channel_value, label, is_primary FROM user_channels WHERE user_id = ? AND deleted_at IS NULL ORDER BY id",
             (uid,),
         ).fetchall()
         channels = [dict(c) for c in ch_rows]
@@ -559,9 +837,9 @@ class PorfiriyDB:
         with self._lock:
             conn = self._connect()
             try:
-                sql = "SELECT * FROM users"
+                sql = "SELECT * FROM users WHERE deleted_at IS NULL"
                 if active_only:
-                    sql += " WHERE is_active = 1"
+                    sql += " AND is_active = 1"
                 sql += " ORDER BY created_at ASC, name ASC"
                 rows = conn.execute(sql).fetchall()
                 return [self._row_to_user(conn, r) for r in rows]
@@ -575,7 +853,7 @@ class PorfiriyDB:
         with self._lock:
             conn = self._connect()
             try:
-                row = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+                row = conn.execute("SELECT * FROM users WHERE id = ? AND deleted_at IS NULL", (uid,)).fetchone()
                 return self._row_to_user(conn, row) if row else None
             finally:
                 conn.close()
@@ -610,7 +888,7 @@ class PorfiriyDB:
                     conn.execute(
                         """
                         UPDATE users
-                        SET name = ?, gender = ?, voice_notes = ?, persona_notes = ?, is_active = ?, updated_at = ?
+                        SET name = ?, gender = ?, voice_notes = ?, persona_notes = ?, is_active = ?, deleted_at = NULL, updated_at = ?
                         WHERE id = ?
                         """,
                         (clean_name, clean_gender, voice_notes or "", persona_notes or "", int(bool(is_active)), now, uid),
@@ -627,16 +905,16 @@ class PorfiriyDB:
                 if telegram_chat_id is not None:
                     tg_val = str(telegram_chat_id).strip()
                     conn.execute(
-                        "DELETE FROM user_channels WHERE user_id = ? AND channel_type = 'telegram_chat'",
-                        (uid,),
+                        "UPDATE user_channels SET deleted_at = ?, updated_at = ? WHERE user_id = ? AND channel_type = 'telegram_chat' AND deleted_at IS NULL",
+                        (now, now, uid),
                     )
                     if tg_val:
                         conn.execute(
                             """
-                            INSERT INTO user_channels(user_id, channel_type, channel_value, label, is_primary)
-                            VALUES (?, 'telegram_chat', ?, 'Личный Telegram', 1)
+                            INSERT INTO user_channels(user_id, channel_type, channel_value, label, is_primary, sync_uuid, sync_scope, origin_site, updated_at)
+                            VALUES (?, 'telegram_chat', ?, 'Личный Telegram', 1, ?, 'shared', ?, ?)
                             """,
-                            (uid, tg_val),
+                            (uid, tg_val, uuid.uuid4().hex, self.site_id, now),
                         )
 
                 if ha_trackers is not None:
@@ -658,10 +936,10 @@ class PorfiriyDB:
                     for idx, tr_val in enumerate(clean_trackers):
                         conn.execute(
                             """
-                            INSERT INTO user_channels(user_id, channel_type, channel_value, label, is_primary)
-                            VALUES (?, 'ha_tracker', ?, 'HA трекер присутствия', ?)
+                            INSERT INTO user_channels(user_id, channel_type, channel_value, label, is_primary, sync_uuid, sync_scope, origin_site, updated_at)
+                            VALUES (?, 'ha_tracker', ?, 'HA трекер присутствия', ?, ?, 'local', ?, ?)
                             """,
-                            (uid, tr_val, 1 if idx == 0 else 0),
+                            (uid, tr_val, 1 if idx == 0 else 0, uuid.uuid4().hex, self.site_id, now),
                         )
                 elif ha_tracker_entity is not None:
                     tr_val = str(ha_tracker_entity).strip()
@@ -674,14 +952,14 @@ class PorfiriyDB:
                     if tr_val:
                         conn.execute(
                             """
-                            INSERT INTO user_channels(user_id, channel_type, channel_value, label, is_primary)
-                            VALUES (?, 'ha_tracker', ?, 'HA трекер присутствия', 1)
+                            INSERT INTO user_channels(user_id, channel_type, channel_value, label, is_primary, sync_uuid, sync_scope, origin_site, updated_at)
+                            VALUES (?, 'ha_tracker', ?, 'HA трекер присутствия', 1, ?, 'local', ?, ?)
                             """,
-                            (uid, tr_val),
+                            (uid, tr_val, uuid.uuid4().hex, self.site_id, now),
                         )
 
                 conn.commit()
-                row = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+                row = conn.execute("SELECT * FROM users WHERE id = ? AND deleted_at IS NULL", (uid,)).fetchone()
                 return self._row_to_user(conn, row)
             finally:
                 conn.close()
@@ -690,10 +968,18 @@ class PorfiriyDB:
         uid = (user_id or "").strip().lower()
         if not uid:
             return False
+        now = _now_iso()
         with self._lock:
             conn = self._connect()
             try:
-                cur = conn.execute("DELETE FROM users WHERE id = ?", (uid,))
+                cur = conn.execute(
+                    "UPDATE users SET is_active = 0, deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL",
+                    (now, now, uid),
+                )
+                conn.execute(
+                    "UPDATE user_channels SET deleted_at = ?, updated_at = ? WHERE user_id = ? AND deleted_at IS NULL",
+                    (now, now, uid),
+                )
                 conn.commit()
                 return cur.rowcount > 0
             finally:
@@ -704,7 +990,7 @@ class PorfiriyDB:
             conn = self._connect()
             try:
                 rows = conn.execute(
-                    "SELECT channel_type, channel_value FROM user_channels WHERE user_id IS NULL ORDER BY id"
+                    "SELECT channel_type, channel_value FROM user_channels WHERE user_id IS NULL AND deleted_at IS NULL ORDER BY id"
                 ).fetchall()
                 return {r["channel_type"]: r["channel_value"] for r in rows}
             finally:
@@ -715,20 +1001,21 @@ class PorfiriyDB:
         if not ctype:
             raise ValueError("channel_type required")
         val = (channel_value or "").strip()
+        now = _now_iso()
         with self._lock:
             conn = self._connect()
             try:
                 conn.execute(
-                    "DELETE FROM user_channels WHERE user_id IS NULL AND channel_type = ?",
-                    (ctype,),
+                    "UPDATE user_channels SET deleted_at = ?, updated_at = ? WHERE user_id IS NULL AND channel_type = ? AND deleted_at IS NULL",
+                    (now, now, ctype),
                 )
                 if val:
                     conn.execute(
                         """
-                        INSERT INTO user_channels(user_id, channel_type, channel_value, label, is_primary)
-                        VALUES (NULL, ?, ?, ?, 1)
+                        INSERT INTO user_channels(user_id, channel_type, channel_value, label, is_primary, sync_uuid, sync_scope, origin_site, updated_at)
+                        VALUES (NULL, ?, ?, ?, 1, ?, 'shared', ?, ?)
                         """,
-                        (ctype, val, label or ""),
+                        (ctype, val, label or "", uuid.uuid4().hex, self.site_id, now),
                     )
                 conn.commit()
             finally:
@@ -807,7 +1094,7 @@ class PorfiriyDB:
             SELECT pa.*, u.name AS owner_user_name
             FROM provider_accounts pa
             LEFT JOIN users u ON u.id = pa.owner_user_id
-            WHERE pa.provider_id = ?
+            WHERE pa.provider_id = ? AND pa.deleted_at IS NULL
             ORDER BY pa.created_at ASC, pa.label ASC
             """,
             (pid,),
@@ -843,6 +1130,7 @@ class PorfiriyDB:
             "last_sync_at": row["last_sync_at"],
             "status": row["status"] or "idle",
             "last_error": row["last_error"] or "",
+            "sync_scope": row["sync_scope"] if "sync_scope" in row.keys() and row["sync_scope"] else resolve_provider_sync_scope(pid, row["kind"], cfg),
             "accounts": accounts,
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
@@ -909,10 +1197,11 @@ class PorfiriyDB:
                         if cached_tools is not None
                         else row["cached_tools_json"]
                     )
+                    sc = resolve_provider_sync_scope(pid, clean_kind, merged_cfg)
                     conn.execute(
                         """
                         UPDATE tool_providers
-                        SET title = ?, description = ?, enabled = ?, config_json = ?, cached_tools_json = ?, updated_at = ?
+                        SET title = ?, description = ?, enabled = ?, config_json = ?, cached_tools_json = ?, sync_scope = ?, updated_at = ?
                         WHERE id = ?
                         """,
                         (
@@ -921,6 +1210,7 @@ class PorfiriyDB:
                             new_enabled,
                             json.dumps(merged_cfg, ensure_ascii=False),
                             tools_json,
+                            sc,
                             now,
                             pid,
                         ),
@@ -928,11 +1218,12 @@ class PorfiriyDB:
                 else:
                     clean_cfg = _merge_preserving_secrets({}, config)
                     tools_json = json.dumps(cached_tools or [], ensure_ascii=False)
+                    sc = resolve_provider_sync_scope(pid, clean_kind, clean_cfg)
                     conn.execute(
                         """
                         INSERT INTO tool_providers(
-                            id, kind, title, description, enabled, config_json, cached_tools_json, status, created_at, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?)
+                            id, kind, title, description, enabled, config_json, cached_tools_json, sync_scope, status, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?)
                         """,
                         (
                             pid,
@@ -942,6 +1233,7 @@ class PorfiriyDB:
                             int(bool(enabled)) if enabled is not None else 1,
                             json.dumps(clean_cfg, ensure_ascii=False),
                             tools_json,
+                            sc,
                             now,
                             now,
                         ),
@@ -1009,11 +1301,12 @@ class PorfiriyDB:
         with self._lock:
             conn = self._connect()
             try:
-                prov = conn.execute("SELECT id FROM tool_providers WHERE id = ?", (pid,)).fetchone()
+                prov = conn.execute("SELECT id, kind, config_json, sync_scope FROM tool_providers WHERE id = ?", (pid,)).fetchone()
                 if not prov:
                     raise ValueError(f"Провайдер '{pid}' не найден")
+                acc_scope = prov["sync_scope"] or resolve_provider_sync_scope(pid, prov["kind"])
                 if owner:
-                    u = conn.execute("SELECT id FROM users WHERE id = ?", (owner,)).fetchone()
+                    u = conn.execute("SELECT id FROM users WHERE id = ? AND deleted_at IS NULL", (owner,)).fetchone()
                     if not u:
                         raise ValueError(f"Пользователь '{owner}' не найден")
 
@@ -1027,7 +1320,7 @@ class PorfiriyDB:
                     conn.execute(
                         """
                         UPDATE provider_accounts
-                        SET owner_user_id = ?, label = ?, credentials_json = ?, settings_json = ?, enabled = ?, updated_at = ?
+                        SET owner_user_id = ?, label = ?, credentials_json = ?, settings_json = ?, enabled = ?, sync_scope = ?, deleted_at = NULL, updated_at = ?
                         WHERE id = ?
                         """,
                         (
@@ -1036,6 +1329,7 @@ class PorfiriyDB:
                             json.dumps(merged_creds, ensure_ascii=False),
                             json.dumps(merged_settings, ensure_ascii=False),
                             int(bool(enabled)),
+                            acc_scope,
                             now,
                             aid,
                         ),
@@ -1046,8 +1340,8 @@ class PorfiriyDB:
                     conn.execute(
                         """
                         INSERT INTO provider_accounts(
-                            id, provider_id, owner_user_id, label, credentials_json, settings_json, enabled, status, created_at, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?)
+                            id, provider_id, owner_user_id, label, credentials_json, settings_json, enabled, sync_scope, status, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?)
                         """,
                         (
                             aid,
@@ -1057,6 +1351,7 @@ class PorfiriyDB:
                             json.dumps(clean_creds, ensure_ascii=False),
                             json.dumps(clean_settings, ensure_ascii=False),
                             int(bool(enabled)),
+                            acc_scope,
                             now,
                             now,
                         ),
@@ -1093,10 +1388,14 @@ class PorfiriyDB:
         aid = (account_id or "").strip()
         if not aid:
             return False
+        now = _now_iso()
         with self._lock:
             conn = self._connect()
             try:
-                cur = conn.execute("DELETE FROM provider_accounts WHERE id = ?", (aid,))
+                cur = conn.execute(
+                    "UPDATE provider_accounts SET enabled = 0, deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL",
+                    (now, now, aid),
+                )
                 conn.commit()
                 return cur.rowcount > 0
             finally:
@@ -1256,6 +1555,9 @@ class PorfiriyDB:
             "updated_at": row["updated_at"],
             "last_accessed_at": row["last_accessed_at"],
             "access_count": int(row["access_count"] or 0),
+            "sync_uuid": row["sync_uuid"] if "sync_uuid" in row.keys() else "",
+            "sync_scope": row["sync_scope"] if "sync_scope" in row.keys() and row["sync_scope"] else resolve_memory_sync_scope(row["kind"]),
+            "origin_site": row["origin_site"] if "origin_site" in row.keys() and row["origin_site"] else "moscow",
         }
 
     def add_memory_item(
@@ -1272,10 +1574,12 @@ class PorfiriyDB:
         ttl_days: Optional[int] = None,
         expires_at: Optional[str] = None,
         append: bool = False,
+        sync_scope: Optional[str] = None,
     ) -> Dict[str, Any]:
         clean_kind = (kind or "fact").strip().lower()
         if clean_kind not in ("fact", "note", "list_item", "preference", "playbook"):
             raise ValueError(f"Unsupported memory kind: {clean_kind}")
+        resolved_scope = resolve_memory_sync_scope(clean_kind, sync_scope)
         clean_content = (content or "").strip()
         if not clean_content:
             raise ValueError("Содержимое памяти не может быть пустым")
@@ -1334,15 +1638,17 @@ class PorfiriyDB:
 
                 # Обновление или дополнение записи с тем же title у того же владельца
                 if clean_kind in ("fact", "preference", "playbook", "note") and clean_title:
+                    scope_filter = "AND COALESCE(origin_site, ?) = ?" if resolved_scope == "local" else ""
+                    scope_params: Tuple[Any, ...] = (self.site_id, self.site_id) if resolved_scope == "local" else ()
                     existing = conn.execute(
-                        """
+                        f"""
                         SELECT id, content, tags, is_pinned FROM memory_items
                         WHERE kind = ? AND status = 'active'
                           AND COALESCE(owner_user_id, '') = COALESCE(?, '')
-                          AND py_lower(trim(title)) = ?
+                          AND py_lower(trim(title)) = ? {scope_filter}
                         LIMIT 1
                         """,
-                        (clean_kind, owner, clean_title.lower()),
+                        (clean_kind, owner, clean_title.lower(), *scope_params),
                     ).fetchone()
                     if existing:
                         final_content = (
@@ -1395,8 +1701,9 @@ class PorfiriyDB:
                     """
                     INSERT INTO memory_items(
                         owner_user_id, kind, list_name, title, content, tags, priority, is_pinned, status,
-                        expires_at, created_at, updated_at, last_accessed_at, access_count
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, 0)
+                        expires_at, created_at, updated_at, last_accessed_at, access_count,
+                        sync_uuid, sync_scope, origin_site
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, 0, ?, ?, ?)
                     """,
                     (
                         owner,
@@ -1411,6 +1718,9 @@ class PorfiriyDB:
                         now,
                         now,
                         now,
+                        uuid.uuid4().hex,
+                        resolved_scope,
+                        self.site_id,
                     ),
                 )
                 new_id = cur.lastrowid
@@ -1469,7 +1779,7 @@ class PorfiriyDB:
         touch_access: bool = True,
     ) -> List[Dict[str, Any]]:
         safe_limit = max(1, min(int(limit or 20), 200))
-        where_clauses: List[str] = []
+        where_clauses: List[str] = ["m.status != 'deleted'"]
         params: List[Any] = []
 
         if status:
@@ -1478,6 +1788,8 @@ class PorfiriyDB:
         if kind:
             where_clauses.append("m.kind = ?")
             params.append(kind.strip().lower())
+        where_clauses.append("(m.sync_scope != 'local' OR COALESCE(m.origin_site, ?) = ?)")
+        params.extend([self.site_id, self.site_id])
         if list_name:
             where_clauses.append("py_lower(m.list_name) = ?")
             params.append(list_name.strip().lower())
@@ -1706,10 +2018,14 @@ class PorfiriyDB:
                 conn.close()
 
     def delete_memory_item(self, item_id: int) -> bool:
+        now = _now_iso()
         with self._lock:
             conn = self._connect()
             try:
-                cur = conn.execute("DELETE FROM memory_items WHERE id = ?", (int(item_id),))
+                cur = conn.execute(
+                    "UPDATE memory_items SET status = 'deleted', deleted_at = ?, updated_at = ?, origin_site = ? WHERE id = ? AND status != 'deleted'",
+                    (now, now, self.site_id, int(item_id)),
+                )
                 conn.commit()
                 return cur.rowcount > 0
             finally:
@@ -1742,10 +2058,10 @@ class PorfiriyDB:
                     (now, now),
                 ).rowcount
 
-                # 2. Выполненные старше archive_days
+                # 2. Выполненные старше archive_days (soft-delete tombstone)
                 c_done = conn.execute(
-                    "DELETE FROM memory_items WHERE status = 'done' AND is_pinned = 0 AND updated_at <= ?",
-                    (done_cutoff,),
+                    "UPDATE memory_items SET status = 'deleted', deleted_at = ?, updated_at = ? WHERE status = 'done' AND is_pinned = 0 AND updated_at <= ?",
+                    (now, now, done_cutoff),
                 ).rowcount
 
                 # 3. Затухание старых неиспользуемых элементов списков (заметки и инструкции бессрочны)
@@ -1779,11 +2095,16 @@ class PorfiriyDB:
                         [now, *over_ids],
                     ).rowcount
 
-                # 5. Удаление старого архива
+                # 5. Удаление старого архива (soft-delete tombstone) + физическая очистка старых tombstones (>30 дней)
                 c_purged = conn.execute(
-                    "DELETE FROM memory_items WHERE status = 'archived' AND is_pinned = 0 AND updated_at <= ?",
-                    (purge_cutoff,),
+                    "UPDATE memory_items SET status = 'deleted', deleted_at = ?, updated_at = ? WHERE status = 'archived' AND is_pinned = 0 AND updated_at <= ?",
+                    (now, now, purge_cutoff),
                 ).rowcount
+                tomb_cutoff = (now_dt - datetime.timedelta(days=30)).isoformat()
+                conn.execute(
+                    "DELETE FROM memory_items WHERE status = 'deleted' AND COALESCE(deleted_at, updated_at) <= ?",
+                    (tomb_cutoff,),
+                )
 
                 archived_total = int(c_decay + c_cap)
                 summary = f"expired={c_exp}, archived={archived_total}, deleted_done={c_done}, purged_archive={c_purged}"
@@ -1813,7 +2134,7 @@ class PorfiriyDB:
             conn = self._connect()
             try:
                 rows = conn.execute(
-                    "SELECT status, COUNT(*) AS cnt FROM memory_items GROUP BY status"
+                    "SELECT status, COUNT(*) AS cnt FROM memory_items WHERE status != 'deleted' GROUP BY status"
                 ).fetchall()
                 by_status = {r["status"]: int(r["cnt"]) for r in rows}
                 pinned = conn.execute(
@@ -1864,6 +2185,8 @@ class PorfiriyDB:
             "last_status": row["last_status"] or "",
             "last_error": row["last_error"] or "",
             "consecutive_errors": int(row["consecutive_errors"] or 0),
+            "sync_scope": row["sync_scope"] if "sync_scope" in row.keys() and row["sync_scope"] else "local",
+            "origin_site": row["origin_site"] if "origin_site" in row.keys() and row["origin_site"] else "moscow",
             "created_at": row["created_at"] or "",
             "updated_at": row["updated_at"] or "",
         }
@@ -1874,17 +2197,14 @@ class PorfiriyDB:
         with self._lock:
             conn = self._connect()
             try:
-                clauses: List[str] = []
+                clauses: List[str] = ["status != 'deleted'"]
                 params: List[Any] = []
                 if enabled_only:
                     clauses.append("enabled = 1")
                 if status:
                     clauses.append("status = ?")
                     params.append(status)
-                sql = "SELECT * FROM scheduled_jobs"
-                if clauses:
-                    sql += " WHERE " + " AND ".join(clauses)
-                sql += " ORDER BY COALESCE(created_at, '') DESC, id DESC"
+                sql = "SELECT * FROM scheduled_jobs WHERE " + " AND ".join(clauses) + " ORDER BY COALESCE(created_at, '') DESC, id DESC"
                 rows = conn.execute(sql, params).fetchall()
                 return [self._row_to_scheduled_job(r) for r in rows]
             finally:
@@ -1897,7 +2217,7 @@ class PorfiriyDB:
         with self._lock:
             conn = self._connect()
             try:
-                row = conn.execute("SELECT * FROM scheduled_jobs WHERE id = ?", (jid,)).fetchone()
+                row = conn.execute("SELECT * FROM scheduled_jobs WHERE id = ? AND status != 'deleted'", (jid,)).fetchone()
                 return self._row_to_scheduled_job(row) if row else None
             finally:
                 conn.close()
@@ -1919,6 +2239,7 @@ class PorfiriyDB:
         enabled: bool = True,
         status: str = "active",
         next_run_at: Optional[str] = None,
+        sync_scope: Optional[str] = None,
     ) -> Dict[str, Any]:
         now = _now_iso()
         jid = (job_id or "").strip()
@@ -1927,6 +2248,7 @@ class PorfiriyDB:
         clean_owner = (owner_user_id or "").strip().lower() or None
         if clean_owner == "family":
             clean_owner = None
+        resolved_scope = resolve_job_sync_scope(trigger, action, notify_channel, sync_scope)
 
         with self._lock:
             conn = self._connect()
@@ -1959,7 +2281,7 @@ class PorfiriyDB:
                         SET job_type = ?, title = ?, owner_user_id = ?, cron_or_run_at = ?,
                             trigger_json = ?, action_json = ?, state_json = ?,
                             notify_channel = ?, quiet_hours = ?, one_shot = ?,
-                            enabled = ?, status = ?, next_run_at = ?, updated_at = ?
+                            enabled = ?, status = ?, next_run_at = ?, sync_scope = ?, deleted_at = NULL, updated_at = ?
                         WHERE id = ?
                         """,
                         (
@@ -1976,6 +2298,7 @@ class PorfiriyDB:
                             int(bool(enabled)),
                             status,
                             next_run_at,
+                            resolved_scope,
                             now,
                             jid,
                         ),
@@ -1987,8 +2310,8 @@ class PorfiriyDB:
                             id, job_type, title, owner_user_id, cron_or_run_at, payload_json,
                             trigger_json, action_json, state_json, notify_channel, quiet_hours,
                             one_shot, enabled, status, next_run_at, last_status, last_error,
-                            consecutive_errors, created_at, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', 0, ?, ?)
+                            consecutive_errors, sync_scope, origin_site, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', 0, ?, ?, ?, ?)
                         """,
                         (
                             jid,
@@ -2005,6 +2328,8 @@ class PorfiriyDB:
                             int(bool(enabled)),
                             status,
                             next_run_at,
+                            resolved_scope,
+                            self.site_id,
                             now,
                             now,
                         ),
@@ -2019,10 +2344,14 @@ class PorfiriyDB:
         jid = (job_id or "").strip()
         if not jid:
             return False
+        now = _now_iso()
         with self._lock:
             conn = self._connect()
             try:
-                cur = conn.execute("DELETE FROM scheduled_jobs WHERE id = ?", (jid,))
+                cur = conn.execute(
+                    "UPDATE scheduled_jobs SET status = 'deleted', enabled = 0, deleted_at = ?, updated_at = ?, origin_site = ? WHERE id = ? AND status != 'deleted'",
+                    (now, now, self.site_id, jid),
+                )
                 conn.commit()
                 return cur.rowcount > 0
             finally:
@@ -2123,21 +2452,26 @@ class PorfiriyDB:
     def cleanup_scheduler_data(
         self, *, completed_ttl_days: int = 14, max_runs_per_job: int = 20
     ) -> Dict[str, int]:
-        cutoff = (
-            datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
-            - datetime.timedelta(days=max(1, int(completed_ttl_days)))
-        ).isoformat()
+        now_dt = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+        now_iso = now_dt.isoformat()
+        cutoff = (now_dt - datetime.timedelta(days=max(1, int(completed_ttl_days)))).isoformat()
+        tomb_cutoff = (now_dt - datetime.timedelta(days=30)).isoformat()
         with self._lock:
             conn = self._connect()
             try:
                 c_jobs = conn.execute(
                     """
-                    DELETE FROM scheduled_jobs
+                    UPDATE scheduled_jobs
+                    SET status = 'deleted', enabled = 0, deleted_at = ?, updated_at = ?
                     WHERE one_shot = 1 AND status IN ('completed', 'missed', 'cancelled')
                       AND COALESCE(updated_at, last_run_at, created_at, '') <= ?
                     """,
-                    (cutoff,),
+                    (now_iso, now_iso, cutoff),
                 ).rowcount
+                conn.execute(
+                    "DELETE FROM scheduled_jobs WHERE status = 'deleted' AND COALESCE(deleted_at, updated_at) <= ?",
+                    (tomb_cutoff,),
+                )
                 c_runs = conn.execute(
                     """
                     DELETE FROM job_runs
@@ -2178,8 +2512,8 @@ class PorfiriyDB:
             try:
                 cur = conn.execute(
                     """
-                    INSERT INTO rich_results(kind, topic, query, html_text, plain_text, device_mac, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO rich_results(kind, topic, query, html_text, plain_text, device_mac, sync_uuid, origin_site, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         (kind or "web_search").strip(),
@@ -2188,6 +2522,9 @@ class PorfiriyDB:
                         clean_html or clean_plain,
                         clean_plain or clean_html,
                         (device_mac or "").strip(),
+                        uuid.uuid4().hex,
+                        self.site_id,
+                        now,
                         now,
                     ),
                 )
@@ -2217,8 +2554,8 @@ class PorfiriyDB:
                 conn.execute(
                     """
                     INSERT OR REPLACE INTO tg_card_actions
-                    (id, action_type, payload_json, owner_user_id, chat_id, status, created_at, expires_at)
-                    VALUES (?, ?, ?, ?, ?, 'active', ?, ?)
+                    (id, action_type, payload_json, owner_user_id, chat_id, status, origin_site, created_at, updated_at, expires_at)
+                    VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)
                     """,
                     (
                         str(action_id).strip(),
@@ -2226,6 +2563,8 @@ class PorfiriyDB:
                         payload_str,
                         (owner_user_id or "family").strip(),
                         str(chat_id or "").strip(),
+                        self.site_id,
+                        now,
                         now,
                         exp,
                     ),
@@ -2277,10 +2616,11 @@ class PorfiriyDB:
         clean_id = (action_id or "").strip()
         if not clean_id:
             return False
+        now = _now_iso()
         with self._lock:
             conn = self._connect()
             try:
-                cur = conn.execute("UPDATE tg_card_actions SET status = 'done' WHERE id = ?", (clean_id,))
+                cur = conn.execute("UPDATE tg_card_actions SET status = 'done', updated_at = ? WHERE id = ?", (now, clean_id))
                 conn.commit()
                 return cur.rowcount > 0
             finally:
@@ -2438,10 +2778,10 @@ class PorfiriyDB:
                         """
                         INSERT INTO dialogue_messages(
                             channel, scope_id, external_msg_id, reply_to_msg_id,
-                            role, sender_name, text, is_ephemeral, created_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            role, sender_name, text, is_ephemeral, sync_uuid, origin_site, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
-                        (ch, sc, ext_id, rep_id, rl, sn, clean_txt, eph, now),
+                        (ch, sc, ext_id, rep_id, rl, sn, clean_txt, eph, uuid.uuid4().hex, self.site_id, now, now),
                     )
                     conn.commit()
                     return int(cur.lastrowid) if cur.lastrowid is not None else None
@@ -2454,10 +2794,11 @@ class PorfiriyDB:
                                 role = ?,
                                 sender_name = CASE WHEN ? != '' THEN ? ELSE sender_name END,
                                 text = ?,
-                                is_ephemeral = ?
+                                is_ephemeral = ?,
+                                updated_at = ?
                             WHERE channel = ? AND scope_id = ? AND external_msg_id = ?
                             """,
-                            (rep_id, rl, sn, sn, clean_txt, eph, ch, sc, ext_id),
+                            (rep_id, rl, sn, sn, clean_txt, eph, now, ch, sc, ext_id),
                         )
                         conn.commit()
                         row = conn.execute(
@@ -2592,10 +2933,11 @@ class PorfiriyDB:
             finally:
                 conn.close()
 
-    def set_kv(self, key: str, value: Any) -> None:
+    def set_kv(self, key: str, value: Any, *, sync_scope: Optional[str] = None) -> None:
         k = (key or "").strip()
         if not k:
             return
+        resolved_scope = resolve_kv_scope(k, sync_scope)
         payload = json.dumps(value, ensure_ascii=False)
         now = _now_iso()
         with self._lock:
@@ -2603,12 +2945,387 @@ class PorfiriyDB:
             try:
                 conn.execute(
                     """
-                    INSERT INTO kv_store(key, value_json, updated_at) VALUES (?, ?, ?)
-                    ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
+                    INSERT INTO kv_store(key, value_json, sync_scope, origin_site, updated_at) VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, sync_scope = excluded.sync_scope, origin_site = excluded.origin_site, updated_at = excluded.updated_at
                     """,
-                    (k, payload, now),
+                    (k, payload, resolved_scope, self.site_id, now),
                 )
                 conn.commit()
+            finally:
+                conn.close()
+
+
+    # ------------------------------------------------------------------
+    # Multi-Home Delta Sync (export / apply)
+    # ------------------------------------------------------------------
+    def export_sync_delta(self, since_iso: str = "", exclude_origin: str = "") -> Dict[str, Any]:
+        """Экспортирует все shared-записи (включая tombstones), обновлённые после since_iso."""
+        since = (since_iso or "").strip()
+        excl = (exclude_origin or "").strip().lower()
+        now = _now_iso()
+
+        def _origin_ok(row_origin: Optional[str]) -> bool:
+            if not excl:
+                return True
+            return (row_origin or "").strip().lower() != excl
+
+        with self._lock:
+            conn = self._connect()
+            try:
+                # 1. users
+                u_rows = conn.execute(
+                    "SELECT * FROM users WHERE updated_at > ? ORDER BY updated_at ASC", (since,)
+                ).fetchall()
+                users_out = []
+                for r in u_rows:
+                    emb = r["voice_embedding"]
+                    users_out.append({
+                        "id": r["id"],
+                        "name": r["name"],
+                        "gender": r["gender"],
+                        "voice_notes": r["voice_notes"],
+                        "persona_notes": r["persona_notes"],
+                        "voice_embedding_b64": base64.b64encode(emb).decode("ascii") if emb else None,
+                        "is_active": int(r["is_active"]),
+                        "created_at": r["created_at"],
+                        "updated_at": r["updated_at"],
+                        "deleted_at": r["deleted_at"],
+                    })
+
+                # 2. user_channels (только shared, ha_tracker исключён)
+                uc_rows = conn.execute(
+                    "SELECT * FROM user_channels WHERE sync_scope = 'shared' AND COALESCE(updated_at, '') > ? ORDER BY updated_at ASC",
+                    (since,),
+                ).fetchall()
+                uc_out = [dict(r) for r in uc_rows if _origin_ok(r["origin_site"])]
+
+                # 3. tool_providers (только shared)
+                tp_rows = conn.execute(
+                    "SELECT * FROM tool_providers WHERE sync_scope = 'shared' AND updated_at > ? ORDER BY updated_at ASC",
+                    (since,),
+                ).fetchall()
+                tp_out = [dict(r) for r in tp_rows]
+
+                # 4. provider_accounts (только shared)
+                pa_rows = conn.execute(
+                    "SELECT * FROM provider_accounts WHERE sync_scope = 'shared' AND updated_at > ? ORDER BY updated_at ASC",
+                    (since,),
+                ).fetchall()
+                pa_out = [dict(r) for r in pa_rows]
+
+                # 5. memory_items (только shared)
+                mem_rows = conn.execute(
+                    "SELECT * FROM memory_items WHERE sync_scope = 'shared' AND updated_at > ? ORDER BY updated_at ASC",
+                    (since,),
+                ).fetchall()
+                mem_out = [dict(r) for r in mem_rows if _origin_ok(r["origin_site"])]
+
+                # 6. scheduled_jobs (только shared)
+                job_rows = conn.execute(
+                    "SELECT * FROM scheduled_jobs WHERE sync_scope = 'shared' AND COALESCE(updated_at, '') > ? ORDER BY updated_at ASC",
+                    (since,),
+                ).fetchall()
+                job_out = [dict(r) for r in job_rows if _origin_ok(r["origin_site"])]
+
+                # 7. rich_results
+                rr_rows = conn.execute(
+                    "SELECT * FROM rich_results WHERE COALESCE(updated_at, created_at) > ? ORDER BY COALESCE(updated_at, created_at) ASC",
+                    (since,),
+                ).fetchall()
+                rr_out = [dict(r) for r in rr_rows if _origin_ok(r["origin_site"])]
+
+                # 8. tg_card_actions
+                tca_rows = conn.execute(
+                    "SELECT * FROM tg_card_actions WHERE COALESCE(updated_at, created_at) > ? ORDER BY COALESCE(updated_at, created_at) ASC",
+                    (since,),
+                ).fetchall()
+                tca_out = [dict(r) for r in tca_rows if _origin_ok(r["origin_site"])]
+
+                # 9. dialogue_messages
+                dm_rows = conn.execute(
+                    "SELECT * FROM dialogue_messages WHERE COALESCE(updated_at, created_at) > ? ORDER BY COALESCE(updated_at, created_at) ASC",
+                    (since,),
+                ).fetchall()
+                dm_out = [dict(r) for r in dm_rows if _origin_ok(r["origin_site"])]
+
+                # 10. kv_store (только shared)
+                kv_rows = conn.execute(
+                    "SELECT * FROM kv_store WHERE sync_scope = 'shared' AND updated_at > ? ORDER BY updated_at ASC",
+                    (since,),
+                ).fetchall()
+                kv_out = [dict(r) for r in kv_rows if _origin_ok(r["origin_site"])]
+
+                return {
+                    "server_now": now,
+                    "site_id": self.site_id,
+                    "tables": {
+                        "users": users_out,
+                        "user_channels": uc_out,
+                        "tool_providers": tp_out,
+                        "provider_accounts": pa_out,
+                        "memory_items": mem_out,
+                        "scheduled_jobs": job_out,
+                        "rich_results": rr_out,
+                        "tg_card_actions": tca_out,
+                        "dialogue_messages": dm_out,
+                        "kv_store": kv_out,
+                    },
+                }
+            finally:
+                conn.close()
+
+    def apply_sync_delta(self, payload: Dict[str, Any]) -> Dict[str, int]:
+        """Идемпотентно применяет входящую дельту shared-данных по Last-Write-Wins (updated_at)."""
+        tables = (payload or {}).get("tables") or {}
+        counts: Dict[str, int] = {k: 0 for k in (
+            "users", "user_channels", "tool_providers", "provider_accounts",
+            "memory_items", "scheduled_jobs", "rich_results", "tg_card_actions",
+            "dialogue_messages", "kv_store",
+        )}
+        with self._lock:
+            conn = self._connect()
+            try:
+                # 1. users
+                for u in tables.get("users") or []:
+                    uid = u.get("id")
+                    upd = u.get("updated_at") or ""
+                    if not uid or not upd:
+                        continue
+                    cur_row = conn.execute("SELECT updated_at FROM users WHERE id = ?", (uid,)).fetchone()
+                    if cur_row and (cur_row["updated_at"] or "") >= upd:
+                        continue
+                    emb_b64 = u.get("voice_embedding_b64")
+                    emb_bytes = base64.b64decode(emb_b64) if emb_b64 else None
+                    conn.execute(
+                        """
+                        INSERT INTO users(id, name, gender, voice_notes, persona_notes, voice_embedding, is_active, created_at, updated_at, deleted_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(id) DO UPDATE SET
+                            name=excluded.name, gender=excluded.gender, voice_notes=excluded.voice_notes,
+                            persona_notes=excluded.persona_notes, voice_embedding=excluded.voice_embedding,
+                            is_active=excluded.is_active, updated_at=excluded.updated_at, deleted_at=excluded.deleted_at
+                        """,
+                        (uid, u.get("name", ""), u.get("gender", "unknown"), u.get("voice_notes", ""), u.get("persona_notes", ""), emb_bytes, int(u.get("is_active", 1)), u.get("created_at") or upd, upd, u.get("deleted_at")),
+                    )
+                    counts["users"] += 1
+
+                # 2. user_channels (только shared)
+                for uc in tables.get("user_channels") or []:
+                    if uc.get("sync_scope") != "shared" or uc.get("channel_type") == "ha_tracker":
+                        continue
+                    suid = uc.get("sync_uuid")
+                    upd = uc.get("updated_at") or ""
+                    if not suid or not upd:
+                        continue
+                    cur_row = conn.execute("SELECT updated_at FROM user_channels WHERE sync_uuid = ?", (suid,)).fetchone()
+                    if cur_row:
+                        if (cur_row["updated_at"] or "") >= upd:
+                            continue
+                        conn.execute(
+                            """
+                            UPDATE user_channels
+                            SET user_id=?, channel_type=?, channel_value=?, label=?, is_primary=?, origin_site=?, updated_at=?, deleted_at=?
+                            WHERE sync_uuid=?
+                            """,
+                            (uc.get("user_id"), uc.get("channel_type"), uc.get("channel_value"), uc.get("label", ""), int(uc.get("is_primary", 1)), uc.get("origin_site", "moscow"), upd, uc.get("deleted_at"), suid),
+                        )
+                    else:
+                        conn.execute(
+                            """
+                            INSERT INTO user_channels(user_id, channel_type, channel_value, label, is_primary, sync_uuid, sync_scope, origin_site, updated_at, deleted_at)
+                            VALUES (?, ?, ?, ?, ?, ?, 'shared', ?, ?, ?)
+                            """,
+                            (uc.get("user_id"), uc.get("channel_type"), uc.get("channel_value"), uc.get("label", ""), int(uc.get("is_primary", 1)), suid, uc.get("origin_site", "moscow"), upd, uc.get("deleted_at")),
+                        )
+                    counts["user_channels"] += 1
+
+                # 3. tool_providers (только shared)
+                for tp in tables.get("tool_providers") or []:
+                    pid = tp.get("id")
+                    upd = tp.get("updated_at") or ""
+                    if not pid or not upd or resolve_provider_sync_scope(pid, tp.get("kind", "builtin")) != "shared":
+                        continue
+                    cur_row = conn.execute("SELECT updated_at FROM tool_providers WHERE id = ?", (pid,)).fetchone()
+                    if cur_row and (cur_row["updated_at"] or "") >= upd:
+                        continue
+                    conn.execute(
+                        """
+                        INSERT INTO tool_providers(id, kind, title, description, enabled, config_json, cached_tools_json, last_sync_at, status, last_error, sync_scope, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'shared', ?, ?)
+                        ON CONFLICT(id) DO UPDATE SET
+                            title=excluded.title, description=excluded.description, enabled=excluded.enabled,
+                            config_json=excluded.config_json, cached_tools_json=excluded.cached_tools_json,
+                            updated_at=excluded.updated_at
+                        """,
+                        (pid, tp.get("kind", "builtin"), tp.get("title", pid), tp.get("description", ""), int(tp.get("enabled", 0)), tp.get("config_json", "{}"), tp.get("cached_tools_json", "[]"), tp.get("last_sync_at"), tp.get("status", "idle"), tp.get("last_error", ""), tp.get("created_at") or upd, upd),
+                    )
+                    counts["tool_providers"] += 1
+
+                # 4. provider_accounts (только shared)
+                for pa in tables.get("provider_accounts") or []:
+                    aid = pa.get("id")
+                    pid = pa.get("provider_id")
+                    upd = pa.get("updated_at") or ""
+                    if not aid or not pid or not upd or resolve_provider_sync_scope(pid) != "shared":
+                        continue
+                    cur_row = conn.execute("SELECT updated_at FROM provider_accounts WHERE id = ?", (aid,)).fetchone()
+                    if cur_row and (cur_row["updated_at"] or "") >= upd:
+                        continue
+                    conn.execute(
+                        """
+                        INSERT INTO provider_accounts(id, provider_id, owner_user_id, label, credentials_json, settings_json, enabled, status, last_error, sync_scope, created_at, updated_at, deleted_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'shared', ?, ?, ?)
+                        ON CONFLICT(id) DO UPDATE SET
+                            owner_user_id=excluded.owner_user_id, label=excluded.label, credentials_json=excluded.credentials_json,
+                            settings_json=excluded.settings_json, enabled=excluded.enabled, updated_at=excluded.updated_at, deleted_at=excluded.deleted_at
+                        """,
+                        (aid, pid, pa.get("owner_user_id"), pa.get("label", ""), pa.get("credentials_json", "{}"), pa.get("settings_json", "{}"), int(pa.get("enabled", 1)), pa.get("status", "idle"), pa.get("last_error", ""), pa.get("created_at") or upd, upd, pa.get("deleted_at")),
+                    )
+                    counts["provider_accounts"] += 1
+
+                # 5. memory_items (только shared, без перезаписи локального id!)
+                for m in tables.get("memory_items") or []:
+                    if m.get("sync_scope") != "shared" or m.get("kind") == "playbook":
+                        continue
+                    suid = m.get("sync_uuid")
+                    upd = m.get("updated_at") or ""
+                    if not suid or not upd:
+                        continue
+                    cur_row = conn.execute("SELECT id, updated_at, deleted_at FROM memory_items WHERE sync_uuid = ?", (suid,)).fetchone()
+                    if cur_row:
+                        cur_upd = cur_row["updated_at"] or ""
+                        if cur_upd > upd or (cur_upd == upd and (cur_row["deleted_at"] or not m.get("deleted_at"))):
+                            continue
+                        conn.execute(
+                            """
+                            UPDATE memory_items
+                            SET owner_user_id=?, kind=?, list_name=?, title=?, content=?, tags=?, priority=?, is_pinned=?,
+                                status=?, expires_at=?, updated_at=?, deleted_at=?, origin_site=?
+                            WHERE id=?
+                            """,
+                            (m.get("owner_user_id"), m.get("kind", "fact"), m.get("list_name", ""), m.get("title", ""), m.get("content", ""), m.get("tags", ""), int(m.get("priority", 1)), int(m.get("is_pinned", 0)), m.get("status", "active"), m.get("expires_at"), upd, m.get("deleted_at"), m.get("origin_site", "moscow"), cur_row["id"]),
+                        )
+                    else:
+                        conn.execute(
+                            """
+                            INSERT INTO memory_items(
+                                owner_user_id, kind, list_name, title, content, tags, priority, is_pinned, status,
+                                expires_at, created_at, updated_at, last_accessed_at, access_count,
+                                sync_uuid, sync_scope, origin_site, deleted_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'shared', ?, ?)
+                            """,
+                            (m.get("owner_user_id"), m.get("kind", "fact"), m.get("list_name", ""), m.get("title", ""), m.get("content", ""), m.get("tags", ""), int(m.get("priority", 1)), int(m.get("is_pinned", 0)), m.get("status", "active"), m.get("expires_at"), m.get("created_at") or upd, upd, m.get("last_accessed_at") or upd, int(m.get("access_count", 0)), suid, m.get("origin_site", "moscow"), m.get("deleted_at")),
+                        )
+                    counts["memory_items"] += 1
+
+                # 6. scheduled_jobs (только shared)
+                for j in tables.get("scheduled_jobs") or []:
+                    if j.get("sync_scope") != "shared":
+                        continue
+                    jid = j.get("id")
+                    upd = j.get("updated_at") or ""
+                    if not jid or not upd:
+                        continue
+                    cur_row = conn.execute("SELECT updated_at FROM scheduled_jobs WHERE id = ?", (jid,)).fetchone()
+                    if cur_row and (cur_row["updated_at"] or "") >= upd:
+                        continue
+                    conn.execute(
+                        """
+                        INSERT INTO scheduled_jobs(
+                            id, job_type, title, owner_user_id, cron_or_run_at, payload_json,
+                            trigger_json, action_json, state_json, notify_channel, quiet_hours,
+                            one_shot, enabled, status, last_run_at, next_run_at, last_status, last_error,
+                            consecutive_errors, sync_scope, origin_site, created_at, updated_at, deleted_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'shared', ?, ?, ?, ?)
+                        ON CONFLICT(id) DO UPDATE SET
+                            title=excluded.title, owner_user_id=excluded.owner_user_id, cron_or_run_at=excluded.cron_or_run_at,
+                            trigger_json=excluded.trigger_json, action_json=excluded.action_json, state_json=excluded.state_json,
+                            notify_channel=excluded.notify_channel, quiet_hours=excluded.quiet_hours, one_shot=excluded.one_shot,
+                            enabled=excluded.enabled, status=excluded.status, last_run_at=excluded.last_run_at,
+                            next_run_at=excluded.next_run_at, last_status=excluded.last_status, last_error=excluded.last_error,
+                            consecutive_errors=excluded.consecutive_errors, updated_at=excluded.updated_at, deleted_at=excluded.deleted_at
+                        """,
+                        (jid, j.get("job_type", "once"), j.get("title", ""), j.get("owner_user_id"), j.get("cron_or_run_at", ""), j.get("payload_json", "{}"), j.get("trigger_json", "{}"), j.get("action_json", "{}"), j.get("state_json", "{}"), j.get("notify_channel", ""), j.get("quiet_hours", ""), int(j.get("one_shot", 0)), int(j.get("enabled", 1)), j.get("status", "active"), j.get("last_run_at"), j.get("next_run_at"), j.get("last_status", ""), j.get("last_error", ""), int(j.get("consecutive_errors", 0)), j.get("origin_site", "moscow"), j.get("created_at") or upd, upd, j.get("deleted_at")),
+                    )
+                    counts["scheduled_jobs"] += 1
+
+                # 7. rich_results
+                for rr in tables.get("rich_results") or []:
+                    suid = rr.get("sync_uuid")
+                    upd = rr.get("updated_at") or rr.get("created_at") or ""
+                    if not suid or not upd:
+                        continue
+                    if conn.execute("SELECT 1 FROM rich_results WHERE sync_uuid = ?", (suid,)).fetchone():
+                        continue
+                    conn.execute(
+                        """
+                        INSERT INTO rich_results(kind, topic, query, html_text, plain_text, device_mac, sync_uuid, origin_site, created_at, updated_at, deleted_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (rr.get("kind", "web_search"), rr.get("topic", ""), rr.get("query", ""), rr.get("html_text", ""), rr.get("plain_text", ""), rr.get("device_mac", ""), suid, rr.get("origin_site", "moscow"), rr.get("created_at") or upd, upd, rr.get("deleted_at")),
+                    )
+                    counts["rich_results"] += 1
+
+                # 8. tg_card_actions
+                for tca in tables.get("tg_card_actions") or []:
+                    aid = tca.get("id")
+                    upd = tca.get("updated_at") or tca.get("created_at") or ""
+                    if not aid or not upd:
+                        continue
+                    cur_row = conn.execute("SELECT updated_at FROM tg_card_actions WHERE id = ?", (aid,)).fetchone()
+                    if cur_row and (cur_row["updated_at"] or "") >= upd:
+                        continue
+                    conn.execute(
+                        """
+                        INSERT INTO tg_card_actions(id, action_type, payload_json, owner_user_id, chat_id, status, origin_site, created_at, updated_at, expires_at, deleted_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(id) DO UPDATE SET status=excluded.status, updated_at=excluded.updated_at, deleted_at=excluded.deleted_at
+                        """,
+                        (aid, tca.get("action_type", ""), tca.get("payload_json", "{}"), tca.get("owner_user_id", "family"), tca.get("chat_id", ""), tca.get("status", "active"), tca.get("origin_site", "moscow"), tca.get("created_at") or upd, upd, tca.get("expires_at") or upd, tca.get("deleted_at")),
+                    )
+                    counts["tg_card_actions"] += 1
+
+                # 9. dialogue_messages
+                for dm in tables.get("dialogue_messages") or []:
+                    suid = dm.get("sync_uuid")
+                    upd = dm.get("updated_at") or dm.get("created_at") or ""
+                    if not suid or not upd:
+                        continue
+                    if conn.execute("SELECT 1 FROM dialogue_messages WHERE sync_uuid = ?", (suid,)).fetchone():
+                        continue
+                    try:
+                        conn.execute(
+                            """
+                            INSERT INTO dialogue_messages(channel, scope_id, external_msg_id, reply_to_msg_id, role, sender_name, text, is_ephemeral, sync_uuid, origin_site, created_at, updated_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (dm.get("channel", "tg"), dm.get("scope_id", ""), dm.get("external_msg_id"), dm.get("reply_to_msg_id"), dm.get("role", "user"), dm.get("sender_name", ""), dm.get("text", ""), int(dm.get("is_ephemeral", 0)), suid, dm.get("origin_site", "moscow"), dm.get("created_at") or upd, upd),
+                        )
+                        counts["dialogue_messages"] += 1
+                    except sqlite3.IntegrityError:
+                        pass
+
+                # 10. kv_store (только shared)
+                for kv in tables.get("kv_store") or []:
+                    k = kv.get("key")
+                    upd = kv.get("updated_at") or ""
+                    if not k or not upd or kv.get("sync_scope") != "shared":
+                        continue
+                    cur_row = conn.execute("SELECT updated_at FROM kv_store WHERE key = ?", (k,)).fetchone()
+                    if cur_row and (cur_row["updated_at"] or "") >= upd:
+                        continue
+                    conn.execute(
+                        """
+                        INSERT INTO kv_store(key, value_json, sync_scope, origin_site, updated_at)
+                        VALUES (?, ?, 'shared', ?, ?)
+                        ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, origin_site=excluded.origin_site, updated_at=excluded.updated_at
+                        """,
+                        (k, kv.get("value_json", "null"), kv.get("origin_site", "moscow"), upd),
+                    )
+                    counts["kv_store"] += 1
+
+                conn.commit()
+                return counts
             finally:
                 conn.close()
 

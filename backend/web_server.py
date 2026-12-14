@@ -178,6 +178,14 @@ class WebServer:
         self.app.router.add_delete("/api/station/{mac}/wifi", self.handle_station_wifi_delete)
         # Пользователи, семейные каналы, плагины/MCP и аудит вызовов (Porfiriy 2.0)
         self.app.router.add_get("/api/users", self.handle_get_users)
+        # Multi-Home Cluster (Москва <-> Дача)
+        self.app.router.add_get("/api/cluster/status", self.handle_cluster_status)
+        self.app.router.add_post("/api/cluster/sync_now", self.handle_cluster_sync_now)
+        self.app.router.add_post("/api/cluster/set_user_home", self.handle_cluster_set_user_home)
+        self.app.router.add_get("/api/cluster/health", self.handle_cluster_p2p_health)
+        self.app.router.add_post("/api/cluster/sync", self.handle_cluster_p2p_sync)
+        self.app.router.add_post("/api/cluster/delegate", self.handle_cluster_p2p_delegate)
+        self.app.router.add_post("/api/cluster/tg_message", self.handle_cluster_p2p_tg_message)
         self.app.router.add_post("/api/users", self.handle_save_user)
         self.app.router.add_get("/api/ha/trackers", self.handle_get_ha_trackers)
         self.app.router.add_delete("/api/users/{user_id}", self.handle_delete_user)
@@ -2331,6 +2339,101 @@ class WebServer:
             )
         except Exception as e:
             return web.json_response({"success": False, "error": str(e)}, status=500)
+
+    # ------------------------------------------------------------------
+    # Multi-Home Cluster API (UI & WireGuard P2P)
+    # ------------------------------------------------------------------
+    async def handle_cluster_status(self, request):
+        from cluster_manager import cluster_manager_singleton
+        return web.json_response({"success": True, "cluster": cluster_manager_singleton.get_status_snapshot()})
+
+    async def handle_cluster_sync_now(self, request):
+        from cluster_manager import cluster_manager_singleton
+        cluster_manager_singleton.reload_config()
+        ok = await cluster_manager_singleton.check_peer_health()
+        res = await cluster_manager_singleton.sync_with_peer()
+        return web.json_response({
+            "success": True,
+            "peer_online": ok,
+            "sync": res,
+            "cluster": cluster_manager_singleton.get_status_snapshot(),
+        })
+
+    async def handle_cluster_set_user_home(self, request):
+        from cluster_manager import cluster_manager_singleton
+        try:
+            data = await request.json()
+        except Exception:
+            return web.json_response({"success": False, "error": "Invalid JSON"}, status=400)
+        uid = str(data.get("user_id") or "").strip().lower()
+        home = str(data.get("home") or "").strip().lower()
+        if not uid or not home:
+            return web.json_response({"success": False, "error": "user_id and home required"}, status=400)
+        homes = cluster_manager_singleton.set_user_active_home([uid], home, source="web_ui")
+        return web.json_response({"success": True, "user_homes": homes, "cluster": cluster_manager_singleton.get_status_snapshot()})
+
+    @staticmethod
+    def _check_cluster_token(request) -> bool:
+        from cluster_manager import cluster_manager_singleton
+        tok = request.headers.get("X-Porfiriy-Cluster-Token", "")
+        return cluster_manager_singleton.verify_token(tok)
+
+    async def handle_cluster_p2p_health(self, request):
+        if not self._check_cluster_token(request):
+            return web.json_response({"error": "Forbidden"}, status=403)
+        from cluster_manager import cluster_manager_singleton
+        return web.json_response(cluster_manager_singleton.get_status_snapshot())
+
+    async def handle_cluster_p2p_sync(self, request):
+        if not self._check_cluster_token(request):
+            return web.json_response({"error": "Forbidden"}, status=403)
+        from cluster_manager import cluster_manager_singleton
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"error": "Invalid JSON"}, status=400)
+        since = str(body.get("since") or "")
+        incoming_delta = body.get("delta") or {}
+        applied = db_singleton.apply_sync_delta(incoming_delta)
+        peer_delta = db_singleton.export_sync_delta(since, exclude_origin=cluster_manager_singleton.peer_site_id)
+        return web.json_response({
+            "server_now": peer_delta.get("server_now"),
+            "applied": applied,
+            "delta": peer_delta,
+        })
+
+    async def handle_cluster_p2p_delegate(self, request):
+        if not self._check_cluster_token(request):
+            return web.json_response({"error": "Forbidden"}, status=403)
+        from cluster_manager import cluster_manager_singleton
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"error": "Invalid JSON"}, status=400)
+        req_text = str(body.get("request") or "").strip()
+        if not req_text:
+            return web.json_response({"status": "error", "error": "request is required"}, status=400)
+        res = await cluster_manager_singleton.execute_local_delegated_request(
+            req_text,
+            speaker_user_id=str(body.get("speaker_user_id") or "").strip() or None,
+            speaker_name=str(body.get("speaker_name") or "").strip(),
+        )
+        return web.json_response(res)
+
+    async def handle_cluster_p2p_tg_message(self, request):
+        if not self._check_cluster_token(request):
+            return web.json_response({"error": "Forbidden"}, status=403)
+        from cluster_manager import cluster_manager_singleton
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"accepted": False, "error": "Invalid JSON"}, status=400)
+        msg = body.get("message")
+        gw = cluster_manager_singleton.telegram_gateway
+        if not gw or not isinstance(msg, dict):
+            return web.json_response({"accepted": False}, status=400)
+        asyncio.create_task(gw.handle_forwarded_peer_message(msg))
+        return web.json_response({"accepted": True})
 
     async def handle_camera_snapshot(self, request):
         eid = request.match_info.get("entity_id", "").strip()

@@ -4087,7 +4087,43 @@ function renderProviders() {
   extEl.innerHTML = externals.length
     ? externals.map(renderExternalProviderCard).join('')
     : '<div class="empty-state"><p>Внешние MCP-серверы и LLM-делегаты пока не добавлены.</p></div>';
+  refreshClusterStatus();
 }
+
+async function refreshClusterStatus() {
+  const el = document.getElementById('cluster-live-status');
+  if (!el) return;
+  try {
+    const res = await fetch(`${API_BASE}/api/cluster/status`);
+    if (!res.ok) return;
+    const data = await res.json();
+    const c = data.cluster || {};
+    const roleBadge = c.active_role === 'primary'
+      ? (c.failover_active ? '🟠 Primary (Аварийный перехват)' : '🟢 Primary (Мастер TG)')
+      : '🟡 Standby (Резерв)';
+    const peerTxt = !c.peer_configured
+      ? 'Автономный режим (второй дом ещё не подключён)'
+      : (c.peer_online ? `🟢 ${escapeHtml(c.peer_site_title)} на связи` : `🔴 ${escapeHtml(c.peer_site_title)} не на связи`);
+    el.innerHTML = `<strong>Роль:</strong> ${roleBadge} • <strong>Связь:</strong> ${peerTxt}`
+      + (c.last_sync_at ? ` • <strong>Синк:</strong> ${escapeHtml(c.last_sync_at)}` : '');
+  } catch (e) {
+    el.textContent = 'Не удалось загрузить статус кластера.';
+  }
+}
+
+async function syncClusterNow() {
+  try {
+    const res = await fetch(`${API_BASE}/api/cluster/sync_now`, { method: 'POST' });
+    const data = await res.json();
+    if (data.success) {
+      showToast(data.peer_online ? 'Синхронизация выполнена' : 'Второй дом не на связи');
+      refreshClusterStatus();
+    }
+  } catch (e) {
+    showToast('Ошибка синхронизации: ' + e.message, true);
+  }
+}
+window.syncClusterNow = syncClusterNow;
 
 function renderBuiltinConfigForm(p) {
   const cfg = p.config || {};
@@ -4133,6 +4169,57 @@ function renderBuiltinConfigForm(p) {
             <button type="button" class="btn btn-secondary btn-sm" onclick="testTelegramBot()">✈️ Отправить тест</button>
           </div>
           <button type="button" class="btn btn-secondary btn-sm" onclick="saveBuiltinConfig('${pid}')">💾 Сохранить настройки бота</button>
+        </div>
+      </div>
+    `;
+  }
+  if (p.id === 'builtin.multi_home') {
+    const roleVal = cfg.preferred_role || 'primary';
+    return `
+      <div class="plugin-config-box">
+        <div id="cluster-live-status" style="font-size:12px; color:#8b949e; margin-bottom:10px;">
+          Загрузка статуса кластера...
+        </div>
+        <div class="p2-config-grid">
+          <div class="form-group" style="margin:0;">
+            <label>ID этого дома</label>
+            <input type="text" id="cfg-mh-site-id" value="${escapeHtml(cfg.site_id || 'moscow')}" placeholder="moscow">
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label>Название этого дома</label>
+            <input type="text" id="cfg-mh-site-title" value="${escapeHtml(cfg.site_title || 'Москва')}" placeholder="Москва">
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label>ID второго дома</label>
+            <input type="text" id="cfg-mh-peer-id" value="${escapeHtml(cfg.peer_site_id || 'dacha')}" placeholder="dacha">
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label>Название второго дома</label>
+            <input type="text" id="cfg-mh-peer-title" value="${escapeHtml(cfg.peer_site_title || 'Дача')}" placeholder="Дача">
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label>Приоритетная роль</label>
+            <select id="cfg-mh-role">
+              <option value="primary" ${roleVal === 'primary' ? 'selected' : ''}>🟢 Primary (Мастер TG)</option>
+              <option value="standby" ${roleVal === 'standby' ? 'selected' : ''}>🟡 Standby (Резерв)</option>
+            </select>
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label>URL второго Порфирия (WireGuard)</label>
+            <input type="text" id="cfg-mh-peer-url" value="${escapeHtml(cfg.peer_url || '')}" placeholder="http://10.8.0.2:8099">
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label>Общий токен кластера</label>
+            <input type="password" id="cfg-mh-peer-token" value="${escapeHtml(cfg.peer_token || '')}" placeholder="Секретный токен">
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label>Таймаут перехвата TG (сек)</label>
+            <input type="number" id="cfg-mh-failover" value="${Number(cfg.failover_timeout_s ?? 35)}" min="5" max="300">
+          </div>
+        </div>
+        <div style="margin-top:10px; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="syncClusterNow()">🔗 Проверить и синхронизировать</button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="saveBuiltinConfig('${pid}')">💾 Сохранить настройки кластера</button>
         </div>
       </div>
     `;
@@ -4587,6 +4674,15 @@ async function saveBuiltinConfig(providerId) {
     if (pollEl) config.polling_enabled = !!pollEl.checked;
     const voiceEl = document.getElementById('cfg-tgbot-voice-reply');
     if (voiceEl) config.reply_voice_to_voice = !!voiceEl.checked;
+  } else if (providerId === 'builtin.multi_home') {
+    config.site_id = (document.getElementById('cfg-mh-site-id')?.value || 'moscow').trim().toLowerCase();
+    config.site_title = (document.getElementById('cfg-mh-site-title')?.value || 'Москва').trim();
+    config.peer_site_id = (document.getElementById('cfg-mh-peer-id')?.value || 'dacha').trim().toLowerCase();
+    config.peer_site_title = (document.getElementById('cfg-mh-peer-title')?.value || 'Дача').trim();
+    config.preferred_role = document.getElementById('cfg-mh-role')?.value || 'primary';
+    config.peer_url = (document.getElementById('cfg-mh-peer-url')?.value || '').trim();
+    config.peer_token = (document.getElementById('cfg-mh-peer-token')?.value || '').trim();
+    config.failover_timeout_s = parseInt(document.getElementById('cfg-mh-failover')?.value || '35', 10);
   } else if (providerId === 'builtin.memory') {
     config.auto_cleanup_days = parseInt(document.getElementById('cfg-mem-cleanup')?.value || '30', 10);
     config.archive_days = parseInt(document.getElementById('cfg-mem-archive')?.value || '14', 10);
@@ -5237,6 +5333,9 @@ async function fetchMemoryItems() {
       const ownerBadge = it.owner_user_id
         ? `<span class="owner-badge owner-personal">👤 ${escapeHtml(it.owner_user_name)}</span>`
         : `<span class="owner-badge owner-home">🏠 Дом</span>`;
+      const scopeBadge = it.sync_scope === 'local'
+        ? `<span class="p2-chip" title="Привязано только к этому дому">🏠 ${escapeHtml(it.origin_site || 'Локально')}</span>`
+        : `<span class="p2-chip p2-chip-ok" title="Синхронизируется между домами">🌐 Общее</span>`;
       const listTag = it.list_name ? `<span class="p2-chip">${escapeHtml(it.list_name)}</span>` : '';
       const tagsBadge = it.tags ? `<span style="font-size:11px; color:#8b949e;">🏷️ ${escapeHtml(it.tags)}</span>` : '';
       const nextStatus = it.status === 'active' ? 'done' : 'active';
@@ -5248,6 +5347,7 @@ async function fetchMemoryItems() {
               ${it.title ? `<strong>${escapeHtml(it.title)}</strong>` : ''}
               ${listTag}
               ${ownerBadge}
+              ${scopeBadge}
               ${it.is_pinned ? '<span class="p2-chip p2-chip-ok">Закреплено</span>' : ''}
               ${tagsBadge}
             </div>

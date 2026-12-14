@@ -570,8 +570,15 @@ class SchedulerEngine:
     # ------------------------------------------------------------------ #
     async def _reconcile_on_startup(self) -> None:
         now_utc = datetime.datetime.now(datetime.timezone.utc)
+        try:
+            from cluster_manager import cluster_manager_singleton
+            is_primary = cluster_manager_singleton.is_primary()
+        except Exception:
+            is_primary = True
         jobs = self.db.list_scheduled_jobs(enabled_only=True, status="active")
         for job in jobs:
+            if job.get("sync_scope") == "shared" and not is_primary:
+                continue
             trig = job.get("trigger") or {}
             t_type = str(trig.get("type") or "").lower()
             next_dt = _parse_iso_utc(job.get("next_run_at"))
@@ -617,8 +624,15 @@ class SchedulerEngine:
         while not self._stop_event.is_set():
             try:
                 now_utc = datetime.datetime.now(datetime.timezone.utc)
+                try:
+                    from cluster_manager import cluster_manager_singleton
+                    is_primary = cluster_manager_singleton.is_primary()
+                except Exception:
+                    is_primary = True
                 due = []
                 for job in self.db.list_scheduled_jobs(enabled_only=True, status="active"):
+                    if job.get("sync_scope") == "shared" and not is_primary:
+                        continue
                     if job["id"] in self._running_jobs:
                         continue
                     next_dt = _parse_iso_utc(job.get("next_run_at"))

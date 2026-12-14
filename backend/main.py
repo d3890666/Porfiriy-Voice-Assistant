@@ -1894,6 +1894,11 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                                             }
                                             g_raw = str(u_obj.get("gender") or "unknown").lower()
                                             g_ru = "мужской род" if g_raw == "male" else ("женский род" if g_raw == "female" else "род не уточнён")
+                                            try:
+                                                from cluster_manager import cluster_manager_singleton
+                                                cluster_manager_singleton.touch_user_presence(u_obj["id"], source="voiceprint")
+                                            except Exception:
+                                                pass
                                             cur_parts.insert(0, types.Part.from_text(
                                                 text=f"[Спикер опознан по голосу: {u_obj['name']} ({g_ru}). Обращайся естественно по имени в нужном роде.]"
                                             ))
@@ -3494,6 +3499,18 @@ async def main():
     asyncio.create_task(scheduler_singleton.start())
     telegram_gateway = TelegramBotGateway(ha_api_singleton, tool_executor, get_options, device_manager=device_manager)
     asyncio.create_task(telegram_gateway.start())
+    try:
+        from cluster_manager import cluster_manager_singleton
+        cluster_manager_singleton.configure(
+            db=db_singleton,
+            ha_api=ha_api_singleton,
+            tool_executor=tool_executor,
+            options_callback=get_options,
+            telegram_gateway=telegram_gateway,
+        )
+        asyncio.create_task(cluster_manager_singleton.start())
+    except Exception as e_cl:
+        logger.warning(f"Failed to start ClusterManager: {e_cl}")
 
     # 1. Инициализация серверного WakeWordEngine (LiveKit v2 / openWakeWord ONNX)
     sync_ww_engine(options)
