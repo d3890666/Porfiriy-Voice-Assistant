@@ -338,6 +338,24 @@ class ToolExecutor:
                         if vol_lvl is not None:
                             self.ducking_manager.set_explicit_volume(dev.get("mac", ""), float(vol_lvl))
 
+                if (
+                    domain == "media_player"
+                    and service in ("media_pause", "media_stop", "media_play_pause")
+                    and self.quasar_manager
+                    and dev
+                    and dev.get("device_type") == "yandex_station"
+                    and (not target_default_player or service_data.get("entity_id") == target_default_player)
+                ):
+                    speaker_ip = get_device_ip(dev)
+                    if speaker_ip and await self.quasar_manager.stop_station_airplay_if_playing(speaker_ip):
+                        tool_logger.info(f"[AIRPLAY] Stopped active AirPlay stream on {speaker_ip} via {service}; skipping HA media_player call.")
+                        if on_feedback:
+                            await on_feedback("success", False)
+                        if turn_state is not None:
+                            turn_state["tool_executed"] = True
+                            turn_state["simple_smarthome_executed"] = True
+                        return {"status": "success", "stopped": "airplay"}
+
                 action_res = await self.ha_api.call_ha_action(
                     domain=domain,
                     service=service,
