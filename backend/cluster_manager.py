@@ -19,6 +19,26 @@ except ImportError:
 logger = logging.getLogger("cluster")
 
 
+SHARED_BRAIN_OPTION_KEYS = (
+    "gemini_api_key",
+    "gemini_model",
+    "gemini_fallback_model",
+    "gemini_dialogue_model",
+    "gemini_dialogue_thinking_level",
+    "normalize_numbers_enabled",
+    "big_models_enabled",
+    "big_models_threshold_chars",
+    "big_models_pool",
+    "web_search_model",
+    "serper_api_key",
+    "prompt_persona",
+    "prompt_users",
+    "prompt_general",
+    "voice_name",
+    "enable_google_search",
+)
+
+
 class ClusterManager:
     """Управление двухдомным кластером (Москва <-> Дача): heartbeat, failover, delta-sync, active_home и delegate."""
 
@@ -27,6 +47,7 @@ class ClusterManager:
         self.ha_api: Any = None
         self.tool_executor: Any = None
         self.options_callback: Optional[Callable[[], Dict[str, Any]]] = None
+        self.options_save_callback: Optional[Callable[[Dict[str, Any]], None]] = None
         self.telegram_gateway: Any = None
 
         self._site_id: str = "moscow"
@@ -64,6 +85,7 @@ class ClusterManager:
         ha_api: Any = None,
         tool_executor: Any = None,
         options_callback: Optional[Callable[[], Dict[str, Any]]] = None,
+        options_save_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
         telegram_gateway: Any = None,
     ) -> None:
         if db is not None:
@@ -74,6 +96,8 @@ class ClusterManager:
             self.tool_executor = tool_executor
         if options_callback is not None:
             self.options_callback = options_callback
+        if options_save_callback is not None:
+            self.options_save_callback = options_save_callback
         if telegram_gateway is not None:
             self.telegram_gateway = telegram_gateway
         self.reload_config()
@@ -256,12 +280,44 @@ class ClusterManager:
                 logger.debug(f"[CLUSTER] Sync loop error: {e}")
                 await asyncio.sleep(5.0)
 
+    def ensure_shared_brain_seeded(self) -> None:
+        if not self.options_callback:
+            return
+        cur_kv = self.db.get_kv("cluster_shared_brain_options", None)
+        if isinstance(cur_kv, dict) and cur_kv.get("gemini_api_key"):
+            return
+        opts = self.options_callback() or {}
+        if not str(opts.get("gemini_api_key") or "").strip():
+            return
+        payload = {k: opts.get(k) for k in SHARED_BRAIN_OPTION_KEYS if opts.get(k) not in (None, "")}
+        payload["_updated_at"] = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat()
+        self.db.set_kv("cluster_shared_brain_options", payload, sync_scope="shared")
+
+    def apply_shared_brain_if_newer(self) -> None:
+        if not self.options_callback or not self.options_save_callback:
+            return
+        shared = self.db.get_kv("cluster_shared_brain_options", None)
+        if not isinstance(shared, dict) or not shared.get("gemini_api_key"):
+            return
+        local_opts = self.options_callback() or {}
+        local_ts = str(self.db.get_kv("cluster_sync_cursors", {}).get("brain_applied_at") or "")
+        remote_ts = str(shared.get("_updated_at") or "")
+        if not str(local_opts.get("gemini_api_key") or "").strip() or (remote_ts and remote_ts > local_ts):
+            updates = {k: shared[k] for k in SHARED_BRAIN_OPTION_KEYS if k in shared}
+            if updates:
+                self.options_save_callback(updates)
+                cursors = dict(self.db.get_kv("cluster_sync_cursors", {}) or {})
+                cursors["brain_applied_at"] = remote_ts or datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat()
+                self.db.set_kv("cluster_sync_cursors", cursors, sync_scope="local")
+                logger.info("[CLUSTER] Applied shared Brain options from peer")
+
     async def sync_with_peer(self) -> Dict[str, Any]:
         if not self.is_configured_cluster():
             return {"status": "standalone"}
         if self._sync_lock is None:
             self._sync_lock = asyncio.Lock()
         async with self._sync_lock:
+            self.ensure_shared_brain_seeded()
             cursors = self.db.get_kv("cluster_sync_cursors", {}) or {}
             last_pulled = str(cursors.get("last_pulled_at") or "")
             last_pushed = str(cursors.get("last_pushed_at") or "")
@@ -292,6 +348,7 @@ class ClusterManager:
                         body = await resp.json(content_type=None)
                         peer_delta = body.get("delta") or {}
                         applied = self.db.apply_sync_delta(peer_delta)
+                        self.apply_shared_brain_if_newer()
                         new_pushed = str(local_delta.get("server_now") or "")
                         new_pulled = str(peer_delta.get("server_now") or body.get("server_now") or "")
                         self.db.set_kv(

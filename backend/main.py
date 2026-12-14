@@ -3506,6 +3506,7 @@ async def main():
             ha_api=ha_api_singleton,
             tool_executor=tool_executor,
             options_callback=get_options,
+            options_save_callback=save_options,
             telegram_gateway=telegram_gateway,
         )
         asyncio.create_task(cluster_manager_singleton.start())

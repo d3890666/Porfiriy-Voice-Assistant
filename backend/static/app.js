@@ -4206,7 +4206,8 @@ function renderBuiltinConfigForm(p) {
           </div>
           <div class="form-group" style="margin:0;">
             <label>URL второго Порфирия (WireGuard)</label>
-            <input type="text" id="cfg-mh-peer-url" value="${escapeHtml(cfg.peer_url || '')}" placeholder="http://10.8.0.2:8099">
+            <input type="text" id="cfg-mh-peer-url" value="${escapeHtml(cfg.peer_url || '')}" placeholder="http://192.168.110.50:8000">
+            <small class="field-hint">Внешний порт аддона: 8000 (например http://IP_СЕРВЕРА:8000)</small>
           </div>
           <div class="form-group" style="margin:0;">
             <label>Общий токен кластера</label>

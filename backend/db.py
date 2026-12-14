@@ -20,6 +20,7 @@ KV_SCOPE_REGISTRY: Dict[str, str] = {
     "digest_cursors": "shared",
     "cluster_user_homes": "shared",
     "cluster_desired_primary": "shared",
+    "cluster_shared_brain_options": "shared",
     "big_models_health_v1": "local",
     "homelab_watchdog_state": "local",
     "cluster_sync_cursors": "local",

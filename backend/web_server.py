@@ -1712,6 +1712,12 @@ class WebServer:
                 config=data.get("config") if isinstance(data.get("config"), dict) else None,
                 cached_tools=data.get("cached_tools") if isinstance(data.get("cached_tools"), list) else None,
             )
+            if prov.get("id") == "builtin.multi_home":
+                try:
+                    from cluster_manager import cluster_manager_singleton
+                    cluster_manager_singleton.reload_config()
+                except Exception:
+                    pass
             return web.json_response({"success": True, "provider": prov})
         except ValueError as e:
             return web.json_response({"success": False, "error": str(e)}, status=400)
@@ -1728,6 +1734,12 @@ class WebServer:
         ok = db_singleton.set_provider_enabled(pid, enabled)
         if not ok:
             return web.json_response({"success": False, "error": "Провайдер не найден"}, status=404)
+        if pid == "builtin.multi_home":
+            try:
+                from cluster_manager import cluster_manager_singleton
+                cluster_manager_singleton.reload_config()
+            except Exception:
+                pass
         return web.json_response({"success": True, "enabled": enabled})
 
     async def handle_sync_provider_tools(self, request):
@@ -2394,7 +2406,9 @@ class WebServer:
             return web.json_response({"error": "Invalid JSON"}, status=400)
         since = str(body.get("since") or "")
         incoming_delta = body.get("delta") or {}
+        cluster_manager_singleton.ensure_shared_brain_seeded()
         applied = db_singleton.apply_sync_delta(incoming_delta)
+        cluster_manager_singleton.apply_shared_brain_if_newer()
         peer_delta = db_singleton.export_sync_delta(since, exclude_origin=cluster_manager_singleton.peer_site_id)
         return web.json_response({
             "server_now": peer_delta.get("server_now"),
