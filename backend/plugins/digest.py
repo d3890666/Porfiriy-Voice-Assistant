@@ -211,13 +211,14 @@ class DigestPlugin(PorfiriyPlugin):
                         try:
                             res = await ub_plugin.execute_tool(
                                 "tg_read_messages",
-                                {"chat": ch_name, "limit": max_items, "owner": tg_owner},
+                                {"chat_query": ch_name, "days": max(1, (hours_back + 23) // 24), "limit": max_items, "owner": tg_owner},
                                 ub_ctx,
                             )
                         except Exception as e_tg:
                             logger.warning(f"[DIGEST] tg_read_messages({ch_name}) failed: {e_tg}")
                             continue
                         if not isinstance(res, dict) or res.get("status") != "ok":
+                            logger.warning(f"[DIGEST] tg_read_messages({ch_name}) returned: {res.get('status') if isinstance(res, dict) else res} ({res.get('error') if isinstance(res, dict) else ''})")
                             continue
                         msgs = res.get("messages") or []
                         last_id = int(tg_cursors.get(ch_name) or 0)
@@ -233,7 +234,8 @@ class DigestPlugin(PorfiriyPlugin):
                             txt = str(m.get("text") or m.get("message") or "").strip()
                             if not txt:
                                 continue
-                            line = f"[{m.get('date', '')}] {m.get('sender', '')}: {txt}"
+                            sender = str(m.get("sender") or m.get("from") or "").strip()
+                            line = f"[{m.get('date', '')}] {sender}: {txt}"
                             if total_len + len(line) > max_chars:
                                 break
                             fresh_lines.append(line)
@@ -253,22 +255,37 @@ class DigestPlugin(PorfiriyPlugin):
                     mail_plugin = MailImapPlugin()
                     mail_ctx = {**ctx, "provider": mail_prov}
                     try:
-                        m_res = await mail_plugin.execute_tool(
-                            "mail_search",
-                            {
-                                "owner": mail_owner,
-                                "query": mail_query,
-                                "days": max(1, (hours_back + 23) // 24),
-                                "limit": max_items,
-                            },
-                            mail_ctx,
-                        )
+                        if mail_query:
+                            m_res = await mail_plugin.execute_tool(
+                                "mail_search",
+                                {
+                                    "owner": mail_owner,
+                                    "query": mail_query,
+                                    "days": max(1, (hours_back + 23) // 24),
+                                    "limit": max_items,
+                                },
+                                mail_ctx,
+                            )
+                        else:
+                            m_res = await mail_plugin.execute_tool(
+                                "mail_list_recent",
+                                {
+                                    "owner": mail_owner,
+                                    "days": max(1, (hours_back + 23) // 24),
+                                    "limit": max_items,
+                                },
+                                mail_ctx,
+                            )
                     except Exception as e_mail:
-                        logger.warning(f"[DIGEST] mail_search failed: {e_mail}")
+                        logger.warning(f"[DIGEST] mail fetch failed: {e_mail}")
                         m_res = {}
 
                     if isinstance(m_res, dict) and m_res.get("status") == "ok":
-                        emails = m_res.get("messages") or m_res.get("emails") or []
+                        emails = list(m_res.get("results") or m_res.get("messages") or m_res.get("emails") or [])
+                        if not emails and isinstance(m_res.get("mailboxes"), list):
+                            for mb in m_res["mailboxes"]:
+                                if isinstance(mb, dict):
+                                    emails.extend(mb.get("messages") or [])
                         for em in emails:
                             uid = str(em.get("uid") or em.get("id") or f"{em.get('subject','')}:{em.get('date','')}").strip()
                             if uid in mail_seen_set:
@@ -285,7 +302,65 @@ class DigestPlugin(PorfiriyPlugin):
                             mail_seen.append(uid)
                             mail_seen_set.add(uid)
 
-            total_new = sum(x["count"] for x in collected_tg) + len(collected_mail)
+            # 2.5. Сбор MAX-каналов
+            max_cursors: Dict[str, int] = dict(cursors.get("max") or {})
+            collected_max: List[Dict[str, Any]] = []
+            if scope in ("all", "max"):
+                max_prov = db.get_provider("builtin.max_userbot", mask_secrets=False)
+                max_channels = cfg.get("max_channels") or []
+                tg_owner = str(cfg.get("tg_owner") or "denis").strip()
+                if max_prov and max_prov.get("enabled") and max_channels:
+                    try:
+                        try:
+                            from .max_userbot import MaxUserbotPlugin
+                        except ImportError:
+                            from plugins.max_userbot import MaxUserbotPlugin
+                        max_plugin = MaxUserbotPlugin()
+                        max_ctx = {**ctx, "provider": max_prov}
+                        for ch in max_channels:
+                            ch_name = str(ch).strip()
+                            if not ch_name:
+                                continue
+                            try:
+                                res = await max_plugin.execute_tool(
+                                    "max_read_messages",
+                                    {"chat": ch_name, "limit": max_items, "owner": tg_owner, "include_images": False},
+                                    max_ctx,
+                                )
+                            except Exception as e_mx:
+                                logger.warning(f"[DIGEST] max_read_messages({ch_name}) failed: {e_mx}")
+                                continue
+                            if not isinstance(res, dict) or res.get("status") != "ok":
+                                logger.warning(f"[DIGEST] max_read_messages({ch_name}) returned: {res.get('status') if isinstance(res, dict) else res} ({res.get('error') if isinstance(res, dict) else ''})")
+                                continue
+                            msgs = res.get("messages") or []
+                            last_id = int(max_cursors.get(ch_name) or 0)
+                            max_id = last_id
+                            fresh_lines: List[str] = []
+                            total_len = 0
+                            for m in msgs:
+                                mid = int(m.get("id") or 0)
+                                if mid and mid <= last_id:
+                                    continue
+                                if mid > max_id:
+                                    max_id = mid
+                                txt = str(m.get("text") or "").strip()
+                                if not txt:
+                                    continue
+                                line = f"[{m.get('date', '')}] {m.get('sender', '')}: {txt}"
+                                if total_len + len(line) > max_chars:
+                                    break
+                                fresh_lines.append(line)
+                                total_len += len(line)
+                            if fresh_lines:
+                                collected_max.append({"channel": ch_name, "items": fresh_lines, "count": len(fresh_lines)})
+                            if max_id > last_id:
+                                max_cursors[ch_name] = max_id
+                    except Exception as e_mx_init:
+                        logger.warning(f"[DIGEST] MAX collection failed: {e_mx_init}")
+
+            total_new = sum(x["count"] for x in collected_tg) + len(collected_mail) + sum(x["count"] for x in collected_max)
+            logger.info(f"[DIGEST] Collected: tg={sum(x['count'] for x in collected_tg)}, max={sum(x['count'] for x in collected_max)}, mail={len(collected_mail)}")
             if total_new == 0:
                 return {
                     "status": "ok",
@@ -296,13 +371,13 @@ class DigestPlugin(PorfiriyPlugin):
                 }
 
             # 3. Один вызов BigModelPool для выжимки
-            bundle = {"telegram": collected_tg, "mail": collected_mail}
+            bundle = {"telegram": collected_tg, "max": collected_max, "mail": collected_mail}
             llm_prompt = (
                 "Ты — Порфирий. Сделай компактный, полезный дайджест новых сообщений.\n"
                 "Верни СТРОГО один JSON-объект без markdown-блоков:\n"
                 "{\n"
                 '  "card_html": "Текст в формате Telegram HTML (разрешены ТОЛЬКО <b>, <i>, <a href=\\"URL\\">, <code>). '
-                'Сгруппируй по разделам: 🔴 <b>Важное</b>, 📬 <b>Почта</b>, 📰 <b>Каналы</b> (пропускай пустые разделы).",\n'
+                'Сгруппируй по разделам: 🔴 <b>Важное</b>, 📬 <b>Почта</b>, 📰 <b>Каналы</b>, 💬 <b>MAX</b> (пропускай пустые разделы).",\n'
                 '  "voice_summary": "Краткая сводка на русском (2-3 предложения) для озвучки на колонке.",\n'
                 '  "highlights": ["пункт 1", "пункт 2"]\n'
                 "}\n\n"
@@ -392,6 +467,7 @@ class DigestPlugin(PorfiriyPlugin):
             # 5. Обновляем курсоры только после успеха
             if mark_read:
                 cursors["tg"] = tg_cursors
+                cursors["max"] = max_cursors
                 cursors["mail"] = mail_seen
                 self._save_cursors(db, cursors)
 

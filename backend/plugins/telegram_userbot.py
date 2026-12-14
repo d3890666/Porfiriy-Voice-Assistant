@@ -491,6 +491,7 @@ class TelegramUserbotPlugin(PorfiriyPlugin):
                             sender_name = (f"{s_fn} {s_ln}").strip() or getattr(m.sender, "title", "") or ""
                         text = (m.message or "").strip() or "[медиа/вложение]"
                         raw_msgs.append({
+                            "id": int(getattr(m, "id", 0) or 0),
                             "date": m.date.strftime("%Y-%m-%d %H:%M") if m.date else "",
                             "from": sender_name,
                             "text": text,
