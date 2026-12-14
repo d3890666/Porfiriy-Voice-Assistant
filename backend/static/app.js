@@ -6100,10 +6100,12 @@ async function refreshIntercomStatus() {
       setV('iw-min-face', c.intercom_min_face_pct);
       setV('iw-yunet', c.intercom_yunet_score);
       setV('iw-conf', c.intercom_gemini_confidence);
+      setV('iw-sface', c.intercom_sface_threshold);
       setV('iw-fps', c.intercom_fps);
       setV('iw-ring', c.intercom_ring_sensor);
       setC('iw-debug-tg', c.intercom_debug_tg);
       setC('iw-dry-run', c.intercom_dry_run);
+      setC('iw-req-gemini', c.intercom_require_gemini !== false);
     }
   } catch (e) {}
 }
@@ -6115,10 +6117,12 @@ async function intercomAction(mode) {
     intercom_min_face_pct: parseFloat(document.getElementById('iw-min-face')?.value || '5.5'),
     intercom_yunet_score: parseFloat(document.getElementById('iw-yunet')?.value || '0.65'),
     intercom_gemini_confidence: parseFloat(document.getElementById('iw-conf')?.value || '0.85'),
+    intercom_sface_threshold: parseFloat(document.getElementById('iw-sface')?.value || '0.38'),
     intercom_fps: parseFloat(document.getElementById('iw-fps')?.value || '1.5'),
     intercom_ring_sensor: document.getElementById('iw-ring')?.value || 'sensor.pixel_9_last_notification',
     intercom_debug_tg: !!document.getElementById('iw-debug-tg')?.checked,
     intercom_dry_run: !!document.getElementById('iw-dry-run')?.checked,
+    intercom_require_gemini: !!document.getElementById('iw-req-gemini')?.checked,
   };
   if (mode === 'start_dry') {
     payload.action = 'start';

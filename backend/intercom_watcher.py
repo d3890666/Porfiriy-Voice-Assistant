@@ -15,6 +15,13 @@ logger = logging.getLogger("intercom_watcher")
 YUNET_W = 640
 YUNET_H = 640
 STRIDES = (8, 16, 32)
+SFACE_MODEL_NAME = "face_recognition_sface_2021dec.onnx"
+SFACE_MODEL_URL = "https://github.com/opencv/opencv_zoo/raw/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx"
+SFACE_MODEL_DIR = (
+    "/data/models"
+    if os.path.exists("/data")
+    else os.path.join(os.path.dirname(os.path.abspath(__file__)), "models")
+)
 INTERCOM_DEBUG_DIR = (
     "/data/intercom_debug"
     if os.path.exists("/data")
@@ -100,17 +107,24 @@ class YuNetFaceDetector:
             logger.warning(f"[INTERCOM] Failed to load YuNet ONNX ({e}), will use motion fallback")
 
     def detect(self, bgr: np.ndarray, score_thr: float = 0.65, nms_thr: float = 0.3) -> List[Tuple[float, float, float, float, float]]:
+        return [item[:5] for item in self.detect_with_kps(bgr, score_thr=score_thr, nms_thr=nms_thr)]
+
+    def detect_with_kps(
+        self, bgr: np.ndarray, score_thr: float = 0.65, nms_thr: float = 0.3
+    ) -> List[Tuple[float, float, float, float, float, Optional[np.ndarray]]]:
         if not self.ready or self.session is None:
             return []
         inp = np.transpose(bgr.astype(np.float32), (2, 0, 1))[None, ...]  # (1, 3, H, W)
         outputs = self.session.run(None, {self.input_name: inp})
-        # YuNet outputs: cls_8, cls_16, cls_32, obj_8, obj_16, obj_32, bbox_8, bbox_16, bbox_32, [kps_...]
+        # YuNet outputs: cls_8, cls_16, cls_32, obj_8, obj_16, obj_32, bbox_8, bbox_16, bbox_32, [kps_8, kps_16, kps_32]
         cls_list = outputs[0:3]
         obj_list = outputs[3:6]
         bbox_list = outputs[6:9]
+        kps_list = outputs[9:12] if len(outputs) >= 12 else None
 
         boxes_all = []
         scores_all = []
+        kps_all = []
         for idx, stride in enumerate(STRIDES):
             cls_v = np.clip(cls_list[idx].reshape(-1), 0.0, 1.0)
             obj_v = np.clip(obj_list[idx].reshape(-1), 0.0, 1.0)
@@ -138,19 +152,28 @@ class YuNetFaceDetector:
 
             boxes_all.append(np.stack([x1, y1, x2, y2], axis=1))
             scores_all.append(scores[mask])
+            if kps_list is not None:
+                kp_raw = kps_list[idx].reshape(-1, 10)[mask]
+                kp_pts = np.empty((kp_raw.shape[0], 5, 2), dtype=np.float32)
+                for j in range(5):
+                    kp_pts[:, j, 0] = (grid_x + kp_raw[:, 2 * j]) * stride
+                    kp_pts[:, j, 1] = (grid_y + kp_raw[:, 2 * j + 1]) * stride
+                kps_all.append(kp_pts)
 
         if not boxes_all:
             return []
 
         boxes = np.concatenate(boxes_all, axis=0)
         scores = np.concatenate(scores_all, axis=0)
+        kps_cat = np.concatenate(kps_all, axis=0) if kps_all else None
         order = np.argsort(-scores)
-        keep: List[Tuple[float, float, float, float, float]] = []
+        keep: List[Tuple[float, float, float, float, float, Optional[np.ndarray]]] = []
 
         while order.size > 0:
             i = int(order[0])
             b = boxes[i]
-            keep.append((float(b[0]), float(b[1]), float(b[2]), float(b[3]), float(scores[i])))
+            kp_i = kps_cat[i] if kps_cat is not None else None
+            keep.append((float(b[0]), float(b[1]), float(b[2]), float(b[3]), float(scores[i]), kp_i))
             if order.size == 1:
                 break
             rest = boxes[order[1:]]
@@ -230,11 +253,266 @@ def _parse_json_safe(text: str) -> Dict[str, Any]:
         return {}
 
 
+_SFACE_REF_PTS = np.array(
+    [
+        [38.2946, 51.6963],
+        [73.5318, 51.5014],
+        [56.0252, 71.7366],
+        [41.5493, 92.3655],
+        [70.7299, 92.2041],
+    ],
+    dtype=np.float32,
+)
+
+
+def align_face_112_bgr(
+    bgr: np.ndarray,
+    kps: Optional[np.ndarray],
+    box: Tuple[float, float, float, float, float],
+) -> np.ndarray:
+    """Выравнивает лицо в 112x112 BGR для SFace (Umeyama 5-point similarity + bilinear в NumPy)."""
+    h, w, _ = bgr.shape
+    if kps is not None and isinstance(kps, np.ndarray) and kps.shape == (5, 2):
+        src = kps.astype(np.float32)
+        dst = _SFACE_REF_PTS
+        src_mean = src.mean(axis=0)
+        dst_mean = dst.mean(axis=0)
+        src_c = src - src_mean
+        dst_c = dst - dst_mean
+        src_var = float(np.mean(np.sum(src_c ** 2, axis=1)))
+        if src_var > 1e-6:
+            cov = (dst_c.T @ src_c) / 5.0
+            U, S, Vt = np.linalg.svd(cov)
+            d = np.ones(2, dtype=np.float32)
+            if np.linalg.det(U) * np.linalg.det(Vt) < 0:
+                d[1] = -1.0
+            R = U @ np.diag(d) @ Vt
+            scale = float(np.sum(S * d)) / src_var
+            M = np.zeros((2, 3), dtype=np.float32)
+            M[:, :2] = scale * R
+            M[:, 2] = dst_mean - (scale * R) @ src_mean
+
+            # Обратное отображение dst (112x112) -> src (w x h)
+            A_inv = np.linalg.inv(M[:, :2])
+            b_inv = -A_inv @ M[:, 2]
+            gy, gx = np.meshgrid(np.arange(112, dtype=np.float32), np.arange(112, dtype=np.float32), indexing="ij")
+            sx = A_inv[0, 0] * gx + A_inv[0, 1] * gy + b_inv[0]
+            sy = A_inv[1, 0] * gx + A_inv[1, 1] * gy + b_inv[1]
+
+            x0 = np.floor(sx).astype(np.int32)
+            y0 = np.floor(sy).astype(np.int32)
+            dx = (sx - x0)[..., None]
+            dy = (sy - y0)[..., None]
+
+            x0c = np.clip(x0, 0, w - 1)
+            x1c = np.clip(x0 + 1, 0, w - 1)
+            y0c = np.clip(y0, 0, h - 1)
+            y1c = np.clip(y0 + 1, 0, h - 1)
+
+            c00 = bgr[y0c, x0c].astype(np.float32)
+            c10 = bgr[y0c, x1c].astype(np.float32)
+            c01 = bgr[y1c, x0c].astype(np.float32)
+            c11 = bgr[y1c, x1c].astype(np.float32)
+            out = (c00 * (1.0 - dx) * (1.0 - dy) + c10 * dx * (1.0 - dy) + c01 * (1.0 - dx) * dy + c11 * dx * dy)
+            return np.clip(out, 0.0, 255.0).astype(np.uint8)
+
+    # Fallback: кроп по bbox с запасом 1.2x и билинейный ресайз в 112x112
+    x1, y1, x2, y2, _ = box
+    bw = max(16.0, x2 - x1)
+    bh = max(16.0, y2 - y1)
+    cx, cy = (x1 + x2) * 0.5, (y1 + y2) * 0.5
+    ix1 = max(0, int(round(cx - bw * 0.6)))
+    iy1 = max(0, int(round(cy - bh * 0.6)))
+    ix2 = min(w, int(round(cx + bw * 0.6)))
+    iy2 = min(h, int(round(cy + bh * 0.6)))
+    crop = bgr[iy1:iy2, ix1:ix2]
+    if crop.size == 0:
+        crop = bgr
+    ch, cw, _ = crop.shape
+    ys = np.linspace(0, ch - 1, 112, dtype=np.float32)
+    xs = np.linspace(0, cw - 1, 112, dtype=np.float32)
+    gy, gx = np.meshgrid(ys, xs, indexing="ij")
+    x0 = np.floor(gx).astype(np.int32)
+    y0 = np.floor(gy).astype(np.int32)
+    x1c = np.clip(x0 + 1, 0, cw - 1)
+    y1c = np.clip(y0 + 1, 0, ch - 1)
+    dx = (gx - x0)[..., None]
+    dy = (gy - y0)[..., None]
+    out = (
+        crop[y0, x0].astype(np.float32) * (1.0 - dx) * (1.0 - dy)
+        + crop[y0, x1c].astype(np.float32) * dx * (1.0 - dy)
+        + crop[y1c, x0].astype(np.float32) * (1.0 - dx) * dy
+        + crop[y1c, x1c].astype(np.float32) * dx * dy
+    )
+    return np.clip(out, 0.0, 255.0).astype(np.uint8)
+
+
+async def jpeg_to_bgr(jpeg_bytes: bytes, w: int = 640, h: int = 640) -> Optional[np.ndarray]:
+    """Декодирует JPEG в BGR (w x h) через ffmpeg."""
+    if not jpeg_bytes:
+        return None
+    proc = await asyncio.create_subprocess_exec(
+        "ffmpeg",
+        "-y",
+        "-loglevel", "error",
+        "-i", "pipe:0",
+        "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2",
+        "-f", "rawvideo",
+        "-pix_fmt", "bgr24",
+        "pipe:1",
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    out, _ = await asyncio.wait_for(proc.communicate(input=jpeg_bytes), timeout=8.0)
+    expected = w * h * 3
+    if not out or len(out) < expected:
+        return None
+    return np.frombuffer(out[:expected], dtype=np.uint8).reshape((h, w, 3)).copy()
+
+
+class SFaceRecognizer:
+    """Локальный ONNX-распознаватель лиц SFace (112x112 BGR -> 128-d L2-эмбеддинг)."""
+
+    def __init__(self, model_path: Optional[str] = None):
+        self.model_path = model_path or os.path.join(SFACE_MODEL_DIR, SFACE_MODEL_NAME)
+        self.session = None
+        self.input_name = "data"
+        self.ready = False
+        self.error = ""
+        self._ref_embeddings: Dict[str, List[np.ndarray]] = {}
+        self._ref_cache_keys: set = set()
+        self._load_lock = asyncio.Lock()
+
+    @property
+    def ref_count(self) -> int:
+        return sum(len(v) for v in self._ref_embeddings.values())
+
+    def _load_sync(self) -> None:
+        if not os.path.exists(self.model_path) or os.path.getsize(self.model_path) < 1_000_000:
+            return
+        try:
+            import onnxruntime as ort
+            so = ort.SessionOptions()
+            so.intra_op_num_threads = 2
+            so.inter_op_num_threads = 1
+            self.session = ort.InferenceSession(
+                self.model_path,
+                sess_options=so,
+                providers=["CPUExecutionProvider"],
+            )
+            self.input_name = self.session.get_inputs()[0].name
+            self.ready = True
+            self.error = ""
+            logger.info(f"[INTERCOM] SFace ONNX loaded: {os.path.basename(self.model_path)}")
+        except Exception as e:
+            self.error = str(e)
+            logger.warning(f"[INTERCOM] Failed to load SFace ONNX: {e}")
+
+    async def ensure_model(self) -> bool:
+        if self.ready and self.session is not None:
+            return True
+        async with self._load_lock:
+            if self.ready and self.session is not None:
+                return True
+            self._load_sync()
+            if self.ready:
+                return True
+            os.makedirs(os.path.dirname(self.model_path), exist_ok=True)
+            tmp_path = self.model_path + ".tmp"
+            try:
+                import aiohttp
+                logger.info(f"[INTERCOM] Downloading SFace ONNX -> {self.model_path} ...")
+                async with aiohttp.ClientSession() as sess:
+                    async with sess.get(SFACE_MODEL_URL, timeout=aiohttp.ClientTimeout(total=120)) as resp:
+                        if resp.status != 200:
+                            self.error = f"HTTP {resp.status}"
+                            logger.warning(f"[INTERCOM] SFace download failed: {self.error}")
+                            return False
+                        with open(tmp_path, "wb") as f:
+                            async for chunk in resp.content.iter_chunked(65536):
+                                f.write(chunk)
+                os.replace(tmp_path, self.model_path)
+                self._load_sync()
+                return self.ready
+            except Exception as e:
+                self.error = str(e)
+                logger.warning(f"[INTERCOM] SFace download error: {e}")
+                if os.path.exists(tmp_path):
+                    try:
+                        os.remove(tmp_path)
+                    except Exception:
+                        pass
+                return False
+
+    def get_embedding(self, face_112_bgr: np.ndarray) -> Optional[np.ndarray]:
+        if not self.ready or self.session is None:
+            return None
+        inp = np.transpose(face_112_bgr.astype(np.float32), (2, 0, 1))[None, ...]
+        out = self.session.run(None, {self.input_name: inp})[0]
+        emb = out.reshape(-1).astype(np.float32)
+        norm = float(np.linalg.norm(emb))
+        if norm < 1e-6:
+            return None
+        return emb / norm
+
+    async def sync_reference_embeddings(self, db: Any, yunet: YuNetFaceDetector) -> int:
+        if not self.ready or not yunet.ready:
+            return self.ref_count
+        import hashlib
+        from media_utils import load_all_user_reference_photos
+        refs = load_all_user_reference_photos(db, max_per_user=3)
+        new_keys = set()
+        for uname, _uid, rbytes in refs:
+            h = hashlib.sha1(rbytes[:4096]).hexdigest()[:12]
+            new_keys.add((uname, len(rbytes), h))
+        if new_keys == self._ref_cache_keys and self.ref_count > 0:
+            return self.ref_count
+
+        built: Dict[str, List[np.ndarray]] = {}
+        for uname, _uid, rbytes in refs:
+            bgr = await jpeg_to_bgr(rbytes, YUNET_W, YUNET_H)
+            if bgr is None:
+                continue
+            dets = await asyncio.to_thread(yunet.detect_with_kps, bgr, 0.45, 0.3)
+            if not dets:
+                continue
+            best = max(dets, key=lambda d: (d[2] - d[0]) * (d[3] - d[1]))
+            face_112 = align_face_112_bgr(bgr, best[5], best[:5])
+            emb = await asyncio.to_thread(self.get_embedding, face_112)
+            if emb is not None:
+                built.setdefault(uname, []).append(emb)
+        self._ref_embeddings = built
+        self._ref_cache_keys = new_keys
+        logger.info(f"[INTERCOM] SFace synced {self.ref_count} reference face(s) for {list(built.keys())}")
+        return self.ref_count
+
+    def match(self, face_112_bgr: np.ndarray, target_person: str = "") -> Tuple[str, float]:
+        if not self.ready or not self._ref_embeddings:
+            return "", 0.0
+        emb = self.get_embedding(face_112_bgr)
+        if emb is None:
+            return "", 0.0
+        tp = (target_person or "").strip().lower()
+        best_name = ""
+        best_score = -1.0
+        for uname, embs in self._ref_embeddings.items():
+            if tp and tp not in uname.lower():
+                continue
+            for ref in embs:
+                sc = float(np.dot(emb, ref))
+                if sc > best_score:
+                    best_score = sc
+                    best_name = uname
+        return best_name, max(0.0, best_score)
+
+
 class IntercomWatcher:
     """Фоновый вотчер домофона: живой HLS -> YuNet локально -> Gemini верификация -> открытие + фото-отчёт."""
 
     def __init__(self):
         self.detector = YuNetFaceDetector()
+        self.sface = SFaceRecognizer()
         self._task: Optional[asyncio.Task] = None
         self.state: str = "idle"  # idle | waiting_delay | watching
         self.started_at: float = 0.0
@@ -274,6 +552,8 @@ class IntercomWatcher:
             "intercom_dry_run": bool(options.get("intercom_dry_run", False)),
             "intercom_ring_sensor": str(options.get("intercom_ring_sensor") or "sensor.pixel_9_last_notification").strip(),
             "intercom_open_on_ring": bool(options.get("intercom_open_on_ring", False)),
+            "intercom_require_gemini": bool(options.get("intercom_require_gemini", True)),
+            "intercom_sface_threshold": float(options.get("intercom_sface_threshold") or 0.38),
         }
 
     def get_status(self, options: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -290,6 +570,8 @@ class IntercomWatcher:
             "debug_tg": self.debug_tg,
             "yunet_ready": self.detector.ready,
             "yunet_error": self.detector.error,
+            "sface_ready": self.sface.ready,
+            "sface_refs": self.sface.ref_count,
             "stats": dict(self.stats),
         }
         if options is not None:
@@ -590,6 +872,12 @@ class IntercomWatcher:
                 return
 
             self.state = "watching"
+            try:
+                from db import db_singleton
+                if await self.sface.ensure_model():
+                    await self.sface.sync_reference_embeddings(db_singleton, self.detector)
+            except Exception as e_sf:
+                logger.debug(f"[INTERCOM] SFace init skipped: {e_sf}")
             in_w = self.detector.input_w
             in_h = self.detector.input_h
             frame_bytes_len = in_w * in_h * 3
@@ -743,15 +1031,17 @@ class IntercomWatcher:
     ) -> bool:
         self.stats["frames"] += 1
         qualifying_box = None
+        qualifying_kps = None
         best_nearmiss = None
 
         if self.detector.ready:
             det_thr = min(0.50, yunet_thr) if self.debug_tg else yunet_thr
-            faces = await asyncio.to_thread(self.detector.detect, bgr, det_thr)
+            dets = await asyncio.to_thread(self.detector.detect_with_kps, bgr, det_thr)
             active_h = float(self.detector.input_w) * 9.0 / 16.0
             in_h_f = float(self.detector.input_h)
-            for box in faces:
-                x1, y1, x2, y2, sc = box
+            for det in dets:
+                x1, y1, x2, y2, sc, kps = det
+                box = (x1, y1, x2, y2, sc)
                 face_h_pct = (y2 - y1) / active_h * 100.0
                 cy_norm = ((y1 + y2) * 0.5) / in_h_f
                 if not (0.05 <= cy_norm <= 0.90):
@@ -762,6 +1052,7 @@ class IntercomWatcher:
                     self.stats["max_yunet_score"] = round(sc, 2)
                 if face_h_pct >= min_face_pct and sc >= yunet_thr:
                     qualifying_box = box
+                    qualifying_kps = kps
                     break
                 if self.debug_tg and face_h_pct >= 5.0 and sc >= 0.50 and best_nearmiss is None:
                     best_nearmiss = (box, face_h_pct, sc)
@@ -811,6 +1102,49 @@ class IntercomWatcher:
         cooldown = 9.0 if backoff_state["consec_rejects"] >= 3 else 4.0
         if now - last_gemini_ts_ref[0] < cooldown:
             return False
+
+        sf_thr = float(cfg.get("intercom_sface_threshold") or 0.38)
+        require_gemini = bool(cfg.get("intercom_require_gemini", True))
+        sf_person = ""
+        sf_score = 0.0
+        if self.sface.ready and self.sface.ref_count > 0:
+            face_112 = align_face_112_bgr(bgr, qualifying_kps, qualifying_box)
+            sf_person, sf_score = await asyncio.to_thread(self.sface.match, face_112, self.target_person)
+            if not require_gemini:
+                last_gemini_ts_ref[0] = now
+                if sf_score >= sf_thr:
+                    logger.info(f"[INTERCOM] SFace MATCH: person={sf_person} cos={sf_score:.3f} >= {sf_thr:.2f} (Gemini bypassed)")
+                    backoff_state["consec_rejects"] = 0
+                    crop_bgr = enhance_face_crop_bgr(bgr, qualifying_box)
+                    crop_jpg = await bgr_to_jpeg(crop_bgr, quality=3)
+                    if self.dry_run:
+                        await self._send_tg_notice(
+                            ha_api,
+                            f"🧪 [DRY RUN] SFace узнал {sf_person or 'жильца'} у домофона (cos={sf_score:.2f}, лицо {face_h_pct:.1f}%), дверь НЕ открывал.",
+                            photo_bytes=crop_jpg,
+                        )
+                        return True
+                    await ha_api.call_service("switch", "turn_on", {"entity_id": sw_eid})
+                    logger.info(f"[INTERCOM] OPENED {sw_eid} for {sf_person} via SFace (cos={sf_score:.2f}, face={face_h_pct:.1f}%)")
+                    await self._send_tg_notice(
+                        ha_api,
+                        f"🔓 Открыл домофон для <b>{sf_person or 'жильца'}</b> (SFace cos={sf_score:.2f}, лицо {face_h_pct:.1f}%).",
+                        photo_bytes=crop_jpg,
+                    )
+                    return True
+                backoff_state["consec_rejects"] = int(backoff_state["consec_rejects"]) + 1
+                backoff_state["last_reject_h"] = face_h_pct
+                backoff_state["last_reject_sc"] = face_sc
+                if self.debug_tg:
+                    logger.info(f"[INTERCOM] SFace reject: best={sf_person} cos={sf_score:.3f} < {sf_thr:.2f}")
+                return False
+            if sf_score < max(0.20, sf_thr - 0.12):
+                last_gemini_ts_ref[0] = now
+                backoff_state["consec_rejects"] = int(backoff_state["consec_rejects"]) + 1
+                backoff_state["last_reject_h"] = face_h_pct
+                backoff_state["last_reject_sc"] = face_sc
+                logger.info(f"[INTERCOM] SFace pre-reject: best={sf_person} cos={sf_score:.3f} (skipping Gemini)")
+                return False
 
         gemini_window[:] = [t for t in gemini_window if now - t < 60.0]
         if len(gemini_window) >= 10:

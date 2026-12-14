@@ -499,6 +499,8 @@ class WebServer:
             "intercom_dry_run",
             "intercom_ring_sensor",
             "intercom_open_on_ring",
+            "intercom_require_gemini",
+            "intercom_sface_threshold",
         ):
             if k in data:
                 opts[k] = data[k]
