@@ -444,9 +444,28 @@ class GeminiProxyClient:
             ),
         )
 
+        bus_watch_tool = _make_decl(
+            name="bus_watch",
+            description=(
+                "Universal on-demand Moscow public transport arrival watcher (moscow_transport). "
+                "Polls any stop every minute without daily recurrence, announces when the requested route is <= lead_minutes away, "
+                "and auto-stops. Supports action='start' (begin watching stop/route), 'extend' (continue watching for the next bus, "
+                "skipping the departing one), 'stop' (cancel), 'status'."
+            ),
+            properties={
+                "action": _schema("STRING", "One of: 'start', 'extend', 'stop', 'status'."),
+                "stop": _schema("STRING", "Stop entity_id (sensor.*) or stop_name (required for 'start')."),
+                "route": _schema("STRING", "Route number (e.g. '683', '680', 'м3'). Optional."),
+                "lead_minutes": _schema("INTEGER", "Notify when arrival is <= N minutes away (default 4)."),
+                "duration_minutes": _schema("INTEGER", "Auto-stop timeout in minutes (default 40 for start, 30 for extend)."),
+                "allow_in_quiet": _schema("BOOLEAN", "Speak softly even during quiet hours (default true)."),
+            },
+            required=["action"],
+        )
+
         base_decls = [
             ha_tool, get_state_tool, search_music_tool, play_music_tool,
-            schedule_create_tool, schedule_list_tool, schedule_manage_tool,
+            schedule_create_tool, schedule_list_tool, schedule_manage_tool, bus_watch_tool,
         ]
         inspect_camera_tool = _make_decl(
             name="inspect_camera",

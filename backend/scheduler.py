@@ -212,6 +212,57 @@ def _matches_ha_trigger(trig: Dict[str, Any], new_state: str, old_state: str = "
     return matches_now, is_rising_edge
 
 
+def _format_minutes_ru(mins: int) -> str:
+    m = abs(int(mins))
+    if m <= 0:
+        return "меньше минуты"
+    if m % 100 in (11, 12, 13, 14):
+        return f"{m} минут"
+    if m % 10 == 1:
+        return f"{m} минуту"
+    if m % 10 in (2, 3, 4):
+        return f"{m} минуты"
+    return f"{m} минут"
+
+
+def _scale_pcm16(pcm: bytes, factor: float) -> bytes:
+    if not pcm or factor >= 0.99:
+        return pcm
+    f = max(0.05, min(1.0, float(factor)))
+    try:
+        import audioop
+        return audioop.mul(pcm, 2, f)
+    except Exception:
+        import struct
+        n = len(pcm) // 2
+        samples = struct.unpack(f"<{n}h", pcm[: n * 2])
+        scaled = [max(-32768, min(32767, int(s * f))) for s in samples]
+        return struct.pack(f"<{n}h", *scaled)
+
+
+async def _fetch_moscow_transport_arrivals(ha_api: Any, stop: str, route: str = "") -> Dict[str, Any]:
+    if not ha_api:
+        return {"error": "Home Assistant API недоступен", "arrivals": []}
+    s = (stop or "").strip()
+    r = (route or "").strip()
+    service_data: Dict[str, Any] = {}
+    if s.startswith("sensor."):
+        service_data["entity_id"] = s
+    elif s:
+        service_data["stop_name"] = s
+    if r:
+        service_data["route"] = r
+    try:
+        res = await ha_api.call_service_ws("moscow_transport", "get_arrivals", service_data, return_response=True)
+        if isinstance(res, dict) and isinstance(res.get("response"), dict):
+            res = res["response"]
+        if not isinstance(res, dict):
+            return {"error": "Некорректный ответ moscow_transport.get_arrivals", "arrivals": []}
+        return res
+    except Exception as e:
+        return {"error": str(e), "arrivals": []}
+
+
 class SchedulerEngine:
     """Универсальный персистентный планировщик задач (SQLite, HA events, direct_tool + ai_prompt)."""
 
@@ -826,6 +877,78 @@ class SchedulerEngine:
                     "done": job.get("one_shot", True),
                 }
 
+            if tool_name == "bus_watch_tick":
+                state = dict(job.get("state") or {})
+                stop = str(state.get("stop") or args.get("stop") or "").strip()
+                route = str(state.get("route") or args.get("route") or "").strip()
+                lead_minutes = max(1, min(30, int(state.get("lead_minutes") or args.get("lead_minutes") or 4)))
+                expires_at = str(state.get("expires_at") or "").strip()
+                now_utc = datetime.datetime.now(datetime.timezone.utc)
+                if expires_at:
+                    try:
+                        exp_dt = datetime.datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
+                        if exp_dt.tzinfo is None:
+                            exp_dt = exp_dt.replace(tzinfo=datetime.timezone.utc)
+                        if now_utc >= exp_dt:
+                            return {"notify": False, "summary": "Время отслеживания автобуса истекло", "done": True}
+                    except Exception:
+                        pass
+
+                data = await _fetch_moscow_transport_arrivals(self.ha_api, stop, route)
+                if data.get("error"):
+                    return {"notify": False, "summary": f"Ошибка опроса: {data['error']}", "done": False}
+
+                arrivals = data.get("arrivals") or []
+                stop_name = str(data.get("stop_name") or state.get("stop_name") or stop)
+                mins: Optional[int] = None
+                if arrivals and arrivals[0].get("minutes") is not None:
+                    try:
+                        mins = int(arrivals[0]["minutes"])
+                    except Exception:
+                        mins = None
+                route_label = str(route or (arrivals[0].get("route") if arrivals else "") or "транспорт")
+
+                if state.get("skip_until_above"):
+                    if mins is not None and mins > lead_minutes:
+                        state["skip_until_above"] = False
+                    else:
+                        return {
+                            "notify": False,
+                            "next_state": state,
+                            "summary": f"{route_label}: пропускаем уходящий ({mins} мин)",
+                            "done": False,
+                        }
+
+                if mins is not None and mins <= lead_minutes:
+                    voice_text = (
+                        f"Автобус {route_label} уже подъезжает, пора выходить."
+                        if mins <= 0
+                        else f"Автобус {route_label} через {_format_minutes_ru(mins)}, пора выходить."
+                    )
+                    next_hint = ""
+                    if len(arrivals) > 1:
+                        next_vals = [f"{a.get('minutes')} мин" for a in arrivals[1:3] if a.get("minutes") is not None]
+                        if next_vals:
+                            next_hint = f"\nСледующие: {', '.join(next_vals)}"
+                    html_text = f"🚌 <b>Автобус {route_label}</b> ({stop_name})\nПрибытие через <b>{mins} мин</b> — пора выходить!{next_hint}"
+                    state["skip_until_above"] = True
+                    state["last_alert_at"] = now_utc.isoformat()
+                    return {
+                        "notify": True,
+                        "message_html": html_text,
+                        "message_voice": voice_text,
+                        "next_state": state,
+                        "summary": f"Оповещение: {route_label} через {mins} мин",
+                        "done": True,
+                    }
+
+                return {
+                    "notify": False,
+                    "next_state": state,
+                    "summary": f"{route_label}: через {mins} мин (ждём <= {lead_minutes})" if mins is not None else f"{route_label}: пока нет данных",
+                    "done": False,
+                }
+
             if tool_name == "send_to_telegram":
                 tg_prov = self.db.get_provider("builtin.telegram_bot", mask_secrets=False)
                 if not tg_prov or not tg_prov.get("enabled"):
@@ -986,6 +1109,7 @@ class SchedulerEngine:
         channel = (job.get("notify_channel") or "").strip().lower()
         owner = (job.get("owner_user_id") or "family").strip().lower()
 
+        allow_in_quiet = bool(((job.get("action") or {}).get("args") or {}).get("allow_in_quiet", False))
         wants_voice = bool(voice_text) and (
             channel in ("voice", "tg_and_voice") or channel.startswith(("voice:", "tg_and_voice:"))
         )
@@ -993,7 +1117,7 @@ class SchedulerEngine:
             channel == "" or channel.startswith("tg_") or channel.startswith("tg_and_voice")
         )
 
-        if wants_voice and in_quiet:
+        if wants_voice and in_quiet and not allow_in_quiet:
             logger.info(f"[SCHEDULER] Voice suppressed by quiet mode for job {job['id']}")
             if not wants_tg:
                 wants_tg = True
@@ -1019,7 +1143,7 @@ class SchedulerEngine:
                     disable_notification=in_quiet,
                 )
 
-        if wants_voice and not in_quiet and self.device_manager:
+        if wants_voice and (not in_quiet or allow_in_quiet) and self.device_manager:
             room_filter = channel.split(":", 1)[1].strip().lower() if ":" in channel else ""
             targets = []
             for mac, ws in list(getattr(self.device_manager, "active_sockets", {}).items()):
@@ -1040,6 +1164,8 @@ class SchedulerEngine:
                     except ImportError:
                         from .phrase_manager import phrase_manager_singleton
                     pcm = await phrase_manager_singleton.synthesize_text(voice_text, opts)
+                    if pcm and in_quiet and allow_in_quiet:
+                        pcm = _scale_pcm16(pcm, 0.35)
                     if pcm:
                         chunk_size = 4096
                         for mac, ws in targets:
@@ -1053,6 +1179,250 @@ class SchedulerEngine:
                                 logger.warning(f"[SCHEDULER] Failed to send voice to {mac}: {e_ws}")
                 except Exception as e_syn:
                     logger.warning(f"[SCHEDULER] Voice synthesis failed for job {job['id']}: {e_syn}")
+
+
+    async def manage_bus_watch(
+        self,
+        *,
+        action: str,
+        stop: str = "",
+        route: str = "",
+        lead_minutes: int = 4,
+        duration_minutes: int = 40,
+        allow_in_quiet: bool = True,
+        owner_user_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        act_name = (action or "status").strip().lower()
+        stop_q = (stop or "").strip()
+        route_q = (route or "").strip()
+        all_jobs = self.db.list_scheduled_jobs(enabled_only=False) if self.db else []
+        bus_jobs = [
+            j for j in all_jobs
+            if (j.get("action") or {}).get("type") == "direct_tool"
+            and (j.get("action") or {}).get("tool") == "bus_watch_tick"
+        ]
+
+        if act_name == "status":
+            active = []
+            for j in bus_jobs:
+                if not j.get("enabled"):
+                    continue
+                st = j.get("state") or {}
+                args = (j.get("action") or {}).get("args") or {}
+                active.append({
+                    "job_id": j["id"],
+                    "stop": st.get("stop") or args.get("stop") or "",
+                    "stop_name": st.get("stop_name") or args.get("stop_name") or "",
+                    "route": st.get("route") or args.get("route") or "",
+                    "lead_minutes": st.get("lead_minutes") or args.get("lead_minutes") or 4,
+                    "expires_at": st.get("expires_at") or "",
+                    "last_summary": j.get("last_summary") or "",
+                })
+            return {"status": "ok", "active_count": len(active), "watchers": active}
+
+        if act_name == "stop":
+            stopped = 0
+            for j in bus_jobs:
+                if not j.get("enabled"):
+                    continue
+                st = j.get("state") or {}
+                args = (j.get("action") or {}).get("args") or {}
+                j_route = str(st.get("route") or args.get("route") or "").strip()
+                j_stop = str(st.get("stop") or args.get("stop") or "").strip()
+                if route_q and j_route != route_q:
+                    continue
+                if stop_q and stop_q.lower() not in j_stop.lower() and stop_q.lower() not in str(st.get("stop_name") or "").lower():
+                    continue
+                self.db.upsert_scheduled_job(
+                    job_id=j["id"],
+                    title=j["title"],
+                    owner_user_id=j.get("owner_user_id"),
+                    trigger=j["trigger"],
+                    action=j["action"],
+                    cron_or_run_at=j.get("cron_or_run_at") or "",
+                    next_run_at=None,
+                    enabled=False,
+                    status="paused",
+                    notify_channel=j.get("notify_channel") or "tg_and_voice",
+                    quiet_hours=j.get("quiet_hours") or "",
+                    one_shot=bool(j.get("one_shot", False)),
+                    state=st,
+                )
+                stopped += 1
+            return {"status": "ok", "stopped_count": stopped}
+
+        now_utc = datetime.datetime.now(datetime.timezone.utc)
+
+        if act_name == "start":
+            if not stop_q:
+                return {"status": "error", "error": "Укажите остановку (stop: entity_id или название)."}
+            lead_m = max(1, min(30, int(lead_minutes or 4)))
+            dur_m = max(5, min(180, int(duration_minutes or 40)))
+
+            for j in bus_jobs:
+                if not j.get("enabled"):
+                    continue
+                st = j.get("state") or {}
+                args = (j.get("action") or {}).get("args") or {}
+                if str(st.get("stop") or args.get("stop") or "") == stop_q and str(st.get("route") or args.get("route") or "") == route_q:
+                    self.db.upsert_scheduled_job(
+                        job_id=j["id"],
+                        title=j["title"],
+                        owner_user_id=j.get("owner_user_id"),
+                        trigger=j["trigger"],
+                        action=j["action"],
+                        cron_or_run_at=j.get("cron_or_run_at") or "",
+                        next_run_at=None,
+                        enabled=False,
+                        status="paused",
+                        notify_channel=j.get("notify_channel") or "tg_and_voice",
+                        quiet_hours=j.get("quiet_hours") or "",
+                        one_shot=bool(j.get("one_shot", False)),
+                        state=st,
+                    )
+
+            data = await _fetch_moscow_transport_arrivals(self.ha_api, stop_q, route_q)
+            if data.get("error"):
+                return {"status": "error", "error": data["error"]}
+            arrivals = data.get("arrivals") or []
+            stop_name = str(data.get("stop_name") or stop_q)
+            first_min: Optional[int] = None
+            if arrivals and arrivals[0].get("minutes") is not None:
+                try:
+                    first_min = int(arrivals[0]["minutes"])
+                except Exception:
+                    first_min = None
+            already_due = first_min is not None and first_min <= lead_m
+            expires_iso = (now_utc + datetime.timedelta(minutes=dur_m)).replace(microsecond=0).isoformat()
+
+            job = await self.create_job(
+                title=f"Автобус {route_q or 'любой'} ({stop_name})",
+                trigger={"type": "interval", "every_minutes": 1},
+                action={
+                    "type": "direct_tool",
+                    "tool": "bus_watch_tick",
+                    "args": {
+                        "stop": stop_q,
+                        "stop_name": stop_name,
+                        "route": route_q,
+                        "lead_minutes": lead_m,
+                        "allow_in_quiet": bool(allow_in_quiet),
+                    },
+                },
+                owner_user_id=owner_user_id,
+                notify_channel="tg_and_voice",
+                one_shot=False,
+            )
+            init_state = {
+                "stop": stop_q,
+                "stop_name": stop_name,
+                "route": route_q,
+                "lead_minutes": lead_m,
+                "expires_at": expires_iso,
+                "skip_until_above": already_due,
+                "allow_in_quiet": bool(allow_in_quiet),
+            }
+            self.db.upsert_scheduled_job(
+                job_id=job["id"],
+                title=job["title"],
+                owner_user_id=job.get("owner_user_id"),
+                trigger=job["trigger"],
+                action=job["action"],
+                cron_or_run_at=job.get("cron_or_run_at") or "",
+                next_run_at=job.get("next_run_at"),
+                enabled=True,
+                status="active",
+                notify_channel=job.get("notify_channel") or "tg_and_voice",
+                quiet_hours=job.get("quiet_hours") or "",
+                one_shot=False,
+                state=init_state,
+            )
+            return {
+                "status": "ok",
+                "job_id": job["id"],
+                "stop_name": stop_name,
+                "route": route_q,
+                "lead_minutes": lead_m,
+                "duration_minutes": dur_m,
+                "current_minutes": first_min,
+                "already_due": already_due,
+                "arrivals": arrivals[:4],
+                "summary": data.get("summary") or "",
+            }
+
+        if act_name == "extend":
+            candidates = []
+            for j in bus_jobs:
+                st = j.get("state") or {}
+                args = (j.get("action") or {}).get("args") or {}
+                if route_q and str(st.get("route") or args.get("route") or "") != route_q:
+                    continue
+                if stop_q and stop_q.lower() not in str(st.get("stop") or args.get("stop") or "").lower() and stop_q.lower() not in str(st.get("stop_name") or "").lower():
+                    continue
+                candidates.append(j)
+            if not candidates:
+                return {"status": "error", "error": "Нет недавнего отслеживания автобуса для продления."}
+            candidates.sort(key=lambda x: str(x.get("updated_at") or ""), reverse=True)
+            job = candidates[0]
+            st = dict(job.get("state") or {})
+            args = dict((job.get("action") or {}).get("args") or {})
+            j_stop = str(st.get("stop") or args.get("stop") or "").strip()
+            j_route = str(st.get("route") or args.get("route") or "").strip()
+            lead_m = max(1, min(30, int(lead_minutes or st.get("lead_minutes") or args.get("lead_minutes") or 4)))
+            dur_m = max(5, min(180, int(duration_minutes or 30)))
+
+            data = await _fetch_moscow_transport_arrivals(self.ha_api, j_stop, j_route)
+            if data.get("error"):
+                return {"status": "error", "error": data["error"]}
+            arrivals = data.get("arrivals") or []
+            stop_name = str(data.get("stop_name") or st.get("stop_name") or j_stop)
+            first_min: Optional[int] = None
+            if arrivals and arrivals[0].get("minutes") is not None:
+                try:
+                    first_min = int(arrivals[0]["minutes"])
+                except Exception:
+                    first_min = None
+            skip_departing = first_min is not None and first_min <= lead_m
+            expires_iso = (now_utc + datetime.timedelta(minutes=dur_m)).replace(microsecond=0).isoformat()
+            next_run_iso = (now_utc + datetime.timedelta(minutes=1)).replace(microsecond=0).isoformat()
+
+            st.update({
+                "stop": j_stop,
+                "stop_name": stop_name,
+                "route": j_route,
+                "lead_minutes": lead_m,
+                "expires_at": expires_iso,
+                "skip_until_above": skip_departing,
+            })
+            self.db.upsert_scheduled_job(
+                job_id=job["id"],
+                title=job["title"],
+                owner_user_id=job.get("owner_user_id"),
+                trigger=job["trigger"],
+                action=job["action"],
+                cron_or_run_at=job.get("cron_or_run_at") or "",
+                next_run_at=next_run_iso,
+                enabled=True,
+                status="active",
+                notify_channel=job.get("notify_channel") or "tg_and_voice",
+                quiet_hours=job.get("quiet_hours") or "",
+                one_shot=False,
+                state=st,
+            )
+            return {
+                "status": "ok",
+                "job_id": job["id"],
+                "stop_name": stop_name,
+                "route": j_route,
+                "lead_minutes": lead_m,
+                "extended_minutes": dur_m,
+                "skipping_departing": skip_departing,
+                "current_minutes": first_min,
+                "arrivals": arrivals[:4],
+                "summary": data.get("summary") or "",
+            }
+
+        return {"status": "error", "error": f"Неизвестное действие bus_watch: {action}"}
 
 
 scheduler_singleton = SchedulerEngine()

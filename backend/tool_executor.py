@@ -476,6 +476,22 @@ class ToolExecutor:
                     await on_feedback("error" if is_ma_err else "success", False)
                 return res if isinstance(res, dict) else {"result": res}
 
+            if name == "bus_watch":
+                try:
+                    from scheduler import scheduler_singleton
+                except ImportError:
+                    from .scheduler import scheduler_singleton
+                owner = (ctx.get("speaker_user_id") if isinstance(ctx, dict) else None) or None
+                return await scheduler_singleton.manage_bus_watch(
+                    action=str(args.get("action") or "status"),
+                    stop=str(args.get("stop") or ""),
+                    route=str(args.get("route") or ""),
+                    lead_minutes=int(args.get("lead_minutes") or 4),
+                    duration_minutes=int(args.get("duration_minutes") or (30 if str(args.get("action") or "").lower() == "extend" else 40)),
+                    allow_in_quiet=bool(args.get("allow_in_quiet", True)),
+                    owner_user_id=owner,
+                )
+
             if name == "schedule_create":
                 try:
                     from scheduler import scheduler_singleton, format_iso_local
