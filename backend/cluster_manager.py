@@ -351,11 +351,10 @@ class ClusterManager:
                         self.apply_shared_brain_if_newer()
                         new_pushed = str(local_delta.get("server_now") or "")
                         new_pulled = str(peer_delta.get("server_now") or body.get("server_now") or "")
-                        self.db.set_kv(
-                            "cluster_sync_cursors",
-                            {"last_pushed_at": new_pushed, "last_pulled_at": new_pulled},
-                            sync_scope="local",
-                        )
+                        cur_after = dict(self.db.get_kv("cluster_sync_cursors", {}) or {})
+                        cur_after["last_pushed_at"] = new_pushed
+                        cur_after["last_pulled_at"] = new_pulled
+                        self.db.set_kv("cluster_sync_cursors", cur_after, sync_scope="local")
                         self._last_sync_at = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat()
                         self._last_sync_error = ""
                         self._peer_online = True

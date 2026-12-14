@@ -193,6 +193,15 @@ class TestMultiHomeCluster(unittest.TestCase):
             cm_msk.reload_config()
             cm_dch.reload_config()
 
+            # 0. Configured provider & voiceprint on Moscow must NOT be overwritten by fresh Dacha seed
+            db_msk.upsert_provider(
+                provider_id="builtin.telegram_bot", kind="builtin", title="TG", enabled=True,
+                config={"mode": "direct_bot", "bot_token": "123:abc"},
+            )
+            await cm_dch.sync_with_peer()
+            self.assertTrue(db_msk.get_provider("builtin.telegram_bot")["enabled"])
+            self.assertTrue(db_dch.get_provider("builtin.telegram_bot")["enabled"])
+
             # 1. Shared vs Local isolation
             item_milk = db_msk.add_memory_item(kind="list_item", list_name="покупки", content="Молоко")
             db_msk.add_memory_item(kind="playbook", title="Камера", content="Московский пресет")

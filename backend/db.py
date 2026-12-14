@@ -15,6 +15,7 @@ logger = logging.getLogger("db")
 
 SECRET_KEY_MARKERS = ("pass", "token", "secret", "hash", "key", "session")
 MASK_VALUE = "••••••••"
+SEED_EPOCH = "1970-01-01T00:00:00+00:00"
 
 KV_SCOPE_REGISTRY: Dict[str, str] = {
     "digest_cursors": "shared",
@@ -202,6 +203,7 @@ class PorfiriyDB:
             os.makedirs(parent, exist_ok=True)
         self._init_schema()
         self._load_site_id_from_db()
+        self._restore_shared_from_backup_if_present()
 
     def set_site_id(self, site_id: str) -> None:
         clean = (site_id or "").strip().lower()
@@ -217,6 +219,46 @@ class PorfiriyDB:
                 self.site_id = sid
         except Exception:
             pass
+
+    def _restore_shared_from_backup_if_present(self) -> None:
+        bkp_path = "/share/.porfiriy_restore_tmp.db"
+        if not os.path.isfile(bkp_path):
+            return
+        now = _now_iso()
+        try:
+            bkp_conn = sqlite3.connect(bkp_path, timeout=10.0)
+            bkp_conn.row_factory = sqlite3.Row
+            with self._lock:
+                conn = self._connect()
+                try:
+                    for r in bkp_conn.execute("SELECT id, enabled, config_json, cached_tools_json, status FROM tool_providers").fetchall():
+                        if r["id"] in _SHARED_BUILTIN_PROVIDERS:
+                            conn.execute(
+                                """
+                                UPDATE tool_providers
+                                SET enabled = ?, config_json = ?, cached_tools_json = ?, status = ?, sync_scope = 'shared', updated_at = ?
+                                WHERE id = ?
+                                """,
+                                (r["enabled"], r["config_json"], r["cached_tools_json"], r["status"] or "idle", now, r["id"]),
+                            )
+                    for u in bkp_conn.execute("SELECT id, name, gender, voice_notes, persona_notes, voice_embedding, is_active FROM users").fetchall():
+                        conn.execute(
+                            """
+                            UPDATE users
+                            SET name = ?, gender = ?, voice_notes = ?, persona_notes = ?,
+                                voice_embedding = COALESCE(?, voice_embedding), is_active = ?, updated_at = ?
+                            WHERE id = ?
+                            """,
+                            (u["name"], u["gender"], u["voice_notes"], u["persona_notes"], u["voice_embedding"], u["is_active"], now, u["id"]),
+                        )
+                    conn.commit()
+                finally:
+                    conn.close()
+            bkp_conn.close()
+            os.remove(bkp_path)
+            logger.info("[DB] Restored shared tool_providers and user profiles/voiceprints from /share/.porfiriy_restore_tmp.db")
+        except Exception as e:
+            logger.warning(f"[DB] Failed to restore from {bkp_path}: {e}")
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=15.0, check_same_thread=False)
@@ -617,7 +659,7 @@ class PorfiriyDB:
                     INSERT INTO users(id, name, gender, voice_notes, persona_notes, is_active, created_at, updated_at)
                     VALUES (?, ?, ?, ?, ?, 1, ?, ?)
                     """,
-                    (uid, name, gender, voice_notes, persona_notes, now, now),
+                    (uid, name, gender, voice_notes, persona_notes, now, SEED_EPOCH),
                 )
 
         builtin_providers = [
@@ -784,7 +826,7 @@ class PorfiriyDB:
                     id, kind, title, description, enabled, config_json, cached_tools_json, status, created_at, updated_at
                 ) VALUES (?, ?, ?, ?, ?, ?, '[]', 'idle', ?, ?)
                 """,
-                (pid, kind, title, desc, en_default, cfg, now, now),
+                (pid, kind, title, desc, en_default, cfg, now, SEED_EPOCH),
             )
 
     # ------------------------------------------------------------------
@@ -2975,7 +3017,7 @@ class PorfiriyDB:
             try:
                 # 1. users
                 u_rows = conn.execute(
-                    "SELECT * FROM users WHERE updated_at > ? ORDER BY updated_at ASC", (since,)
+                    "SELECT * FROM users WHERE updated_at > ? AND updated_at > '1970-01-02' ORDER BY updated_at ASC", (since,)
                 ).fetchall()
                 users_out = []
                 for r in u_rows:
@@ -3002,7 +3044,7 @@ class PorfiriyDB:
 
                 # 3. tool_providers (только shared)
                 tp_rows = conn.execute(
-                    "SELECT * FROM tool_providers WHERE sync_scope = 'shared' AND updated_at > ? ORDER BY updated_at ASC",
+                    "SELECT * FROM tool_providers WHERE sync_scope = 'shared' AND updated_at > ? AND updated_at > '1970-01-02' ORDER BY updated_at ASC",
                     (since,),
                 ).fetchall()
                 tp_out = [dict(r) for r in tp_rows]
@@ -3090,7 +3132,7 @@ class PorfiriyDB:
                 for u in tables.get("users") or []:
                     uid = u.get("id")
                     upd = u.get("updated_at") or ""
-                    if not uid or not upd:
+                    if not uid or not upd or upd <= "1970-01-02":
                         continue
                     cur_row = conn.execute("SELECT updated_at FROM users WHERE id = ?", (uid,)).fetchone()
                     if cur_row and (cur_row["updated_at"] or "") >= upd:
@@ -3103,7 +3145,7 @@ class PorfiriyDB:
                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(id) DO UPDATE SET
                             name=excluded.name, gender=excluded.gender, voice_notes=excluded.voice_notes,
-                            persona_notes=excluded.persona_notes, voice_embedding=excluded.voice_embedding,
+                            persona_notes=excluded.persona_notes, voice_embedding=COALESCE(excluded.voice_embedding, users.voice_embedding),
                             is_active=excluded.is_active, updated_at=excluded.updated_at, deleted_at=excluded.deleted_at
                         """,
                         (uid, u.get("name", ""), u.get("gender", "unknown"), u.get("voice_notes", ""), u.get("persona_notes", ""), emb_bytes, int(u.get("is_active", 1)), u.get("created_at") or upd, upd, u.get("deleted_at")),
@@ -3144,7 +3186,7 @@ class PorfiriyDB:
                 for tp in tables.get("tool_providers") or []:
                     pid = tp.get("id")
                     upd = tp.get("updated_at") or ""
-                    if not pid or not upd or resolve_provider_sync_scope(pid, tp.get("kind", "builtin")) != "shared":
+                    if not pid or not upd or upd <= "1970-01-02" or resolve_provider_sync_scope(pid, tp.get("kind", "builtin")) != "shared":
                         continue
                     cur_row = conn.execute("SELECT updated_at FROM tool_providers WHERE id = ?", (pid,)).fetchone()
                     if cur_row and (cur_row["updated_at"] or "") >= upd:
