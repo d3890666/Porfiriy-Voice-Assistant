@@ -180,6 +180,8 @@ class WebServer:
         self.app.router.add_get("/api/users", self.handle_get_users)
         # Multi-Home Cluster (Москва <-> Дача)
         self.app.router.add_get("/api/cluster/status", self.handle_cluster_status)
+        self.app.router.add_get("/api/cluster/ha_location", self.handle_cluster_ha_location)
+        self.app.router.add_get("/api/backup/download", self.handle_backup_download)
         self.app.router.add_post("/api/cluster/sync_now", self.handle_cluster_sync_now)
         self.app.router.add_post("/api/cluster/set_user_home", self.handle_cluster_set_user_home)
         self.app.router.add_get("/api/cluster/health", self.handle_cluster_p2p_health)
@@ -2359,6 +2361,40 @@ class WebServer:
         from cluster_manager import cluster_manager_singleton
         return web.json_response({"success": True, "cluster": cluster_manager_singleton.get_status_snapshot()})
 
+    async def handle_cluster_ha_location(self, request):
+        if not self.ha_api:
+            return web.json_response({"success": False, "error": "HA API unavailable"}, status=503)
+        try:
+            sess = self.ha_api._get_session()
+            async with sess.get(f"{self.ha_api.base_url}/config", timeout=aiohttp.ClientTimeout(total=5.0)) as resp:
+                if resp.status != 200:
+                    return web.json_response({"success": False, "error": f"HTTP {resp.status}"}, status=502)
+                cfg = await resp.json(content_type=None)
+                return web.json_response({
+                    "success": True,
+                    "latitude": str(cfg.get("latitude") or ""),
+                    "longitude": str(cfg.get("longitude") or ""),
+                    "time_zone": str(cfg.get("time_zone") or "Europe/Moscow"),
+                    "location_name": str(cfg.get("location_name") or ""),
+                })
+        except Exception as e:
+            return web.json_response({"success": False, "error": str(e)}, status=500)
+
+    async def handle_backup_download(self, request):
+        try:
+            gz_path = db_singleton.create_backup(keep_last=7)
+            fname = os.path.basename(gz_path)
+            return web.FileResponse(
+                gz_path,
+                headers={
+                    "Content-Type": "application/gzip",
+                    "Content-Disposition": f'attachment; filename="{fname}"',
+                    "Cache-Control": "no-store",
+                },
+            )
+        except Exception as e:
+            return web.json_response({"success": False, "error": str(e)}, status=500)
+
     async def handle_cluster_sync_now(self, request):
         from cluster_manager import cluster_manager_singleton
         cluster_manager_singleton.reload_config()
@@ -2407,7 +2443,10 @@ class WebServer:
         since = str(body.get("since") or "")
         incoming_delta = body.get("delta") or {}
         cluster_manager_singleton.ensure_shared_brain_seeded()
-        applied = db_singleton.apply_sync_delta(incoming_delta)
+        try:
+            applied = db_singleton.apply_sync_delta(incoming_delta)
+        except ValueError as ve:
+            return web.json_response({"error": str(ve)}, status=409)
         cluster_manager_singleton.apply_shared_brain_if_newer()
         peer_delta = db_singleton.export_sync_delta(since, exclude_origin=cluster_manager_singleton.peer_site_id)
         return web.json_response({

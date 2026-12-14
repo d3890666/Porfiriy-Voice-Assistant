@@ -253,6 +253,21 @@ async def build_system_prompt(
         except Exception as e:
             logger.warning(f"Failed to build plugin prompt sections: {e}")
 
+    try:
+        from cluster_manager import cluster_manager_singleton
+        snap = cluster_manager_singleton.get_status_snapshot()
+        if snap.get("latitude") and snap.get("longitude"):
+            loc_label = snap.get("location_name") or snap.get("site_title") or "Дом"
+            parts.append(
+                f"### CURRENT HOUSE LOCATION:\n"
+                f"House: {snap.get('site_title')} ({loc_label}). "
+                f"Coordinates: {snap['latitude']}, {snap['longitude']}. "
+                f"Timezone: {snap.get('timezone') or 'Europe/Moscow'}. "
+                f"Use THIS house's location for local weather, nearby places, and routes unless the user specifies another place."
+            )
+    except Exception:
+        pass
+
     if db_singleton:
         try:
             recent_rich = db_singleton.list_recent_rich_results(limit=5, ttl_hours=72)

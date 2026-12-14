@@ -400,6 +400,15 @@ class YandexMapsPlugin(PorfiriyPlugin):
 
         default_city = str(cfg.get("default_city") or DEFAULT_CITY).strip() or DEFAULT_CITY
         default_ll = str(cfg.get("default_ll") or DEFAULT_LL).strip() or DEFAULT_LL
+        try:
+            from cluster_manager import cluster_manager_singleton
+            snap = cluster_manager_singleton.get_status_snapshot()
+            if snap.get("latitude") and snap.get("longitude"):
+                default_ll = f"{snap['longitude']},{snap['latitude']}"
+            if snap.get("location_name"):
+                default_city = str(snap["location_name"]).strip() or default_city
+        except Exception:
+            pass
         city = str(args.get("city") or "").strip() or default_city
         kind = str(args.get("kind") or "auto").strip().lower()
         if kind not in ("auto", "org", "address"):

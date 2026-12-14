@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import base64
 import datetime
+import glob
+import gzip
 import json
 import logging
 import os
 import re
+import shutil
 import sqlite3
 import threading
 import uuid
@@ -16,6 +19,7 @@ logger = logging.getLogger("db")
 SECRET_KEY_MARKERS = ("pass", "token", "secret", "hash", "key", "session")
 MASK_VALUE = "••••••••"
 SEED_EPOCH = "1970-01-01T00:00:00+00:00"
+SYNC_PROTOCOL_VERSION = 1
 
 KV_SCOPE_REGISTRY: Dict[str, str] = {
     "digest_cursors": "shared",
@@ -3099,6 +3103,7 @@ class PorfiriyDB:
                 kv_out = [dict(r) for r in kv_rows if _origin_ok(r["origin_site"])]
 
                 return {
+                    "protocol_version": SYNC_PROTOCOL_VERSION,
                     "server_now": now,
                     "site_id": self.site_id,
                     "tables": {
@@ -3119,6 +3124,9 @@ class PorfiriyDB:
 
     def apply_sync_delta(self, payload: Dict[str, Any]) -> Dict[str, int]:
         """Идемпотентно применяет входящую дельту shared-данных по Last-Write-Wins (updated_at)."""
+        pv = (payload or {}).get("protocol_version")
+        if pv is not None and int(pv) != SYNC_PROTOCOL_VERSION:
+            raise ValueError(f"Sync protocol version mismatch: local={SYNC_PROTOCOL_VERSION}, peer={pv}")
         tables = (payload or {}).get("tables") or {}
         counts: Dict[str, int] = {k: 0 for k in (
             "users", "user_channels", "tool_providers", "provider_accounts",
@@ -3371,6 +3379,36 @@ class PorfiriyDB:
                 return counts
             finally:
                 conn.close()
+
+
+    def create_backup(self, backup_dir: Optional[str] = None, keep_last: int = 7) -> str:
+        """Создаёт горячий онлайн-бэкап SQLite через sqlite3.backup() и сжимает в .db.gz с ротацией."""
+        target_dir = backup_dir or ("/data/backups" if os.path.isdir("/data") and os.access("/data", os.W_OK) else os.path.join(os.path.dirname(os.path.abspath(self.db_path)), "backups"))
+        os.makedirs(target_dir, exist_ok=True)
+        ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d_%H%M%S")
+        tmp_db = os.path.join(target_dir, f".tmp_porfiriy_{self.site_id}_{ts}.db")
+        gz_path = os.path.join(target_dir, f"porfiriy_{self.site_id}_{ts}.db.gz")
+        with self._lock:
+            src_conn = self._connect()
+            dst_conn = sqlite3.connect(tmp_db)
+            try:
+                src_conn.backup(dst_conn)
+            finally:
+                dst_conn.close()
+                src_conn.close()
+        with open(tmp_db, "rb") as f_in, gzip.open(gz_path, "wb", compresslevel=6) as f_out:
+            shutil.copyfileobj(f_in, f_out)
+        try:
+            os.remove(tmp_db)
+        except Exception:
+            pass
+        files = sorted(glob.glob(os.path.join(target_dir, f"porfiriy_{self.site_id}_*.db.gz")), reverse=True)
+        for old_f in files[max(1, int(keep_last)):]:
+            try:
+                os.remove(old_f)
+            except Exception:
+                pass
+        return gz_path
 
 
 db_singleton = PorfiriyDB()

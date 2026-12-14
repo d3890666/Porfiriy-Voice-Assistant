@@ -12,9 +12,9 @@ from typing import Any, Callable, Dict, List, Optional
 import aiohttp
 
 try:
-    from .db import PorfiriyDB, db_singleton
+    from .db import PorfiriyDB, SYNC_PROTOCOL_VERSION, db_singleton
 except ImportError:
-    from db import PorfiriyDB, db_singleton
+    from db import PorfiriyDB, SYNC_PROTOCOL_VERSION, db_singleton
 
 logger = logging.getLogger("cluster")
 
@@ -61,6 +61,10 @@ class ClusterManager:
         self._sync_interval_s: float = 20.0
         self._heartbeat_interval_s: float = 10.0
         self._enabled: bool = True
+        self._location_name: str = ""
+        self._latitude: str = ""
+        self._longitude: str = ""
+        self._timezone: str = "Europe/Moscow"
 
         self._active_role: str = "primary"
         self._failover_active: bool = False
@@ -116,6 +120,10 @@ class ClusterManager:
         self._preferred_role = pref if pref in ("primary", "standby") else "primary"
         self._failover_timeout_s = max(1.0, float(cfg.get("failover_timeout_s") or 35.0))
         self._sync_interval_s = max(2.0, float(cfg.get("sync_interval_s") or 20.0))
+        self._location_name = str(cfg.get("location_name") or self._site_title).strip()
+        self._latitude = str(cfg.get("latitude") or "").strip()
+        self._longitude = str(cfg.get("longitude") or "").strip()
+        self._timezone = str(cfg.get("timezone") or "Europe/Moscow").strip() or "Europe/Moscow"
         self.db.set_site_id(self._site_id)
 
         if not self._enabled or not self._peer_url:
@@ -617,8 +625,13 @@ class ClusterManager:
         return {
             "enabled": self._enabled,
             "mode": "cluster" if self.is_configured_cluster() else "standalone",
+            "protocol_version": SYNC_PROTOCOL_VERSION,
             "site_id": self._site_id,
             "site_title": self._site_title,
+            "location_name": self._location_name or self._site_title,
+            "latitude": self._latitude,
+            "longitude": self._longitude,
+            "timezone": self._timezone,
             "peer_site_id": self._peer_site_id,
             "peer_site_title": self._peer_site_title,
             "peer_configured": bool(self._peer_url),

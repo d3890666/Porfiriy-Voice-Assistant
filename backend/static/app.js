@@ -4106,10 +4106,63 @@ async function refreshClusterStatus() {
       : (c.peer_online ? `🟢 ${escapeHtml(c.peer_site_title)} на связи` : `🔴 ${escapeHtml(c.peer_site_title)} не на связи`);
     el.innerHTML = `<strong>Роль:</strong> ${roleBadge} • <strong>Связь:</strong> ${peerTxt}`
       + (c.last_sync_at ? ` • <strong>Синк:</strong> ${escapeHtml(c.last_sync_at)}` : '');
+    applyStandbyUiLock(c);
   } catch (e) {
     el.textContent = 'Не удалось загрузить статус кластера.';
   }
 }
+
+window._standbyUnlocked = false;
+function toggleStandbyUnlock() {
+  window._standbyUnlocked = !window._standbyUnlocked;
+  refreshClusterStatus();
+}
+window.toggleStandbyUnlock = toggleStandbyUnlock;
+
+function applyStandbyUiLock(c) {
+  const isStandbyLocked = (c && c.active_role === 'standby' && !window._standbyUnlocked);
+  const sharedIds = ['builtin.telegram_bot', 'builtin.memory', 'builtin.mail_imap', 'builtin.kinowatch', 'builtin.yandex_maps', 'builtin.digest'];
+  document.querySelectorAll('.standby-lock-banner').forEach(el => el.remove());
+  if (isStandbyLocked) {
+    ['tab-brain', 'tab-users', 'tab-plugins'].forEach(tid => {
+      const tab = document.getElementById(tid);
+      if (!tab) return;
+      const b = document.createElement('div');
+      b.className = 'standby-lock-banner';
+      b.style.cssText = 'background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.4); color:#fbbf24; padding:10px 14px; border-radius:8px; margin-bottom:14px; display:flex; justify-content:space-between; align-items:center; gap:10px; font-size:13px;';
+      b.innerHTML = `<span>🟡 <strong>Резервный узел (${escapeHtml(c.site_title)})</strong> — общие настройки синхронизируются с <strong>${escapeHtml(c.peer_site_title)}</strong>.</span><button type="button" class="btn btn-secondary btn-sm" onclick="toggleStandbyUnlock()">🔓 Разблокировать</button>`;
+      tab.prepend(b);
+    });
+  }
+  sharedIds.forEach(pid => {
+    const card = document.querySelector(`[data-provider-id="${pid}"]`);
+    if (card) {
+      card.style.opacity = isStandbyLocked ? '0.6' : '';
+      card.style.pointerEvents = isStandbyLocked ? 'none' : '';
+    }
+  });
+}
+
+async function fillClusterLocationFromHA() {
+  try {
+    const res = await fetch(`${API_BASE}/api/cluster/ha_location`);
+    const data = await res.json();
+    if (!data.success) {
+      showToast('Не удалось получить координаты из HA: ' + (data.error || ''), true);
+      return;
+    }
+    const coordsEl = document.getElementById('cfg-mh-coords');
+    const tzEl = document.getElementById('cfg-mh-tz');
+    const locEl = document.getElementById('cfg-mh-loc-name');
+    if (coordsEl && data.latitude && data.longitude) coordsEl.value = `${data.latitude}, ${data.longitude}`;
+    if (tzEl && data.time_zone) tzEl.value = data.time_zone;
+    if (locEl && data.location_name && !locEl.value.trim()) locEl.value = data.location_name;
+    showToast('Координаты подтянуты из HA — нажмите «Сохранить настройки кластера»');
+  } catch (e) {
+    showToast('Ошибка: ' + e.message, true);
+  }
+}
+window.fillClusterLocationFromHA = fillClusterLocationFromHA;
 
 async function syncClusterNow() {
   try {
@@ -4217,9 +4270,25 @@ function renderBuiltinConfigForm(p) {
             <label>Таймаут перехвата TG (сек)</label>
             <input type="number" id="cfg-mh-failover" value="${Number(cfg.failover_timeout_s ?? 35)}" min="5" max="300">
           </div>
+          <div class="form-group" style="margin:0;">
+            <label>Локация / населённый пункт</label>
+            <input type="text" id="cfg-mh-loc-name" value="${escapeHtml(cfg.location_name || cfg.site_title || '')}" placeholder="Москва / Дача">
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label>Координаты (широта, долгота)</label>
+            <input type="text" id="cfg-mh-coords" value="${escapeHtml((cfg.latitude && cfg.longitude) ? (cfg.latitude + ', ' + cfg.longitude) : '')}" placeholder="55.770870, 38.159912">
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label>Часовой пояс</label>
+            <input type="text" id="cfg-mh-tz" value="${escapeHtml(cfg.timezone || 'Europe/Moscow')}" placeholder="Europe/Moscow">
+          </div>
         </div>
         <div style="margin-top:10px; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-          <button type="button" class="btn btn-secondary btn-sm" onclick="syncClusterNow()">🔗 Проверить и синхронизировать</button>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="btn btn-secondary btn-sm" onclick="syncClusterNow()">🔗 Проверить и синхронизировать</button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="fillClusterLocationFromHA()">📍 Из HA</button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="window.location.href = API_BASE + '/api/backup/download'">💾 Бэкап БД</button>
+          </div>
           <button type="button" class="btn btn-secondary btn-sm" onclick="saveBuiltinConfig('${pid}')">💾 Сохранить настройки кластера</button>
         </div>
       </div>
@@ -4684,6 +4753,17 @@ async function saveBuiltinConfig(providerId) {
     config.peer_url = (document.getElementById('cfg-mh-peer-url')?.value || '').trim();
     config.peer_token = (document.getElementById('cfg-mh-peer-token')?.value || '').trim();
     config.failover_timeout_s = parseInt(document.getElementById('cfg-mh-failover')?.value || '35', 10);
+    config.location_name = (document.getElementById('cfg-mh-loc-name')?.value || '').trim();
+    const rawCoords = (document.getElementById('cfg-mh-coords')?.value || '').trim();
+    if (rawCoords.includes(',')) {
+      const [lat, lon] = rawCoords.split(',', 2).map(s => s.trim());
+      config.latitude = lat;
+      config.longitude = lon;
+    } else {
+      config.latitude = '';
+      config.longitude = '';
+    }
+    config.timezone = (document.getElementById('cfg-mh-tz')?.value || 'Europe/Moscow').trim() || 'Europe/Moscow';
   } else if (providerId === 'builtin.memory') {
     config.auto_cleanup_days = parseInt(document.getElementById('cfg-mem-cleanup')?.value || '30', 10);
     config.archive_days = parseInt(document.getElementById('cfg-mem-archive')?.value || '14', 10);
