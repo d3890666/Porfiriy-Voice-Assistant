@@ -1099,10 +1099,6 @@ class IntercomWatcher:
             backoff_state["last_reject_sc"] = 0.0
         backoff_state["last_face_seen_ts"] = now
 
-        cooldown = 9.0 if backoff_state["consec_rejects"] >= 3 else 4.0
-        if now - last_gemini_ts_ref[0] < cooldown:
-            return False
-
         sf_thr = float(cfg.get("intercom_sface_threshold") or 0.38)
         require_gemini = bool(cfg.get("intercom_require_gemini", True))
         sf_person = ""
@@ -1111,7 +1107,6 @@ class IntercomWatcher:
             face_112 = align_face_112_bgr(bgr, qualifying_kps, qualifying_box)
             sf_person, sf_score = await asyncio.to_thread(self.sface.match, face_112, self.target_person)
             if not require_gemini:
-                last_gemini_ts_ref[0] = now
                 if sf_score >= sf_thr:
                     logger.info(f"[INTERCOM] SFace MATCH: person={sf_person} cos={sf_score:.3f} >= {sf_thr:.2f} (Gemini bypassed)")
                     backoff_state["consec_rejects"] = 0
@@ -1132,19 +1127,19 @@ class IntercomWatcher:
                         photo_bytes=crop_jpg,
                     )
                     return True
-                backoff_state["consec_rejects"] = int(backoff_state["consec_rejects"]) + 1
-                backoff_state["last_reject_h"] = face_h_pct
-                backoff_state["last_reject_sc"] = face_sc
-                if self.debug_tg:
+                if self.debug_tg and (now - last_nm_ref[0]) >= 3.0:
+                    last_nm_ref[0] = now
                     logger.info(f"[INTERCOM] SFace reject: best={sf_person} cos={sf_score:.3f} < {sf_thr:.2f}")
                 return False
             if sf_score < max(0.20, sf_thr - 0.12):
-                last_gemini_ts_ref[0] = now
-                backoff_state["consec_rejects"] = int(backoff_state["consec_rejects"]) + 1
-                backoff_state["last_reject_h"] = face_h_pct
-                backoff_state["last_reject_sc"] = face_sc
-                logger.info(f"[INTERCOM] SFace pre-reject: best={sf_person} cos={sf_score:.3f} (skipping Gemini)")
+                if (now - last_nm_ref[0]) >= 3.0:
+                    last_nm_ref[0] = now
+                    logger.info(f"[INTERCOM] SFace pre-reject: best={sf_person} cos={sf_score:.3f} (skipping Gemini)")
                 return False
+
+        cooldown = 9.0 if backoff_state["consec_rejects"] >= 3 else 4.0
+        if now - last_gemini_ts_ref[0] < cooldown:
+            return False
 
         gemini_window[:] = [t for t in gemini_window if now - t < 60.0]
         if len(gemini_window) >= 10:
