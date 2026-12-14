@@ -56,7 +56,7 @@
 
 ---
 
-## Архитектура проекта (актуально на v0.0.303)
+## Архитектура проекта (актуально на v0.0.330)
 *   **Backend (`backend/main.py` + ядро)**: Home Assistant Add-on — WebSocket-сервер, OpenAI API Gateway, Telegram Bot Gateway и Ingress Web UI (`backend/web_server.py`, `backend/static/`).
     *   Ключевые модули: `config.py`, `db.py` (SQLite: `kv`, `dialogue_messages`, `scheduled_jobs`, FTS5-память, кэш `rich_results` 72ч), `device_manager.py`, `gemini_client.py`, `big_models.py`, `tool_executor.py`, `plugin_registry.py`, `prompt_builder.py`, `serper_search.py`, `text_formatter.py` (гибридный русский ITN чисел для Telegram и часов), `scheduler.py` (`SchedulerEngine` + HA-триггеры), `quiet_mode.py` (умный ночной тихий режим), `telegram_gateway.py` (reply-треды, пересланные голосовухи, команды), `tg_approvals.py`, `mcp_client.py` (Streamable HTTP), `phrase_manager.py` (кеш фраз + 10 не повторяющихся фраз раздумья `thinking`), `audio_utils.py` (вкл. мягкие `eos`/`timeout` биперы).
 *   **Встроенные плагины (`backend/plugins/`)**:
@@ -80,6 +80,15 @@
 *   **Нативное зрение Gemini Live и PTZ-камеры (`gemini_client.py`, `tool_executor.py`, `prompt_builder.py`)**: Кадры камер передаются напрямую в `FunctionResponse.parts` (`FunctionResponsePart` + `FunctionResponseBlob`, с fallback на `send_client_content`), чтобы Live-модель видела снимки без галлюцинаций. Для PTZ-камер действуют строгие антигаллюцинационные правила (`camera_image_received`, `previous_preset`, `available_presets`), разделение домашних камер и уличного домофона, поиск животных и полный обход пресетов по запросу.
 *   **Умный мониторинг домофона (`intercom_watcher.py`, `models/face_detection_yunet_2023mar.onnx`)**: Инструмент `intercom_watch` получает HLS-поток домофона через `ha_api.get_camera_stream_url` (`rtkey`), локально детектирует лица (YuNet ONNX `640×640`), отправляет на верификацию в Gemini Live и открывает дверь только при подтверждении. Включает режим отладки (кольцевой буфер `/data/intercom_debug/`) и отдельную нативную автоматизацию HA для авто-открытия по звонку.
 *   **Синхронизация Станции и защита от случайных нажатий в Web UI (`main.py`, `static/app.js`)**: При подключении Станции сервер автоматически отправляет полный `set_config` (восстанавливая настройки после ребута). В Web UI ползунки скрыты в свёрнутых `<details>`-аккордеонах (сохраняющих состояние между перерисовками), добавлены кнопки `−`/`+` и пакетное сохранение (`stageDeviceConfig` → «Применить»/«Отменить»), а карточка домофона перенесена во вкладку «Плагины».
+*   **Двухдомный кластер (`cluster_manager.py`, `plugins/multi_home.py`, `db.py` migration v2)**:
+    *   Два равноправных HA-аддона (`moscow` = `Primary`, `dacha` = `Standby`), связь по WireGuard на внешнем порту `:8000` (`/api/cluster/*` с `X-Porfiriy-Cluster-Token`); доступы к дачному HA хранятся в `/share/.porfiriy_infra_notes.json` (`dacha_ha`).
+    *   **Железные инварианты БД (`db.py`)**:
+        1. Любой новый ключ в `kv_store` **обязан** быть зарегистрирован в `KV_SCOPE_REGISTRY` (`shared` или `local`) или передавать явный `sync_scope` (иначе `ValueError`).
+        2. Заводские сиды (`_seed_defaults`) всегда используют `SEED_EPOCH = "1970-01-01T00:00:00+00:00"`, чтобы пустой свежий узел никогда не перетирал настроенного мастера; `users.voice_embedding` при синке обновляется строго через `COALESCE`.
+        3. Изоляция `local` vs `shared`: `playbook` в памяти, HA-задачи планировщика, `ha_tracker`, `keenetic`, `homelab` и сессии `telegram_userbot`/`max_userbot` — строго **`local`** (никогда не синхронизируются). Общие чаты, списки, заметки, факты, `users`, `shared`-провайдеры и `cluster_shared_brain_options` — **`shared`** по `sync_uuid` + LWW (`updated_at`) + soft-delete (`deleted_at`).
+        4. При несовместимом изменении формата синка поднимать `SYNC_PROTOCOL_VERSION` в `db.py` (защита от рассинхрона версий).
+        5. Делегирование `delegate_to_home` (`/api/cluster/delegate`) обязано работать строго через **Gemini Live API** (`GeminiProxyClient` с `system_prompt=...`, `ha_api=...`, `response_modalities=["AUDIO"]`, `manual_vad=True`) и с защитой от рекурсии (`allow_cluster_delegate=False`).
+        6. Деплой обновлений выполняется на **оба** узла (Москва + Дача; пути и команды в `/share/.porfiriy_infra_notes.json`).
 
 ## Особые правила общения с пользователем и процессом разработки
 *   **Никаких самовольных правок и деплоя**: НИКОГДА не редактировать код, не устанавливать сервисы и не деплоить, пока пользователь явно не попросит или не утвердит план (на вопросы, идеи и обсуждения сначала отвечать текстом и предлагать план).
@@ -114,6 +123,7 @@
 ---
 
 ## Последние ключевые релизы (полная история — в `CHANGELOG.md`)
+*   **`0.0.326–0.0.330`**: Двухдомный кластер (`Москва` + `Дача` по WireGuard): `builtin.multi_home`, дельта-синхронизация `shared`-данных (`sync_uuid` + LWW + tombstones), изоляция `local`-плейбуков и HA-задач, Active/Standby failover Telegram-бота, `delegate_to_home` через Gemini Live API, локация/координаты дома для промпта и Яндекс.Карт, мягкая блокировка Standby UI, `SYNC_PROTOCOL_VERSION` и горячие онлайн-бэкапы SQLite (`/api/backup/download`).
 *   **`0.0.283–0.0.303`**: Мультиязычная транскрипция (`ru-RU`/`en-US`), калибровка `ch2` Станции 2 (`pdm_gain=44`, `mic_gain=3.0`), нативное зрение Gemini Live (`FunctionResponse.parts`) + PTZ антигаллюцинации, `intercom_watch` (HLS + YuNet `640×640` + Gemini Live + отладка + HA-автоматизация по звонку), авто-синхронизация `set_config` при подключении Станции и реорганизация Web UI (аккордеоны, `−`/`+` степперы, пакетное сохранение, перенос домофона в Плагины).
 
 *   **`0.0.229`**: Wear OS `v1.0.2` (фикс тихого микрофона Pixel Watch 2: `AudioSource.MIC`, `AutomaticGainControl`, мягкий буст `2.5×`, порог тишины `-56 dBFS`, потокобезопасный `AtomicInteger`), подписанный релизный APK для OTA.
