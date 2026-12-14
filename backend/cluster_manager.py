@@ -519,10 +519,13 @@ class ClusterManager:
         )
         proxy = GeminiProxyClient(
             api_key=api_key,
-            model=model,
-            system_instruction=system_prompt,
+            system_prompt=system_prompt,
+            ha_api=self.ha_api,
             voice_name=options.get("voice_name", "Charon"),
+            model=model,
             enable_google_search=False,
+            response_modalities=["AUDIO"],
+            manual_vad=True,
         )
 
         output_parts: List[str] = []
