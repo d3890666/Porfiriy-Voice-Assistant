@@ -452,15 +452,18 @@ class GeminiProxyClient:
                 "and auto-stops. Supports action='start' (begin watching stop/route), 'extend' (continue watching for the next bus, "
                 "skipping the departing one), 'stop' (cancel), 'status'."
             ),
-            properties={
-                "action": _schema("STRING", "One of: 'start', 'extend', 'stop', 'status'."),
-                "stop": _schema("STRING", "Stop entity_id (sensor.*) or stop_name (required for 'start')."),
-                "route": _schema("STRING", "Route number (e.g. '683', '680', 'м3'). Optional."),
-                "lead_minutes": _schema("INTEGER", "Notify when arrival is <= N minutes away (default 4)."),
-                "duration_minutes": _schema("INTEGER", "Auto-stop timeout in minutes (default 40 for start, 30 for extend)."),
-                "allow_in_quiet": _schema("BOOLEAN", "Speak softly even during quiet hours (default true)."),
-            },
-            required=["action"],
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "action": types.Schema(type=types.Type.STRING, enum=["start", "extend", "stop", "status"], description="One of: 'start', 'extend', 'stop', 'status'."),
+                    "stop": types.Schema(type=types.Type.STRING, description="Stop entity_id (sensor.*) or stop_name (required for 'start')."),
+                    "route": types.Schema(type=types.Type.STRING, description="Route number (e.g. '683', '680', 'м3'). Optional."),
+                    "lead_minutes": types.Schema(type=types.Type.INTEGER, description="Notify when arrival is <= N minutes away (default 4)."),
+                    "duration_minutes": types.Schema(type=types.Type.INTEGER, description="Auto-stop timeout in minutes (default 40 for start, 30 for extend)."),
+                    "allow_in_quiet": types.Schema(type=types.Type.BOOLEAN, description="Speak softly even during quiet hours (default true)."),
+                },
+                required=["action"],
+            ),
         )
 
         base_decls = [
