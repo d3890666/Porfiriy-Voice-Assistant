@@ -1298,7 +1298,7 @@ class TelegramBotGateway:
                                             and (
                                                 (call.name == "yandex_maps_find_place" and res.get("card_sent_in_same_chat") and len(text_in) <= 75)
                                                 or (call.name == "web_search" and res.get("card_sent_in_same_chat"))
-                                                or (call.name in ("compare_prices", "cian_search", "cian_card") and (res.get("card_sent_in_same_chat") or res.get("sent_to_telegram")))
+                                                or (call.name in ("compare_prices", "cian_search", "cian_card", "digest_run", "homelab_diagnose_internet") and (res.get("card_sent_in_same_chat") or res.get("sent_to_telegram")))
                                             )
                                         ):
                                             sent_to_same_chat = True
