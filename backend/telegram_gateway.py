@@ -207,7 +207,7 @@ class TelegramBotGateway:
                             cb = upd.get("callback_query")
                             if isinstance(cb, dict):
                                 cb_data = str(cb.get("data") or "")
-                                if cb_data.startswith(("menu:", "sched:")):
+                                if cb_data.startswith(("menu:", "sched:", "cluster:", "quiet:")):
                                     asyncio.create_task(self._handle_menu_callback(bot_token, cb))
                                 elif cb_data.startswith("act:"):
                                     asyncio.create_task(action_manager.handle_callback(bot_token, cb, ha_api=self.ha_api))
@@ -284,7 +284,7 @@ class TelegramBotGateway:
         # Если жилец сейчас в другом доме (и пир онлайн), пересылаем сообщение напрямую туда
         if not from_peer:
             raw_txt = (msg.get("text") or "").strip()
-            is_global_cmd = raw_txt.startswith(("/start", "/menu", "/jobs", "/schedule", "/memory", "/status"))
+            is_global_cmd = raw_txt.startswith(("/start", "/menu", "/home", "/digest", "/quiet", "/homelab", "/backup", "/jobs", "/schedule", "/memory", "/status"))
             if not is_global_cmd:
                 try:
                     from cluster_manager import cluster_manager_singleton
@@ -326,6 +326,11 @@ class TelegramBotGateway:
         """Регистрирует нативную кнопку Меню и список команд в Telegram."""
         commands = [
             {"command": "menu", "description": "📋 Главное меню Порфирия"},
+            {"command": "home", "description": "🏠 Дома и кластер (Москва / Дача)"},
+            {"command": "digest", "description": "📰 Дайджест (TG + Почта + MAX)"},
+            {"command": "quiet", "description": "🌙 Тихий режим (Вкл / Выкл / Авто)"},
+            {"command": "homelab", "description": "🛠️ Диагностика (Homelab)"},
+            {"command": "backup", "description": "💾 Бэкап базы данных (.db.gz)"},
             {"command": "jobs", "description": "⏰ Планировщик и радары"},
             {"command": "memory", "description": "🧠 Память и списки"},
             {"command": "status", "description": "📊 Статус системы и колонок"},
@@ -422,9 +427,22 @@ class TelegramBotGateway:
         )
         kb = {
             "inline_keyboard": [
-                [{"text": "⏰ Планировщик и радары", "callback_data": "menu:jobs"}],
-                [{"text": "🧠 Память и списки", "callback_data": "menu:memory"}],
-                [{"text": "📊 Статус системы и колонок", "callback_data": "menu:status"}],
+                [
+                    {"text": "🏠 Дома и кластер", "callback_data": "menu:cluster"},
+                    {"text": "📊 Статус", "callback_data": "menu:status"},
+                ],
+                [
+                    {"text": "⏰ Планировщик", "callback_data": "menu:jobs"},
+                    {"text": "🧠 Память и списки", "callback_data": "menu:memory"},
+                ],
+                [
+                    {"text": "📰 Дайджест", "callback_data": "menu:digest"},
+                    {"text": "🌙 Тихий режим", "callback_data": "menu:quiet"},
+                ],
+                [
+                    {"text": "🛠️ Диагностика", "callback_data": "menu:homelab"},
+                    {"text": "💾 Бэкап БД", "callback_data": "menu:backup"},
+                ],
                 [{"text": "✖️ Скрыть", "callback_data": "menu:close"}],
             ]
         }
@@ -630,6 +648,156 @@ class TelegramBotGateway:
         }
         return "\n".join(lines), kb
 
+    @staticmethod
+    def _render_cluster_menu() -> Tuple[str, Dict[str, Any]]:
+        from cluster_manager import cluster_manager_singleton
+        snap = cluster_manager_singleton.get_status_snapshot()
+        peer_s = "🟢 на связи" if snap["peer_online"] else ("🔴 не на связи" if snap["peer_configured"] else "не настроен")
+        homes = snap.get("user_homes") or {}
+        lines = [
+            "🏠 <b>Дома и кластер</b>\n",
+            f"• Текущий сервер: <b>{_html.escape(snap['site_title'])}</b> (<code>{snap['active_role']}</code>)",
+            f"• Второй дом ({_html.escape(snap['peer_site_title'])}): {peer_s}",
+        ]
+        if snap.get("last_sync_at"):
+            lines.append(f"• Последний синк: <code>{_html.escape(str(snap['last_sync_at'])[:19])}</code>")
+        lines.append("\n<b>Где сейчас жильцы (для Telegram):</b>")
+        for u in db_singleton.list_users(active_only=True):
+            uh = (homes.get(u["id"]) or {}).get("site_id") or snap["site_id"]
+            h_title = snap["site_title"] if uh == snap["site_id"] else snap["peer_site_title"]
+            lines.append(f"• {_html.escape(u['name'])}: <b>{_html.escape(h_title)}</b>")
+        kb = {
+            "inline_keyboard": [
+                [
+                    {"text": f"🏠 Я в {snap['site_title']}", "callback_data": f"cluster:me:{snap['site_id']}"},
+                    {"text": f"🏡 Я на {snap['peer_site_title']}", "callback_data": f"cluster:me:{snap['peer_site_id']}"},
+                ],
+                [
+                    {"text": f"👨‍👩‍👧 Все в {snap['site_title']}", "callback_data": f"cluster:all:{snap['site_id']}"},
+                    {"text": f"👨‍👩‍👧 Все на {snap['peer_site_title']}", "callback_data": f"cluster:all:{snap['peer_site_id']}"},
+                ],
+                [{"text": "🔄 Синхронизировать сейчас", "callback_data": "cluster:sync"}],
+                [
+                    {"text": "⬅️ Меню", "callback_data": "menu:home"},
+                    {"text": "✖️ Скрыть", "callback_data": "menu:close"},
+                ],
+            ]
+        }
+        return "\n".join(lines), kb
+
+    def _render_quiet_menu(self) -> Tuple[str, Dict[str, Any]]:
+        from quiet_mode import quiet_mode_singleton
+        opts = self.options_callback() or {}
+        active = bool(quiet_mode_singleton.is_active(opts))
+        force = str(opts.get("quiet_mode_force") or "auto").lower()
+        mode_lbl = {"on": "🌙 Принудительно ВКЛ", "off": "☀️ Принудительно ВЫКЛ"}.get(force, "🤖 Авто по расписанию")
+        lines = [
+            "🌙 <b>Ночной тихий режим</b>\n",
+            f"• Сейчас: <b>{'АКТИВЕН' if active else 'НЕАКТИВЕН'}</b>",
+            f"• Режим: <b>{mode_lbl}</b>",
+            f"• Окно: <code>{_html.escape(str(opts.get('quiet_mode_start', '23:00')))} – {_html.escape(str(opts.get('quiet_mode_end', '08:00')))}</code>",
+        ]
+        kb = {
+            "inline_keyboard": [
+                [
+                    {"text": "🌙 Вкл", "callback_data": "quiet:set:on"},
+                    {"text": "☀️ Выкл", "callback_data": "quiet:set:off"},
+                    {"text": "🤖 Авто", "callback_data": "quiet:set:auto"},
+                ],
+                [
+                    {"text": "⬅️ Меню", "callback_data": "menu:home"},
+                    {"text": "✖️ Скрыть", "callback_data": "menu:close"},
+                ],
+            ]
+        }
+        return "\n".join(lines), kb
+
+    async def _send_tg_document(
+        self,
+        session: aiohttp.ClientSession,
+        bot_token: str,
+        chat_id: str,
+        file_path: str,
+        caption: str = "",
+    ) -> bool:
+        import os as _os
+        form = aiohttp.FormData()
+        form.add_field("chat_id", str(chat_id))
+        if caption:
+            form.add_field("caption", caption[:1000])
+        with open(file_path, "rb") as f:
+            form.add_field("document", f.read(), filename=_os.path.basename(file_path), content_type="application/gzip")
+        async with session.post(
+            f"https://api.telegram.org/bot{bot_token}/sendDocument",
+            data=form,
+            timeout=aiohttp.ClientTimeout(total=30),
+        ) as resp:
+            return resp.status == 200
+
+    async def _run_backup_command(self, session: Optional[aiohttp.ClientSession], bot_token: str, chat_id: str) -> None:
+        own_sess = session is None
+        sess = session or aiohttp.ClientSession()
+        try:
+            gz_path = db_singleton.create_backup(keep_last=7)
+            ok = await self._send_tg_document(sess, bot_token, chat_id, gz_path, caption="💾 Горячий бэкап БД Порфирия")
+            if not ok:
+                await self._send_tg_text(sess, bot_token, chat_id, "Не удалось отправить файл бэкапа в Telegram.")
+        except Exception as e:
+            await self._send_tg_text(sess, bot_token, chat_id, f"Ошибка создания бэкапа: {e}")
+        finally:
+            if own_sess:
+                await sess.close()
+
+    async def _run_digest_command(self, session: Optional[aiohttp.ClientSession], bot_token: str, chat_id: str, speaker_id: Optional[str]) -> None:
+        own_sess = session is None
+        sess = session or aiohttp.ClientSession()
+        try:
+            from plugin_registry import plugin_registry_singleton
+            res = await plugin_registry_singleton.execute_tool(
+                "digest_run",
+                {"hours_back": 24},
+                {
+                    "db": db_singleton,
+                    "ha_api": self.ha_api,
+                    "options": self.options_callback(),
+                    "speaker_user_id": speaker_id or "denis",
+                    "device_mac": f"tg_{chat_id}",
+                },
+            )
+            if not (isinstance(res, dict) and (res.get("sent_to_telegram") or res.get("card_sent_in_same_chat"))):
+                summary = (res.get("summary") or res.get("message") or res.get("error") or "Дайджест выполнен.") if isinstance(res, dict) else str(res)
+                await self._send_tg_text(sess, bot_token, chat_id, summary)
+        except Exception as e:
+            await self._send_tg_text(sess, bot_token, chat_id, f"Ошибка дайджеста: {e}")
+        finally:
+            if own_sess:
+                await sess.close()
+
+    async def _run_homelab_command(self, session: Optional[aiohttp.ClientSession], bot_token: str, chat_id: str, speaker_id: Optional[str]) -> None:
+        own_sess = session is None
+        sess = session or aiohttp.ClientSession()
+        try:
+            from plugin_registry import plugin_registry_singleton
+            res = await plugin_registry_singleton.execute_tool(
+                "homelab_status",
+                {},
+                {
+                    "db": db_singleton,
+                    "ha_api": self.ha_api,
+                    "device_manager": self.device_manager,
+                    "options": self.options_callback(),
+                    "speaker_user_id": speaker_id or "denis",
+                    "device_mac": f"tg_{chat_id}",
+                },
+            )
+            summary = (res.get("summary") or json.dumps(res, ensure_ascii=False, indent=2)[:3500]) if isinstance(res, dict) else str(res)
+            await self._send_tg_text(sess, bot_token, chat_id, f"🛠️ Диагностика Homelab:\n\n{summary}")
+        except Exception as e:
+            await self._send_tg_text(sess, bot_token, chat_id, f"Ошибка диагностики: {e}")
+        finally:
+            if own_sess:
+                await sess.close()
+
     def _render_status_menu(self) -> Tuple[str, Dict[str, Any]]:
         ver = get_addon_version()
         devs = self.device_manager.get_all_devices() if self.device_manager else []
@@ -643,6 +811,13 @@ class TelegramBotGateway:
             f"📊 <b>Статус Порфирия v{_html.escape(ver)}</b>\n",
             f"🔊 Колонок онлайн: <b>{len(online_devs)} / {len(devs)}</b>",
         ]
+        try:
+            from cluster_manager import cluster_manager_singleton
+            snap = cluster_manager_singleton.get_status_snapshot()
+            peer_s = "🟢 на связи" if snap["peer_online"] else ("🔴 офлайн" if snap["peer_configured"] else "автономный")
+            lines.insert(1, f"🏠 Дом: <b>{_html.escape(snap['site_title'])}</b> ({snap['active_role']}) • { _html.escape(snap['peer_site_title']) }: {peer_s}")
+        except Exception:
+            pass
         for d in devs[:8]:
             mark = "🟢" if d.get("online") else "⚪"
             lines.append(f"   {mark} {_html.escape(str(d.get('name') or d.get('mac')))}")
@@ -656,6 +831,156 @@ class TelegramBotGateway:
             ]]
         }
         return "\n".join(lines), kb
+
+    @staticmethod
+    def _render_cluster_menu() -> Tuple[str, Dict[str, Any]]:
+        from cluster_manager import cluster_manager_singleton
+        snap = cluster_manager_singleton.get_status_snapshot()
+        peer_s = "🟢 на связи" if snap["peer_online"] else ("🔴 не на связи" if snap["peer_configured"] else "не настроен")
+        homes = snap.get("user_homes") or {}
+        lines = [
+            "🏠 <b>Дома и кластер</b>\n",
+            f"• Текущий сервер: <b>{_html.escape(snap['site_title'])}</b> (<code>{snap['active_role']}</code>)",
+            f"• Второй дом ({_html.escape(snap['peer_site_title'])}): {peer_s}",
+        ]
+        if snap.get("last_sync_at"):
+            lines.append(f"• Последний синк: <code>{_html.escape(str(snap['last_sync_at'])[:19])}</code>")
+        lines.append("\n<b>Где сейчас жильцы (для Telegram):</b>")
+        for u in db_singleton.list_users(active_only=True):
+            uh = (homes.get(u["id"]) or {}).get("site_id") or snap["site_id"]
+            h_title = snap["site_title"] if uh == snap["site_id"] else snap["peer_site_title"]
+            lines.append(f"• {_html.escape(u['name'])}: <b>{_html.escape(h_title)}</b>")
+        kb = {
+            "inline_keyboard": [
+                [
+                    {"text": f"🏠 Я в {snap['site_title']}", "callback_data": f"cluster:me:{snap['site_id']}"},
+                    {"text": f"🏡 Я на {snap['peer_site_title']}", "callback_data": f"cluster:me:{snap['peer_site_id']}"},
+                ],
+                [
+                    {"text": f"👨‍👩‍👧 Все в {snap['site_title']}", "callback_data": f"cluster:all:{snap['site_id']}"},
+                    {"text": f"👨‍👩‍👧 Все на {snap['peer_site_title']}", "callback_data": f"cluster:all:{snap['peer_site_id']}"},
+                ],
+                [{"text": "🔄 Синхронизировать сейчас", "callback_data": "cluster:sync"}],
+                [
+                    {"text": "⬅️ Меню", "callback_data": "menu:home"},
+                    {"text": "✖️ Скрыть", "callback_data": "menu:close"},
+                ],
+            ]
+        }
+        return "\n".join(lines), kb
+
+    def _render_quiet_menu(self) -> Tuple[str, Dict[str, Any]]:
+        from quiet_mode import quiet_mode_singleton
+        opts = self.options_callback() or {}
+        active = bool(quiet_mode_singleton.is_active(opts))
+        force = str(opts.get("quiet_mode_force") or "auto").lower()
+        mode_lbl = {"on": "🌙 Принудительно ВКЛ", "off": "☀️ Принудительно ВЫКЛ"}.get(force, "🤖 Авто по расписанию")
+        lines = [
+            "🌙 <b>Ночной тихий режим</b>\n",
+            f"• Сейчас: <b>{'АКТИВЕН' if active else 'НЕАКТИВЕН'}</b>",
+            f"• Режим: <b>{mode_lbl}</b>",
+            f"• Окно: <code>{_html.escape(str(opts.get('quiet_mode_start', '23:00')))} – {_html.escape(str(opts.get('quiet_mode_end', '08:00')))}</code>",
+        ]
+        kb = {
+            "inline_keyboard": [
+                [
+                    {"text": "🌙 Вкл", "callback_data": "quiet:set:on"},
+                    {"text": "☀️ Выкл", "callback_data": "quiet:set:off"},
+                    {"text": "🤖 Авто", "callback_data": "quiet:set:auto"},
+                ],
+                [
+                    {"text": "⬅️ Меню", "callback_data": "menu:home"},
+                    {"text": "✖️ Скрыть", "callback_data": "menu:close"},
+                ],
+            ]
+        }
+        return "\n".join(lines), kb
+
+    async def _send_tg_document(
+        self,
+        session: aiohttp.ClientSession,
+        bot_token: str,
+        chat_id: str,
+        file_path: str,
+        caption: str = "",
+    ) -> bool:
+        import os as _os
+        form = aiohttp.FormData()
+        form.add_field("chat_id", str(chat_id))
+        if caption:
+            form.add_field("caption", caption[:1000])
+        with open(file_path, "rb") as f:
+            form.add_field("document", f.read(), filename=_os.path.basename(file_path), content_type="application/gzip")
+        async with session.post(
+            f"https://api.telegram.org/bot{bot_token}/sendDocument",
+            data=form,
+            timeout=aiohttp.ClientTimeout(total=30),
+        ) as resp:
+            return resp.status == 200
+
+    async def _run_backup_command(self, session: Optional[aiohttp.ClientSession], bot_token: str, chat_id: str) -> None:
+        own_sess = session is None
+        sess = session or aiohttp.ClientSession()
+        try:
+            gz_path = db_singleton.create_backup(keep_last=7)
+            ok = await self._send_tg_document(sess, bot_token, chat_id, gz_path, caption="💾 Горячий бэкап БД Порфирия")
+            if not ok:
+                await self._send_tg_text(sess, bot_token, chat_id, "Не удалось отправить файл бэкапа в Telegram.")
+        except Exception as e:
+            await self._send_tg_text(sess, bot_token, chat_id, f"Ошибка создания бэкапа: {e}")
+        finally:
+            if own_sess:
+                await sess.close()
+
+    async def _run_digest_command(self, session: Optional[aiohttp.ClientSession], bot_token: str, chat_id: str, speaker_id: Optional[str]) -> None:
+        own_sess = session is None
+        sess = session or aiohttp.ClientSession()
+        try:
+            from plugin_registry import plugin_registry_singleton
+            res = await plugin_registry_singleton.execute_tool(
+                "digest_run",
+                {"hours_back": 24},
+                {
+                    "db": db_singleton,
+                    "ha_api": self.ha_api,
+                    "options": self.options_callback(),
+                    "speaker_user_id": speaker_id or "denis",
+                    "device_mac": f"tg_{chat_id}",
+                },
+            )
+            if not (isinstance(res, dict) and (res.get("sent_to_telegram") or res.get("card_sent_in_same_chat"))):
+                summary = (res.get("summary") or res.get("message") or res.get("error") or "Дайджест выполнен.") if isinstance(res, dict) else str(res)
+                await self._send_tg_text(sess, bot_token, chat_id, summary)
+        except Exception as e:
+            await self._send_tg_text(sess, bot_token, chat_id, f"Ошибка дайджеста: {e}")
+        finally:
+            if own_sess:
+                await sess.close()
+
+    async def _run_homelab_command(self, session: Optional[aiohttp.ClientSession], bot_token: str, chat_id: str, speaker_id: Optional[str]) -> None:
+        own_sess = session is None
+        sess = session or aiohttp.ClientSession()
+        try:
+            from plugin_registry import plugin_registry_singleton
+            res = await plugin_registry_singleton.execute_tool(
+                "homelab_status",
+                {},
+                {
+                    "db": db_singleton,
+                    "ha_api": self.ha_api,
+                    "device_manager": self.device_manager,
+                    "options": self.options_callback(),
+                    "speaker_user_id": speaker_id or "denis",
+                    "device_mac": f"tg_{chat_id}",
+                },
+            )
+            summary = (res.get("summary") or json.dumps(res, ensure_ascii=False, indent=2)[:3500]) if isinstance(res, dict) else str(res)
+            await self._send_tg_text(sess, bot_token, chat_id, f"🛠️ Диагностика Homelab:\n\n{summary}")
+        except Exception as e:
+            await self._send_tg_text(sess, bot_token, chat_id, f"Ошибка диагностики: {e}")
+        finally:
+            if own_sess:
+                await sess.close()
 
     async def _handle_menu_callback(self, bot_token: str, cb: Dict[str, Any]) -> None:
         cb_id = str(cb.get("id") or "")
@@ -686,6 +1011,59 @@ class TelegramBotGateway:
                     view = "memory"
                 elif data == "menu:status":
                     view = "status"
+                elif data == "menu:cluster":
+                    view = "cluster"
+                elif data == "menu:quiet":
+                    view = "quiet"
+                elif data == "menu:digest":
+                    await self._answer_callback(session, bot_token, cb_id, "📰 Собираю дайджест...")
+                    cb_id = ""
+                    from_tg = str((cb.get("from") or {}).get("id") or "").strip()
+                    _, smap = self.get_allowed_chats(db_singleton)
+                    sp_id = (smap.get(from_tg) or {}).get("user_id")
+                    asyncio.create_task(self._run_digest_command(None, bot_token, chat_id, sp_id))
+                    return
+                elif data == "menu:homelab":
+                    await self._answer_callback(session, bot_token, cb_id, "🛠️ Проверяю Homelab...")
+                    cb_id = ""
+                    from_tg = str((cb.get("from") or {}).get("id") or "").strip()
+                    _, smap = self.get_allowed_chats(db_singleton)
+                    sp_id = (smap.get(from_tg) or {}).get("user_id")
+                    asyncio.create_task(self._run_homelab_command(None, bot_token, chat_id, sp_id))
+                    return
+                elif data == "menu:backup":
+                    await self._answer_callback(session, bot_token, cb_id, "💾 Готовлю бэкап БД...")
+                    cb_id = ""
+                    asyncio.create_task(self._run_backup_command(None, bot_token, chat_id))
+                    return
+                elif data.startswith("cluster:me:") or data.startswith("cluster:all:"):
+                    from cluster_manager import cluster_manager_singleton
+                    parts = data.split(":", 2)
+                    scope_mode, target_site = parts[1], parts[2]
+                    if scope_mode == "all":
+                        uids = [u["id"] for u in db_singleton.list_users(active_only=True)]
+                    else:
+                        from_tg = str((cb.get("from") or {}).get("id") or "").strip()
+                        _, smap = self.get_allowed_chats(db_singleton)
+                        sp_id = (smap.get(from_tg) or {}).get("user_id")
+                        uids = [sp_id] if sp_id else [u["id"] for u in db_singleton.list_users(active_only=True)]
+                    cluster_manager_singleton.set_user_active_home(uids, target_site, source="tg_menu")
+                    toast_txt = f"Дом переключён: {target_site}"
+                    view = "cluster"
+                elif data == "cluster:sync":
+                    from cluster_manager import cluster_manager_singleton
+                    await self._answer_callback(session, bot_token, cb_id, "🔄 Синхронизирую...")
+                    cb_id = ""
+                    res = await cluster_manager_singleton.sync_with_peer()
+                    toast_txt = "Синхронизация OK" if res.get("status") == "ok" else f"Статус: {res.get('status')}"
+                    view = "cluster"
+                elif data.startswith("quiet:set:"):
+                    mode_val = data.split(":", 2)[2]
+                    if mode_val in ("on", "off", "auto"):
+                        from config import save_options
+                        save_options({"quiet_mode_force": mode_val})
+                        toast_txt = f"Тихий режим: {mode_val}"
+                    view = "quiet"
                 elif data.startswith("sched:view:"):
                     detail_jid = data.split(":", 2)[2]
                     view = "job_detail"
@@ -744,6 +1122,10 @@ class TelegramBotGateway:
                     txt, kb = self._render_memory_menu()
                 elif view == "status":
                     txt, kb = self._render_status_menu()
+                elif view == "cluster":
+                    txt, kb = self._render_cluster_menu()
+                elif view == "quiet":
+                    txt, kb = self._render_quiet_menu()
                 elif view == "job_detail":
                     txt, kb = self._render_job_detail(detail_jid)
                 else:
@@ -1136,6 +1518,26 @@ class TelegramBotGateway:
                     if cmd == "/status":
                         txt, kb = self._render_status_menu()
                         await self._send_or_edit_html(http_sess, bot_token, chat_id, txt, reply_markup=kb)
+                        return
+                    if cmd == "/home":
+                        txt, kb = self._render_cluster_menu()
+                        await self._send_or_edit_html(http_sess, bot_token, chat_id, txt, reply_markup=kb)
+                        return
+                    if cmd == "/quiet":
+                        txt, kb = self._render_quiet_menu()
+                        await self._send_or_edit_html(http_sess, bot_token, chat_id, txt, reply_markup=kb)
+                        return
+                    if cmd == "/digest":
+                        await self._send_tg_text(http_sess, bot_token, chat_id, "📰 Собираю дайджест...")
+                        await self._run_digest_command(http_sess, bot_token, chat_id, speaker_id)
+                        return
+                    if cmd == "/homelab":
+                        await self._send_tg_text(http_sess, bot_token, chat_id, "🛠️ Проверяю Homelab...")
+                        await self._run_homelab_command(http_sess, bot_token, chat_id, speaker_id)
+                        return
+                    if cmd == "/backup":
+                        await self._send_tg_text(http_sess, bot_token, chat_id, "💾 Создаю горячий бэкап БД...")
+                        await self._run_backup_command(http_sess, bot_token, chat_id)
                         return
                 await self._send_chat_action(http_sess, bot_token, chat_id, "typing")
 
