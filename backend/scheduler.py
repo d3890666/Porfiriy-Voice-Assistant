@@ -1175,20 +1175,29 @@ class SchedulerEngine:
                 try:
                     try:
                         from phrase_manager import phrase_manager_singleton
+                        from audio_utils import compute_response_voice_gain
                     except ImportError:
                         from .phrase_manager import phrase_manager_singleton
+                        from .audio_utils import compute_response_voice_gain
                     pcm = await phrase_manager_singleton.synthesize_text(voice_text, opts)
-                    if pcm and in_quiet and allow_in_quiet:
-                        pcm = _scale_pcm16(pcm, 0.35)
                     if pcm:
                         chunk_size = 4096
                         for mac, ws in targets:
                             try:
-                                for i in range(0, len(pcm), chunk_size):
-                                    await ws.send(pcm[i : i + chunk_size])
+                                dev_cfg = (
+                                    self.device_manager.get_device_config(mac)
+                                    if hasattr(self.device_manager, "get_device_config")
+                                    else (getattr(self.device_manager, "devices", {}) or {}).get(mac, {})
+                                )
+                                gain = compute_response_voice_gain(-28.0, dev_cfg, opts, in_quiet)
+                                if in_quiet and allow_in_quiet and gain <= 0.0:
+                                    gain = min(0.12, float((dev_cfg or {}).get("speaker_volume") or 0.12))
+                                dev_pcm = _scale_pcm16(pcm, gain) if gain < 0.99 else pcm
+                                for i in range(0, len(dev_pcm), chunk_size):
+                                    await ws.send(dev_pcm[i : i + chunk_size])
                                     await asyncio.sleep(0.04)
                                 await ws.send(json.dumps({"type": "turn_complete"}))
-                                logger.info(f"[SCHEDULER] Delivered voice notification for job {job['id']} to {mac}")
+                                logger.info(f"[SCHEDULER] Delivered voice notification for job {job['id']} to {mac} (gain={gain:.2f})")
                             except Exception as e_ws:
                                 logger.warning(f"[SCHEDULER] Failed to send voice to {mac}: {e_ws}")
                 except Exception as e_syn:
