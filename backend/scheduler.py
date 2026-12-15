@@ -920,6 +920,9 @@ class SchedulerEngine:
                 lead_minutes = max(1, min(30, int(state.get("lead_minutes") or args.get("lead_minutes") or 4)))
                 expires_at = str(state.get("expires_at") or "").strip()
                 now_utc = datetime.datetime.now(datetime.timezone.utc)
+                if not expires_at:
+                    expires_at = (now_utc + datetime.timedelta(minutes=30)).replace(microsecond=0).isoformat()
+                    state["expires_at"] = expires_at
                 if expires_at:
                     try:
                         exp_dt = datetime.datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
@@ -975,7 +978,7 @@ class SchedulerEngine:
                         "message_voice": voice_text,
                         "next_state": state,
                         "summary": f"Оповещение: {route_label} через {mins} мин",
-                        "done": True,
+                        "done": False,
                     }
 
                 return {
@@ -1233,7 +1236,7 @@ class SchedulerEngine:
         stop: str = "",
         route: str = "",
         lead_minutes: int = 4,
-        duration_minutes: int = 40,
+        duration_minutes: int = 30,
         allow_in_quiet: bool = True,
         owner_user_id: Optional[str] = None,
     ) -> Dict[str, Any]:
@@ -1303,7 +1306,7 @@ class SchedulerEngine:
             if not stop_q:
                 return {"status": "error", "error": "Укажите остановку (stop: entity_id или название)."}
             lead_m = max(1, min(30, int(lead_minutes or 4)))
-            dur_m = max(5, min(180, int(duration_minutes or 40)))
+            dur_m = max(5, min(180, int(duration_minutes or 30)))
 
             for j in bus_jobs:
                 if not j.get("enabled"):

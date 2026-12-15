@@ -511,7 +511,7 @@ class ToolExecutor:
                     stop=str(args.get("stop") or ""),
                     route=str(args.get("route") or ""),
                     lead_minutes=int(args.get("lead_minutes") or 4),
-                    duration_minutes=int(args.get("duration_minutes") or (30 if str(args.get("action") or "").lower() == "extend" else 40)),
+                    duration_minutes=int(args.get("duration_minutes") or 30),
                     allow_in_quiet=bool(args.get("allow_in_quiet", True)),
                     owner_user_id=owner,
                 )

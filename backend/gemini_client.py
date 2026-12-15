@@ -448,8 +448,8 @@ class GeminiProxyClient:
             name="bus_watch",
             description=(
                 "Universal on-demand Moscow public transport arrival watcher (moscow_transport). "
-                "Polls any stop every minute without daily recurrence, announces when the requested route is <= lead_minutes away, "
-                "and auto-stops. Supports action='start' (begin watching stop/route), 'extend' (continue watching for the next bus, "
+                "Polls any stop every minute without daily recurrence, announces each approaching bus of the requested route when it is <= lead_minutes away, "
+                "and continues tracking subsequent buses until stopped by the user or auto-stop timeout (default 30 min) expires. Supports action='start' (begin watching stop/route), 'extend' (continue watching for the next bus, "
                 "skipping the departing one), 'stop' (cancel), 'status'."
             ),
             parameters=types.Schema(
@@ -459,7 +459,7 @@ class GeminiProxyClient:
                     "stop": types.Schema(type=types.Type.STRING, description="Stop entity_id (sensor.*) or stop_name (required for 'start')."),
                     "route": types.Schema(type=types.Type.STRING, description="Route number (e.g. '683', '680', 'м3'). Optional."),
                     "lead_minutes": types.Schema(type=types.Type.INTEGER, description="Notify when arrival is <= N minutes away (default 4)."),
-                    "duration_minutes": types.Schema(type=types.Type.INTEGER, description="Auto-stop timeout in minutes (default 40 for start, 30 for extend)."),
+                    "duration_minutes": types.Schema(type=types.Type.INTEGER, description="Auto-stop timeout in minutes (default 30)."),
                     "allow_in_quiet": types.Schema(type=types.Type.BOOLEAN, description="Speak softly even during quiet hours (default true)."),
                 },
                 required=["action"],
