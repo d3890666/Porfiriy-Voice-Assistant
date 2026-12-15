@@ -592,8 +592,10 @@ async def handle_client(websocket):
                                             device_manager.set_device_state(client_mac, "speaking")
                                             await websocket.send(json.dumps({"type": "speaking"}))
                                         
-                                        # Масштабируем звук на сервере согласно настроенной громкости колонки
-                                        speaker_vol = float(device_manager.get_device_config(client_mac).get("speaker_volume", 0.5))
+                                        # Масштабируем звук на сервере согласно настроенной громкости колонки и тихому режиму
+                                        _esp_cfg = device_manager.get_device_config(client_mac)
+                                        _esp_quiet = quiet_mode_singleton.is_active(options)
+                                        speaker_vol = compute_response_voice_gain(-28.0, _esp_cfg, options, _esp_quiet)
                                         pcm_audio = scale_pcm16(part.inline_data.data, speaker_vol)
                                         audio_logger.debug(f"Sending {len(pcm_audio)} bytes audio chunk from Gemini to WS Client (scaled to {speaker_vol*100:.0f}%)")
                                     
@@ -643,8 +645,11 @@ async def handle_client(websocket):
                                         session_state["external_audio_chunks"] = []
                                         # Шлем легкий earcon на само устройство о завершении
                                         try:
-                                            speaker_vol = float(dev_cfg.get("speaker_volume", 0.5))
-                                            await websocket.send(scale_pcm16(SUCCESS_CHIME, speaker_vol))
+                                            _esp_q = quiet_mode_singleton.is_active(options)
+                                            _esp_base = compute_response_voice_gain(-28.0, dev_cfg, options, _esp_q)
+                                            _esp_chime = compute_earcon_volume(_esp_base, dev_cfg, options, _esp_q)
+                                            if _esp_chime > 0.0:
+                                                await websocket.send(scale_pcm16(SUCCESS_CHIME, _esp_chime))
                                         except Exception:
                                             pass
 
@@ -680,17 +685,20 @@ async def handle_client(websocket):
                                 await websocket.send(json.dumps({"type": "thinking"}))
                                 tool_logger.info(f"RAW Tool Call from Gemini: {response.tool_call}")
                                 function_responses = []
-                                speaker_vol = float(device_manager.get_device_config(client_mac).get("speaker_volume", 0.5))
+                                _esp_cfg_t = device_manager.get_device_config(client_mac)
+                                _esp_q_t = quiet_mode_singleton.is_active(options)
+                                speaker_vol = compute_response_voice_gain(-28.0, _esp_cfg_t, options, _esp_q_t)
+                                chime_vol_t = compute_earcon_volume(speaker_vol, _esp_cfg_t, options, _esp_q_t)
 
                                 async def _esp_tool_feedback(kind: str, has_data: bool):
                                     if kind == "error":
                                         phrase = phrase_manager.get_phrase("device_error")
                                         if phrase:
                                             await phrase_manager.play_phrase(websocket, phrase, volume=speaker_vol)
-                                        else:
-                                            await websocket.send(scale_pcm16(ERROR_CHIME, speaker_vol))
-                                    elif not has_data:
-                                        await websocket.send(scale_pcm16(SUCCESS_CHIME, speaker_vol))
+                                        elif chime_vol_t > 0.0:
+                                            await websocket.send(scale_pcm16(ERROR_CHIME, chime_vol_t))
+                                    elif not has_data and chime_vol_t > 0.0:
+                                        await websocket.send(scale_pcm16(SUCCESS_CHIME, chime_vol_t))
 
                                 for fc in response.tool_call.function_calls:
                                     safe_result = await tool_executor.execute(
@@ -892,7 +900,7 @@ async def handle_pc_streamer(websocket, client_mac: str, reg_data: dict):
                     streamer_state = "speaking"
                     device_manager.set_device_state(client_mac, "speaking")
                     current_cfg = device_manager.get_device_config(client_mac)
-                    active_vol = float(current_cfg.get("speaker_volume", 0.5))
+                    active_vol = compute_response_voice_gain(-28.0, current_cfg, options, quiet_mode_singleton.is_active(options))
                     active_out_mode = current_cfg.get("audio_output_mode", "stream")
                     for part in response.server_content.model_turn.parts:
                         if part.inline_data and part.inline_data.data:
@@ -907,10 +915,14 @@ async def handle_pc_streamer(websocket, client_mac: str, reg_data: dict):
                     logger.info(f"[STREAMER] RAW Tool Call from Gemini: {response.tool_call}")
                     function_responses = []
                     current_cfg = device_manager.get_device_config(client_mac)
-                    active_vol = float(current_cfg.get("speaker_volume", 0.5))
+                    _st_q = quiet_mode_singleton.is_active(options)
+                    _st_base = compute_response_voice_gain(-28.0, current_cfg, options, _st_q)
+                    active_vol = compute_earcon_volume(_st_base, current_cfg, options, _st_q)
 
                     async def _streamer_tool_feedback(kind: str, has_data: bool):
                         try:
+                            if active_vol <= 0.0:
+                                return
                             if kind == "error":
                                 await websocket.send(scale_pcm16(ERROR_CHIME, active_vol))
                             elif not has_data:
@@ -1006,8 +1018,11 @@ async def handle_pc_streamer(websocket, client_mac: str, reg_data: dict):
                 })
                 # Сигнал готовности на стример
                 try:
-                    active_vol = float(current_cfg.get("speaker_volume", 0.5))
-                    await websocket.send(scale_pcm16(SUCCESS_CHIME, active_vol))
+                    _st_q2 = quiet_mode_singleton.is_active(options)
+                    _st_base2 = compute_response_voice_gain(-28.0, current_cfg, options, _st_q2)
+                    active_vol = compute_earcon_volume(_st_base2, current_cfg, options, _st_q2)
+                    if active_vol > 0.0:
+                        await websocket.send(scale_pcm16(SUCCESS_CHIME, active_vol))
                 except Exception:
                     pass
             except Exception as e:
@@ -1024,8 +1039,12 @@ async def handle_pc_streamer(websocket, client_mac: str, reg_data: dict):
         except Exception:
             pass
         try:
-            speaker_vol = float(device_manager.get_device_config(client_mac).get("speaker_volume", 0.5))
-            await websocket.send(scale_pcm16(SUCCESS_CHIME, speaker_vol))
+            _fw_cfg = device_manager.get_device_config(client_mac)
+            _fw_q = quiet_mode_singleton.is_active(options)
+            _fw_base = compute_ambient_gain(None, _fw_cfg, options, _fw_q)
+            _fw_vol = compute_earcon_volume(_fw_base, _fw_cfg, options, _fw_q)
+            if _fw_vol > 0.0:
+                await websocket.send(scale_pcm16(SUCCESS_CHIME, _fw_vol))
         except Exception:
             pass
         gemini_audio_buf.clear()
@@ -1120,8 +1139,11 @@ async def handle_pc_streamer(websocket, client_mac: str, reg_data: dict):
                         device_manager.update_ww_score(client_mac, 0.0, peak_score=0.0, rms_dbfs=rms)
                         # Отправляем звуковой сигнал chime клиенту
                         try:
-                            speaker_vol = float(device_manager.get_device_config(client_mac).get("speaker_volume", 0.5))
-                            await websocket.send(scale_pcm16(SUCCESS_CHIME, speaker_vol))
+                            _ww_q = quiet_mode_singleton.is_active(options)
+                            _ww_base = compute_ambient_gain(None, dev_cfg, options, _ww_q)
+                            _ww_vol = compute_earcon_volume(_ww_base, dev_cfg, options, _ww_q)
+                            if _ww_vol > 0.0:
+                                await websocket.send(scale_pcm16(SUCCESS_CHIME, _ww_vol))
                         except Exception:
                             pass
                         gemini_audio_buf.clear()

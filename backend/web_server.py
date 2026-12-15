@@ -8,7 +8,7 @@ import aiohttp
 from aiohttp import web
 from typing import Optional, Dict, Any, Callable, List, Tuple
 
-from audio_utils import get_earcon_pcm, get_earcon_wav, list_earcon_presets
+from audio_utils import get_earcon_pcm, get_earcon_wav, list_earcon_presets, compute_ambient_gain, compute_earcon_volume
 from config import CANONICAL_PROMPTS, get_addon_version
 
 logger = logging.getLogger("web_server")
@@ -1344,13 +1344,24 @@ class WebServer:
         dev = self.device_manager.get_device(mac)
         if not dev:
             return web.json_response({"success": False, "error": "Device not found"}, status=404)
+        opts = self.options_callback() if self.options_callback else {}
+        dev_cfg = self.device_manager.get_device_config(mac)
+        try:
+            from quiet_mode import quiet_mode_singleton
+            quiet_active = quiet_mode_singleton.is_active(opts)
+        except Exception:
+            quiet_active = False
+        base_gain = compute_ambient_gain(None, dev_cfg, opts, quiet_active)
+        vol = compute_earcon_volume(base_gain, dev_cfg, opts, quiet_active)
+        if vol <= 0.0:
+            vol = max(0.05, min(0.15, float((dev_cfg or {}).get("speaker_volume") or 0.15)))
         ws = self.device_manager.active_sockets.get(mac)
         if ws and not getattr(ws, "closed", False):
-            pcm = get_earcon_pcm(category, preset, sample_rate=24000, volume=1.0)
+            pcm = get_earcon_pcm(category, preset, sample_rate=24000, volume=vol)
             if pcm:
                 await ws.send(pcm)
                 return web.json_response({"success": True, "via": "ws"})
-        ok = await self.openai_service.play_earcon_ssh(dev, category, preset)
+        ok = await self.openai_service.play_earcon_ssh(dev, category, preset, volume=vol)
         return web.json_response({"success": ok, "via": "ssh"})
 
     def _resolve_station_ssh(self, mac: str):

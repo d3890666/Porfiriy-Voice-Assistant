@@ -6,7 +6,7 @@ import asyncio
 from typing import Dict, Any, Optional, List, Tuple
 from aiohttp import web
 
-from audio_utils import get_earcon_pcm, pcm16_to_wav, scale_pcm16
+from audio_utils import get_earcon_pcm, pcm16_to_wav, scale_pcm16, compute_ambient_gain, compute_earcon_volume, compute_response_voice_gain
 from config import DEFAULT_GEMINI_MODEL, get_active_api_key
 from fast_commands import handle_direct_playback_command, handle_direct_volume_command
 from net_utils import extract_client_ip, get_device_ip
@@ -68,11 +68,23 @@ class OpenAIService:
         self.dialogue_history: Dict[str, Dict[str, Any]] = {}
         self._active_playback_tasks: Dict[str, asyncio.Task] = {}
 
-    async def play_earcon_ssh(self, dev: Dict[str, Any], category: str, preset: str) -> bool:
+    async def play_earcon_ssh(self, dev: Dict[str, Any], category: str, preset: str, volume: Optional[float] = None) -> bool:
         """Короткое воспроизведение 24 кГц PCM earcon (щелчок / тудун) на Яндекс Станции через SSH aplay."""
         if not HAS_ASYNCSSH or not isinstance(dev, dict):
             return False
-        pcm = get_earcon_pcm(category, preset, sample_rate=24000, volume=1.0)
+        if volume is None:
+            opts = self.options_callback() if self.options_callback else {}
+            dev_cfg = dev.get("config", {})
+            try:
+                from quiet_mode import quiet_mode_singleton
+                quiet_active = quiet_mode_singleton.is_active(opts)
+            except Exception:
+                quiet_active = False
+            base_gain = compute_ambient_gain(None, dev_cfg, opts, quiet_active)
+            volume = compute_earcon_volume(base_gain, dev_cfg, opts, quiet_active)
+            if volume <= 0.0:
+                return True
+        pcm = get_earcon_pcm(category, preset, sample_rate=24000, volume=volume)
         if not pcm:
             return False
         cfg = dev.get("config", {})
@@ -391,7 +403,12 @@ class OpenAIService:
                                 earcon_cat = "smarthome"
                                 earcon_preset = options.get("earcon_smarthome_preset", "marimba_tudun")
                             if earcon_cat and earcon_preset:
-                                earcon_pcm = get_earcon_pcm(earcon_cat, earcon_preset, sample_rate=24000, volume=1.0)
+                                try:
+                                    _es = float(options.get("earcon_volume_scale", 0.70))
+                                except (TypeError, ValueError):
+                                    _es = 0.70
+                                _es = max(0.0, min(1.5, _es))
+                                earcon_pcm = get_earcon_pcm(earcon_cat, earcon_preset, sample_rate=24000, volume=_es)
                                 if earcon_pcm:
                                     pcm_chunks.append(earcon_pcm)
                                     await on_audio_chunk(earcon_pcm)
@@ -542,7 +559,12 @@ class OpenAIService:
         first_chunk = True
         audio_queue: asyncio.Queue = asyncio.Queue()
         stream_state = {"failed": False, "total_bytes": 0}
-        vol = float(dev_cfg.get("speaker_volume", 1.0))
+        try:
+            from quiet_mode import quiet_mode_singleton
+            _q_act = quiet_mode_singleton.is_active(options)
+        except Exception:
+            _q_act = False
+        vol = compute_response_voice_gain(-28.0, dev_cfg, options, _q_act)
 
         async def _ssh_writer_loop():
             """Фоновая запись PCM-чанков в SSH stdin aplay без блокировки цикла чтения Gemini Live."""
@@ -552,10 +574,10 @@ class OpenAIService:
                     item = await audio_queue.get()
                     if item is None:
                         break
-                    if ssh_proc is None:
+                    if ssh_proc is None or vol <= 0.0:
                         continue
                     try:
-                        chunk_out = scale_pcm16(item, max(0.1, vol)) if (0.0 < vol < 0.99) else item
+                        chunk_out = scale_pcm16(item, vol) if vol < 0.99 else item
                         ssh_proc.stdin.write(chunk_out)
                         await ssh_proc.stdin.drain()
                     except Exception as stream_err:

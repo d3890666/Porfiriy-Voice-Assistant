@@ -867,7 +867,29 @@ class SchedulerEngine:
                 if self.device_manager and mac:
                     ws = self.device_manager.active_sockets.get(mac)
                     if ws and not getattr(ws, "closed", False):
-                        chime = get_earcon_pcm("smarthome", "apple_homepod", sample_rate=24000, volume=1.0)
+                        opts = self.options_callback() if self.options_callback else {}
+                        try:
+                            try:
+                                from quiet_mode import quiet_mode_singleton
+                            except ImportError:
+                                from .quiet_mode import quiet_mode_singleton
+                            in_quiet = _is_in_quiet_hours(job.get("quiet_hours") or "") or quiet_mode_singleton.is_active(opts)
+                        except Exception:
+                            in_quiet = _is_in_quiet_hours(job.get("quiet_hours") or "")
+                        try:
+                            from audio_utils import compute_response_voice_gain, compute_earcon_volume
+                        except ImportError:
+                            from .audio_utils import compute_response_voice_gain, compute_earcon_volume
+                        dev_cfg = (
+                            self.device_manager.get_device_config(mac)
+                            if hasattr(self.device_manager, "get_device_config")
+                            else (getattr(self.device_manager, "devices", {}) or {}).get(mac, {})
+                        )
+                        base_gain = compute_response_voice_gain(-28.0, dev_cfg, opts, in_quiet)
+                        chime_vol = compute_earcon_volume(base_gain, dev_cfg, opts, in_quiet)
+                        if chime_vol <= 0.0:
+                            chime_vol = min(0.12, float((dev_cfg or {}).get("speaker_volume") or 0.12))
+                        chime = get_earcon_pcm("smarthome", "apple_homepod", sample_rate=24000, volume=chime_vol)
                         if chime:
                             for _ in range(3):
                                 await ws.send(chime)
