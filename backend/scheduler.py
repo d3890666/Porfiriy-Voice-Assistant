@@ -1249,6 +1249,7 @@ class SchedulerEngine:
                     continue
                 self.db.upsert_scheduled_job(
                     job_id=j["id"],
+                    job_type=j.get("job_type") or "interval:direct_tool",
                     title=j["title"],
                     owner_user_id=j.get("owner_user_id"),
                     trigger=j["trigger"],
@@ -1281,6 +1282,7 @@ class SchedulerEngine:
                 if str(st.get("stop") or args.get("stop") or "") == stop_q and str(st.get("route") or args.get("route") or "") == route_q:
                     self.db.upsert_scheduled_job(
                         job_id=j["id"],
+                        job_type=j.get("job_type") or "interval:direct_tool",
                         title=j["title"],
                         owner_user_id=j.get("owner_user_id"),
                         trigger=j["trigger"],
@@ -1338,6 +1340,7 @@ class SchedulerEngine:
             }
             self.db.upsert_scheduled_job(
                 job_id=job["id"],
+                job_type=job.get("job_type") or "interval:direct_tool",
                 title=job["title"],
                 owner_user_id=job.get("owner_user_id"),
                 trigger=job["trigger"],
@@ -1410,6 +1413,7 @@ class SchedulerEngine:
             })
             self.db.upsert_scheduled_job(
                 job_id=job["id"],
+                job_type=job.get("job_type") or "interval:direct_tool",
                 title=job["title"],
                 owner_user_id=job.get("owner_user_id"),
                 trigger=job["trigger"],
