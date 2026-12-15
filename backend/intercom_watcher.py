@@ -528,6 +528,9 @@ class IntercomWatcher:
             "near_misses": 0,
             "max_face_pct": 0.0,
             "max_yunet_score": 0.0,
+            "sface_checks": 0,
+            "max_sface_cos": 0.0,
+            "last_sface": "",
             "gemini_checks": 0,
             "stream_source": "",
             "stream_errors": 0,
@@ -632,6 +635,9 @@ class IntercomWatcher:
             "near_misses": 0,
             "max_face_pct": 0.0,
             "max_yunet_score": 0.0,
+            "sface_checks": 0,
+            "max_sface_cos": 0.0,
+            "last_sface": "",
             "gemini_checks": 0,
             "stream_source": "",
             "stream_errors": 0,
@@ -1003,7 +1009,7 @@ class IntercomWatcher:
                     ha_api,
                     f"🐛 [INTERCOM ИТОГ] Таймаут: кадров={self.stats['frames']} ({self.stats['stream_source'] or '-'}), "
                     f"макс.лицо={self.stats['max_face_pct']:.1f}% (YuNet {self.stats['max_yunet_score']:.2f}), "
-                    f"near-miss={self.stats['near_misses']}, проверок Gemini={self.stats['gemini_checks']}",
+                    f"near-miss={self.stats['near_misses']}, SFace={self.stats.get('sface_checks', 0)} (max={self.stats.get('max_sface_cos', 0.0):.2f}), проверок Gemini={self.stats['gemini_checks']}",
                 )
             else:
                 await self._send_tg_notice(ha_api, "⏱ Ожидание у домофона завершено (таймер истёк).")
@@ -1107,8 +1113,13 @@ class IntercomWatcher:
         if self.sface.ready and self.sface.ref_count > 0:
             face_112 = align_face_112_bgr(bgr, qualifying_kps, qualifying_box)
             sf_person, sf_score = await asyncio.to_thread(self.sface.match, face_112, self.target_person)
+            self.stats["sface_checks"] = int(self.stats.get("sface_checks", 0)) + 1
+            if sf_score > float(self.stats.get("max_sface_cos", 0.0)):
+                self.stats["max_sface_cos"] = round(sf_score, 3)
+            self.stats["last_sface"] = f"{sf_person or '?'} {sf_score:.2f}"
             if not require_gemini:
                 if sf_score >= sf_thr:
+                    self.stats["last_event"] = f"SFace match {sf_person} cos={sf_score:.2f}"
                     logger.info(f"[INTERCOM] SFace MATCH: person={sf_person} cos={sf_score:.3f} >= {sf_thr:.2f} (Gemini bypassed)")
                     backoff_state["consec_rejects"] = 0
                     crop_bgr = enhance_face_crop_bgr(bgr, qualifying_box)
@@ -1128,11 +1139,13 @@ class IntercomWatcher:
                         photo_bytes=crop_jpg,
                     )
                     return True
+                self.stats["last_event"] = f"SFace reject {sf_person} cos={sf_score:.2f}"
                 if self.debug_tg and (now - last_nm_ref[0]) >= 3.0:
                     last_nm_ref[0] = now
                     logger.info(f"[INTERCOM] SFace reject: best={sf_person} cos={sf_score:.3f} < {sf_thr:.2f}")
                 return False
             if sf_score < max(0.20, sf_thr - 0.12):
+                self.stats["last_event"] = f"SFace pre-reject {sf_person} cos={sf_score:.2f}"
                 if (now - last_nm_ref[0]) >= 3.0:
                     last_nm_ref[0] = now
                     logger.info(f"[INTERCOM] SFace pre-reject: best={sf_person} cos={sf_score:.3f} (skipping Gemini)")

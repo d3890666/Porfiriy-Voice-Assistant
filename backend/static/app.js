@@ -6089,7 +6089,7 @@ async function refreshIntercomStatus() {
     }
     if (stats) {
       const s = d.stats || {};
-      stats.textContent = `YuNet=${d.yunet_ready ? 'OK' : 'OFF'} (${s.stream_source || '-'}) | кадров=${s.frames || 0} | лиц=${s.faces_detected || 0} (near=${s.near_misses || 0}, max=${s.max_face_pct || 0}%) | Gemini=${s.gemini_checks || 0} | ${s.last_event || '-'}`;
+      stats.textContent = `YuNet=${d.yunet_ready ? 'OK' : 'OFF'} | SFace=${d.sface_ready ? `OK(${d.sface_refs || 0})` : 'OFF'} (${s.sface_checks || 0}, max=${Number(s.max_sface_cos || 0).toFixed(2)}${s.last_sface ? `, ${s.last_sface}` : ''}) | ${s.stream_source || '-'} | кадров=${s.frames || 0} | лиц=${s.faces_detected || 0} (near=${s.near_misses || 0}, max=${s.max_face_pct || 0}%) | Gemini=${s.gemini_checks || 0} | ${s.last_event || '-'}`;
     }
     const c = d.config;
     if (c && !document.activeElement?.id?.startsWith('iw-')) {
