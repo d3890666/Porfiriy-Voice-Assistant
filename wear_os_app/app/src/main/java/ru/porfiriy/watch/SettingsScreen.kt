@@ -21,10 +21,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Watch
 import androidx.compose.runtime.Composable
@@ -63,6 +67,8 @@ private enum class EditField {
     BACKUP_URL,
     API_KEY,
     DEVICE_NAME,
+    ADD_SERVER_NAME,
+    RENAME_SERVER_NAME,
 }
 
 @Composable
@@ -72,6 +78,10 @@ fun SettingsScreen(
     isProbing: Boolean,
     hasUpdate: Boolean,
     targetVersion: String,
+    onCycleServer: () -> Unit,
+    onAddServer: (String) -> Unit,
+    onRenameServer: (String) -> Unit,
+    onDeleteServer: () -> Unit,
     onUpdatePrimaryUrl: (String) -> Unit,
     onUpdateBackupUrl: (String) -> Unit,
     onUpdateApiKey: (String) -> Unit,
@@ -96,6 +106,8 @@ fun SettingsScreen(
             EditField.BACKUP_URL -> onUpdateBackupUrl(value)
             EditField.API_KEY -> onUpdateApiKey(value)
             EditField.DEVICE_NAME -> onUpdateDeviceName(value)
+            EditField.ADD_SERVER_NAME -> onAddServer(value)
+            EditField.RENAME_SERVER_NAME -> onRenameServer(value)
             null -> {}
         }
         activeField = null
@@ -184,6 +196,33 @@ fun SettingsScreen(
             }
 
             item {
+                val activeIdx = settings.servers.indexOfFirst { it.id == settings.activeServer.id }.coerceAtLeast(0)
+                Chip(
+                    onClick = onCycleServer,
+                    label = {
+                        Text(
+                            "Сервер: ${settings.activeServer.name}",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    secondaryLabel = {
+                        Text(
+                            if (settings.servers.size > 1) {
+                                "Нажми для смены (${activeIdx + 1}/${settings.servers.size})"
+                            } else {
+                                "Единственный профиль"
+                            },
+                            maxLines = 1,
+                        )
+                    },
+                    icon = { Icon(Icons.Rounded.SwapHoriz, contentDescription = null) },
+                    colors = ChipDefaults.primaryChipColors(backgroundColor = Color(0xFF0F766E)),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            item {
                 Chip(
                     onClick = {
                         launchTextPrompt(EditField.PRIMARY_URL, "Основной ws:// адрес", settings.primaryUrl)
@@ -250,6 +289,44 @@ fun SettingsScreen(
                     colors = ChipDefaults.secondaryChipColors(backgroundColor = Color(0xFF111827)),
                     modifier = Modifier.fillMaxWidth(),
                 )
+            }
+
+            item {
+                Chip(
+                    onClick = {
+                        launchTextPrompt(EditField.ADD_SERVER_NAME, "Имя нового сервера", "")
+                    },
+                    label = { Text("+ Добавить сервер", maxLines = 1) },
+                    icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+                    colors = ChipDefaults.secondaryChipColors(backgroundColor = Color(0xFF1E293B)),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            item {
+                Chip(
+                    onClick = {
+                        launchTextPrompt(EditField.RENAME_SERVER_NAME, "Новое имя сервера", settings.activeServer.name)
+                    },
+                    label = { Text("Переименовать сервер", maxLines = 1) },
+                    secondaryLabel = { Text(settings.activeServer.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    icon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
+                    colors = ChipDefaults.secondaryChipColors(backgroundColor = Color(0xFF111827)),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            if (settings.servers.size > 1) {
+                item {
+                    Chip(
+                        onClick = onDeleteServer,
+                        label = { Text("Удалить сервер", maxLines = 1) },
+                        secondaryLabel = { Text(settings.activeServer.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        icon = { Icon(Icons.Rounded.Delete, contentDescription = null) },
+                        colors = ChipDefaults.secondaryChipColors(backgroundColor = Color(0xFF7F1D1D)),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
 
             item {
