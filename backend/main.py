@@ -3519,6 +3519,11 @@ async def main():
         options_callback=get_options,
     )
     asyncio.create_task(scheduler_singleton.start())
+    try:
+        from intercom_watcher import intercom_watcher_singleton
+        asyncio.create_task(intercom_watcher_singleton.restore_if_active(ha_api_singleton, get_options()))
+    except Exception as e_ic_res:
+        logger.warning(f"Failed to restore IntercomWatcher: {e_ic_res}")
     telegram_gateway = TelegramBotGateway(ha_api_singleton, tool_executor, get_options, device_manager=device_manager)
     asyncio.create_task(telegram_gateway.start())
     try:

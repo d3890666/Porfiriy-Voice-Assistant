@@ -599,8 +599,65 @@ class IntercomWatcher:
         self._task = None
         self.state = "idle"
         self.stats["last_event"] = reason
+        if reason != "restarted":
+            self._clear_persisted_state()
         logger.info(f"[INTERCOM] Watcher stopped ({reason})")
         return self.get_status()
+
+    def _save_persisted_state(self) -> None:
+        try:
+            from db import db_singleton
+            db_singleton.set_kv(
+                "intercom_active_watch",
+                {
+                    "expires_at": self.expires_at,
+                    "delay_until": self.delay_until,
+                    "target_person": self.target_person,
+                    "dry_run": self.dry_run,
+                    "debug_tg": self.debug_tg,
+                    "notify_target": self.notify_target,
+                },
+            )
+        except Exception as e:
+            logger.warning(f"[INTERCOM] Failed to persist active watch: {e}")
+
+    def _clear_persisted_state(self) -> None:
+        try:
+            from db import db_singleton
+            db_singleton.set_kv("intercom_active_watch", None)
+        except Exception:
+            pass
+
+    async def restore_if_active(self, ha_api, options: Dict[str, Any]) -> bool:
+        try:
+            from db import db_singleton
+            saved = db_singleton.get_kv("intercom_active_watch")
+        except Exception:
+            return False
+        if not isinstance(saved, dict):
+            return False
+        now = time.time()
+        exp = float(saved.get("expires_at") or 0.0)
+        del_u = float(saved.get("delay_until") or 0.0)
+        if exp <= now + 10.0:
+            self._clear_persisted_state()
+            return False
+        rem_delay = max(0.0, del_u - now)
+        rem_dur_m = max(1.0, (exp - max(now, del_u)) / 60.0)
+        await self.start(
+            ha_api,
+            options,
+            duration_minutes=rem_dur_m,
+            delay_seconds=rem_delay,
+            target_person=str(saved.get("target_person") or ""),
+            dry_run=saved.get("dry_run"),
+            debug_tg=saved.get("debug_tg"),
+            notify_target=str(saved.get("notify_target") or "denis"),
+        )
+        self.expires_at = exp
+        self._save_persisted_state()
+        logger.info(f"[INTERCOM] Restored active watch after restart (rem={int(exp - now)}s)")
+        return True
 
     async def start(
         self,
@@ -646,6 +703,7 @@ class IntercomWatcher:
         self.state = "waiting_delay" if del_s > 0 else "watching"
 
         self._task = asyncio.create_task(self._run_loop(ha_api, options, cfg))
+        self._save_persisted_state()
         logger.info(
             f"[INTERCOM] Started: cam={cfg['intercom_camera_entity']} sw={cfg['intercom_switch_entity']} "
             f"dur={dur_m}m delay={del_s}s dry_run={self.dry_run} debug_tg={self.debug_tg}"
@@ -948,6 +1006,7 @@ class IntercomWatcher:
                         if opened:
                             logger.info("[INTERCOM] Watcher stopped (opened)")
                             self.state = "idle"
+                            self._clear_persisted_state()
                             return
 
                     if self._ffmpeg_proc:
@@ -999,10 +1058,12 @@ class IntercomWatcher:
                             if opened:
                                 logger.info("[INTERCOM] Watcher stopped (opened)")
                                 self.state = "idle"
+                                self._clear_persisted_state()
                                 return
                     await asyncio.sleep(2.0)
 
             self.state = "idle"
+            self._clear_persisted_state()
             self.stats["last_event"] = "timeout"
             if self.debug_tg:
                 await self._send_tg_notice(
