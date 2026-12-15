@@ -1099,8 +1099,9 @@ class IntercomWatcher:
             backoff_state["last_reject_sc"] = 0.0
         backoff_state["last_face_seen_ts"] = now
 
-        sf_thr = float(cfg.get("intercom_sface_threshold") or 0.38)
-        require_gemini = bool(cfg.get("intercom_require_gemini", True))
+        active_cfg = self._active_cfg or options or {}
+        sf_thr = float(active_cfg.get("intercom_sface_threshold") or 0.38)
+        require_gemini = bool(active_cfg.get("intercom_require_gemini", True))
         sf_person = ""
         sf_score = 0.0
         if self.sface.ready and self.sface.ref_count > 0:
