@@ -499,7 +499,13 @@ class ToolExecutor:
                     from scheduler import scheduler_singleton
                 except ImportError:
                     from .scheduler import scheduler_singleton
-                owner = (ctx.get("speaker_user_id") if isinstance(ctx, dict) else None) or None
+                spk = (turn_state or {}).get("speaker") or {}
+                caller_mac = (dev or {}).get("mac", "")
+                owner = (
+                    spk.get("user_id")
+                    or (caller_mac[3:] if caller_mac.startswith("tg_") and len(caller_mac) > 3 else None)
+                    or None
+                )
                 return await scheduler_singleton.manage_bus_watch(
                     action=str(args.get("action") or "status"),
                     stop=str(args.get("stop") or ""),

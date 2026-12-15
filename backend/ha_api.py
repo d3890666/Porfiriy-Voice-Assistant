@@ -244,7 +244,8 @@ class HomeAssistantAPI:
             if isinstance(ws_res, dict) and "error" in ws_res:
                 err_msg = str(ws_res.get("error", ""))
                 # Если сервис на самом деле не поддерживает response, откатываемся к обычному вызову
-                if "does not support response" in err_msg.lower():
+                err_low = err_msg.lower()
+                if "does not support response" in err_low or "does not return response" in err_low or "return_response=true" in err_low:
                     normal_res = await self.call_service(domain, service, service_data)
                     return {"status": "success", "has_response_data": False, "result": normal_res}
                 if "at least one of" in err_msg.lower() or "targetkey.entity_id" in err_msg.lower():
