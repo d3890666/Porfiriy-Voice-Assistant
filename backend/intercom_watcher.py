@@ -514,6 +514,8 @@ class IntercomWatcher:
         self.detector = YuNetFaceDetector()
         self.sface = SFaceRecognizer()
         self._task: Optional[asyncio.Task] = None
+        self._gemini_task: Optional[asyncio.Task] = None
+        self._gemini_opened: bool = False
         self.state: str = "idle"  # idle | waiting_delay | watching
         self.started_at: float = 0.0
         self.expires_at: float = 0.0
@@ -582,6 +584,16 @@ class IntercomWatcher:
         return res
 
     async def stop(self, reason: str = "stopped") -> Dict[str, Any]:
+        if self._gemini_task and not self._gemini_task.done():
+            self._gemini_task.cancel()
+            try:
+                await self._gemini_task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                pass
+        self._gemini_task = None
+        self._gemini_opened = False
         if self._ffmpeg_proc and self._ffmpeg_proc.returncode is None:
             try:
                 self._ffmpeg_proc.kill()
@@ -956,6 +968,17 @@ class IntercomWatcher:
                 "last_reject_h": 0.0,
                 "last_reject_sc": 0.0,
             }
+            self._gemini_opened = False
+            best_cand: Dict[str, Any] = {
+                "ts": 0.0, "score": -1.0, "bgr": None, "box": None, "face_h": 0.0, "face_sc": 0.0,
+            }
+
+            async def _read_latest_frame(stdout, nbytes: int, timeout: float = 10.0) -> bytes:
+                raw_f = await asyncio.wait_for(stdout.readexactly(nbytes), timeout=timeout)
+                buf = getattr(stdout, "_buffer", None)
+                while buf is not None and len(buf) >= nbytes:
+                    raw_f = await stdout.readexactly(nbytes)
+                return raw_f
 
             while time.time() < self.expires_at:
                 stream_url = None
@@ -986,11 +1009,15 @@ class IntercomWatcher:
                     )
                     got_frame_in_stream = False
                     while time.time() < self.expires_at:
+                        if self._gemini_opened:
+                            if self._gemini_task and not self._gemini_task.done():
+                                self._gemini_task.cancel()
+                            logger.info("[INTERCOM] Watcher stopped (opened)")
+                            self.state = "idle"
+                            self._clear_persisted_state()
+                            return
                         try:
-                            raw = await asyncio.wait_for(
-                                self._ffmpeg_proc.stdout.readexactly(frame_bytes_len),
-                                timeout=10.0,
-                            )
+                            raw = await _read_latest_frame(self._ffmpeg_proc.stdout, frame_bytes_len, timeout=10.0)
                             got_frame_in_stream = True
                             hls_failures = 0
                         except Exception:
@@ -1003,12 +1030,14 @@ class IntercomWatcher:
                         opened = await self._process_frame(
                             bgr, ha_api, options, sw_eid, min_face_pct, yunet_thr, min_conf,
                             gemini_window, last_gemini_ts_ref, last_nm_ref, prev_gray_ref,
-                            backoff_state,
+                            backoff_state, best_cand=best_cand,
                         )
                         last_gemini_ts = last_gemini_ts_ref[0]
                         last_nearmiss_ts = last_nm_ref[0]
                         prev_gray = prev_gray_ref[0]
-                        if opened:
+                        if opened or self._gemini_opened:
+                            if self._gemini_task and not self._gemini_task.done():
+                                self._gemini_task.cancel()
                             logger.info("[INTERCOM] Watcher stopped (opened)")
                             self.state = "idle"
                             self._clear_persisted_state()
@@ -1100,6 +1129,7 @@ class IntercomWatcher:
         last_nm_ref: List[float],
         prev_gray_ref: List[Optional[np.ndarray]],
         backoff_state: Dict[str, float],
+        best_cand: Optional[Dict[str, Any]] = None,
     ) -> bool:
         self.stats["frames"] += 1
         qualifying_box = None
@@ -1221,6 +1251,31 @@ class IntercomWatcher:
         if now - last_gemini_ts_ref[0] < cooldown:
             return False
 
+        if self._gemini_task and not self._gemini_task.done():
+            return False
+
+        if best_cand is not None:
+            if best_cand["ts"] == 0.0:
+                best_cand.update({
+                    "ts": now, "score": sf_score, "bgr": bgr.copy(),
+                    "box": qualifying_box, "face_h": face_h_pct, "face_sc": face_sc,
+                })
+                return False
+            if (sf_score > best_cand["score"]) or (sf_score == best_cand["score"] and face_h_pct > best_cand["face_h"]):
+                best_cand.update({
+                    "score": sf_score, "bgr": bgr.copy(),
+                    "box": qualifying_box, "face_h": face_h_pct, "face_sc": face_sc,
+                })
+            if now - best_cand["ts"] < 0.5:
+                return False
+            cand_bgr = best_cand["bgr"]
+            cand_box = best_cand["box"]
+            cand_face_h = best_cand["face_h"]
+            cand_face_sc = best_cand["face_sc"]
+            best_cand.update({"ts": 0.0, "score": -1.0, "bgr": None, "box": None, "face_h": 0.0, "face_sc": 0.0})
+        else:
+            cand_bgr, cand_box, cand_face_h, cand_face_sc = bgr.copy(), qualifying_box, face_h_pct, face_sc
+
         gemini_window[:] = [t for t in gemini_window if now - t < 60.0]
         if len(gemini_window) >= 10:
             return False
@@ -1229,48 +1284,52 @@ class IntercomWatcher:
         gemini_window.append(now)
         self.stats["gemini_checks"] += 1
 
-        parsed, crop_jpg = await self._verify_with_gemini(bgr, qualifying_box, options)
-        matched = bool(parsed.get("matched", False))
-        person = str(parsed.get("person") or "").strip()
-        try:
-            conf = float(parsed.get("confidence") or 0.0)
-        except Exception:
-            conf = 0.0
-        reason = str(parsed.get("reason") or "").strip()
-        self.stats["last_event"] = f"face={face_h_pct:.1f}% matched={matched} person={person} conf={conf:.2f}"
-        logger.info(f"[INTERCOM] Gemini verify: {self.stats['last_event']} reason={reason}")
+        async def _bg_gemini_verify(c_bgr, c_box, c_h, c_sc):
+            try:
+                parsed, crop_jpg = await self._verify_with_gemini(c_bgr, c_box, options)
+                matched = bool(parsed.get("matched", False))
+                person = str(parsed.get("person") or "").strip()
+                try:
+                    conf = float(parsed.get("confidence") or 0.0)
+                except Exception:
+                    conf = 0.0
+                reason = str(parsed.get("reason") or "").strip()
+                self.stats["last_event"] = f"face={c_h:.1f}% matched={matched} person={person} conf={conf:.2f}"
+                logger.info(f"[INTERCOM] Gemini verify: {self.stats['last_event']} reason={reason}")
+                if matched and conf >= min_conf:
+                    backoff_state["consec_rejects"] = 0
+                    if self.dry_run:
+                        await self._send_tg_notice(
+                            ha_api,
+                            f"🧪 [DRY RUN] Узнал {person or 'жильца'} у домофона ({int(conf * 100)}%, лицо {c_h:.1f}%), дверь НЕ открывал.\n{reason}",
+                            photo_bytes=crop_jpg,
+                        )
+                        return
+                    await ha_api.call_service("switch", "turn_on", {"entity_id": sw_eid})
+                    self._gemini_opened = True
+                    logger.info(f"[INTERCOM] OPENED {sw_eid} for {person or 'жильца'} (conf={conf:.2f}, face={c_h:.1f}%)")
+                    await self._send_tg_notice(
+                        ha_api,
+                        f"🔓 Узнал {person or 'жильца'} у домофона ({int(conf * 100)}%), открыл дверь!\n{reason}",
+                        photo_bytes=crop_jpg,
+                    )
+                    return
+                backoff_state["consec_rejects"] = int(backoff_state["consec_rejects"]) + 1
+                backoff_state["last_reject_h"] = c_h
+                backoff_state["last_reject_sc"] = c_sc
+                if self.debug_tg:
+                    _save_debug_jpeg(crop_jpg, f"gemini_m{int(matched)}_c{int(conf * 100)}")
+                    await self._send_tg_notice(
+                        ha_api,
+                        f"🐛 [DEBUG] Лицо {c_h:.1f}% (YuNet {c_box[4]:.2f})\nmatched={matched}, person={person or '-'}, conf={conf:.2f}\n{reason}",
+                        photo_bytes=crop_jpg,
+                    )
+            except asyncio.CancelledError:
+                pass
+            except Exception as e_bg:
+                logger.warning(f"[INTERCOM] Background Gemini verify error: {e_bg}")
 
-        if matched and conf >= min_conf:
-            backoff_state["consec_rejects"] = 0
-            if self.dry_run:
-                await self._send_tg_notice(
-                    ha_api,
-                    f"🧪 [DRY RUN] Узнал {person or 'жильца'} у домофона ({int(conf * 100)}%, лицо {face_h_pct:.1f}%), дверь НЕ открывал.\n{reason}",
-                    photo_bytes=crop_jpg,
-                )
-                return False
-            await ha_api.call_service("switch", "turn_on", {"entity_id": sw_eid})
-            logger.info(
-                f"[INTERCOM] OPENED {sw_eid} for {person or 'жильца'} (conf={conf:.2f}, face={face_h_pct:.1f}%)"
-            )
-            await self._send_tg_notice(
-                ha_api,
-                f"🔓 Узнал {person or 'жильца'} у домофона ({int(conf * 100)}%), открыл дверь!\n{reason}",
-                photo_bytes=crop_jpg,
-            )
-            return True
-
-        backoff_state["consec_rejects"] = int(backoff_state["consec_rejects"]) + 1
-        backoff_state["last_reject_h"] = face_h_pct
-        backoff_state["last_reject_sc"] = face_sc
-
-        if self.debug_tg:
-            _save_debug_jpeg(crop_jpg, f"gemini_m{int(matched)}_c{int(conf * 100)}")
-            await self._send_tg_notice(
-                ha_api,
-                f"🐛 [DEBUG] Лицо {face_h_pct:.1f}% (YuNet {qualifying_box[4]:.2f})\nmatched={matched}, person={person or '-'}, conf={conf:.2f}\n{reason}",
-                photo_bytes=crop_jpg,
-            )
+        self._gemini_task = asyncio.create_task(_bg_gemini_verify(cand_bgr, cand_box, cand_face_h, cand_face_sc))
         return False
 
 
