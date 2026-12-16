@@ -6,6 +6,7 @@ import datetime
 import io
 import logging
 import os
+import re
 import struct
 import time
 import zlib
@@ -316,7 +317,7 @@ class MaxUserbotPlugin(PorfiriyPlugin):
         else:
             sess_path = self._session_path_for(owner_or_path)
         if not os.path.exists(sess_path):
-            raise FileNotFoundError(f"Сессия MAX для '{owner_id}' не найдена. Вызови max_start_qr_auth(owner='{owner_id}') и отсканируй QR-код.")
+            raise FileNotFoundError(f"Сессия MAX для '{owner_or_path}' не найдена. Вызови max_start_qr_auth(owner='{owner_or_path}') и отсканируй QR-код.")
         try:
             from pymax import WebClient
         except ImportError as e:
@@ -340,23 +341,97 @@ class MaxUserbotPlugin(PorfiriyPlugin):
     @staticmethod
     async def _load_all_chats(client: Any) -> List[Any]:
         seen: Dict[int, Any] = {}
-        for c in (getattr(client, "chats", None) or []):
-            cid = int(getattr(c, "id", 0) or 0)
-            if cid:
-                seen[cid] = c
-        try:
-            fetched: List[Any] = []
-            if hasattr(client, "fetch_chats"):
-                fetched = list(await client.fetch_chats() or [])
-            elif hasattr(client, "_app") and hasattr(client._app.api.chats, "fetch_chats"):
-                fetched = list(await client._app.api.chats.fetch_chats() or [])
-            for c in fetched:
-                cid = int(getattr(c, "id", 0) or 0)
-                if cid and cid not in seen:
-                    seen[cid] = c
-        except Exception as e_fc:
-            logger.debug(f"[MAX] fetch_chats skipped: {e_fc}")
+
+        def _collect_from_client() -> None:
+            for attr in ("chats", "channels", "dialogs"):
+                for c in (getattr(client, attr, None) or []):
+                    cid = int(getattr(c, "id", 0) or 0)
+                    if cid and cid not in seen:
+                        seen[cid] = c
+
+        _collect_from_client()
+        if not seen:
+            await asyncio.sleep(0.6)
+            _collect_from_client()
+
+        for fn_name in ("fetch_chats", "fetch_channels"):
+            try:
+                fetched: List[Any] = []
+                if hasattr(client, fn_name):
+                    fetched = list(await getattr(client, fn_name)() or [])
+                elif hasattr(client, "_app") and hasattr(client._app.api.chats, fn_name):
+                    fetched = list(await getattr(client._app.api.chats, fn_name)() or [])
+                for c in fetched:
+                    cid = int(getattr(c, "id", 0) or 0)
+                    if cid and cid not in seen:
+                        seen[cid] = c
+            except Exception as e_fc:
+                logger.debug(f"[MAX] {fn_name} skipped: {e_fc}")
+        if not seen:
+            logger.info("[MAX] _load_all_chats: 0 chats loaded from pymax client")
         return list(seen.values())
+
+    @staticmethod
+    def _norm_title(text: str) -> str:
+        s = (text or "").lower().replace("ё", "е")
+        for qch in ('"', "'", "«", "»", "„", "“", "”"):
+            s = s.replace(qch, " ")
+        return " ".join(re.findall(r"[0-9a-zа-я]+", s))
+
+    @classmethod
+    def _find_chat(cls, chats: List[Any], chat_q: str) -> Optional[Any]:
+        q = (chat_q or "").strip()
+        if not q:
+            return None
+        if q.lstrip("-").isdigit():
+            cid = int(q)
+            exact_id = next((c for c in chats if int(getattr(c, "id", 0) or 0) == cid), None)
+            if exact_id:
+                return exact_id
+        q_norm = cls._norm_title(q)
+        q_tokens = q_norm.split()
+        best = None
+        best_rank = 0
+        for c in chats:
+            t_norm = cls._norm_title(cls._chat_title(c))
+            if not t_norm:
+                continue
+            rank = 0
+            if q_norm and t_norm == q_norm:
+                rank = 3
+            elif q_norm and q_norm in t_norm:
+                rank = 2
+            elif q_tokens and all(tok in t_norm for tok in q_tokens):
+                rank = 1
+            if rank == 3:
+                return c
+            if rank > best_rank:
+                best = c
+                best_rank = rank
+        return best
+
+    async def resolve_chat(self, db: Any, chat_query: str, owner: str = "", ctx: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        targets = self._select_targets(db, owner, ctx)
+        if not targets:
+            return {"found": False, "error": "Нет подключённых аккаунтов MAX.", "available_chats": []}
+        for uid, uname in targets:
+            async def _job(client: Any) -> Dict[str, Any]:
+                chats = await self._load_all_chats(client)
+                m = self._find_chat(chats, chat_query)
+                if m:
+                    return {
+                        "found": True,
+                        "title": self._chat_title(m),
+                        "chat_id": int(getattr(m, "id", 0) or 0),
+                        "owner": uname,
+                    }
+                return {"found": False, "available_chats": [self._chat_title(c) for c in chats[:15]]}
+            res = await self._with_client(uid, _job)
+            if isinstance(res, dict) and res.get("found"):
+                return res
+            if isinstance(res, dict) and res.get("available_chats"):
+                return res
+        return {"found": False, "available_chats": []}
 
     @staticmethod
     def _chat_title(c: Any) -> str:
@@ -396,10 +471,12 @@ class MaxUserbotPlugin(PorfiriyPlugin):
 
         base_txt = str(getattr(m, "text", None) or "").strip()
         full_txt = " ".join(x for x in (base_txt, " ".join(att_labels)) if x).strip()
+        sender_raw = str(getattr(m, "sender", None) or getattr(m, "sender_id", "") or "")
         out: Dict[str, Any] = {
             "id": int(getattr(m, "id", 0) or 0),
             "date": date_str,
-            "sender": str(getattr(m, "sender", None) or getattr(m, "sender_id", "") or ""),
+            "is_me": False,
+            "sender": sender_raw,
             "text": full_txt,
         }
         if photo_urls:
@@ -606,13 +683,7 @@ class MaxUserbotPlugin(PorfiriyPlugin):
                 for uid, uname in targets:
                     async def _job(client: Any) -> Optional[Dict[str, Any]]:
                         chats = await self._load_all_chats(client)
-                        target_chat = None
-                        if chat_q.lstrip("-").isdigit():
-                            cid = int(chat_q)
-                            target_chat = next((c for c in chats if int(getattr(c, "id", 0) or 0) == cid), None)
-                        if not target_chat:
-                            ql = chat_q.lower()
-                            target_chat = next((c for c in chats if ql in self._chat_title(c).lower()), None)
+                        target_chat = self._find_chat(chats, chat_q)
                         if not target_chat:
                             return None
                         cid = int(getattr(target_chat, "id", 0))
@@ -670,8 +741,8 @@ class MaxUserbotPlugin(PorfiriyPlugin):
                     async def _job(client: Any) -> List[Dict[str, Any]]:
                         chats = await self._load_all_chats(client)
                         if chat_q:
-                            ql = chat_q.lower()
-                            scan = [c for c in chats if ql in self._chat_title(c).lower() or str(getattr(c, "id", "")) == chat_q][:3]
+                            m = self._find_chat(chats, chat_q)
+                            scan = [m] if m else []
                         else:
                             scan = chats[:8]
                         ql_q = query.lower()

@@ -151,8 +151,43 @@ class DigestPlugin(PorfiriyPlugin):
             if action == "add_channel":
                 if not channel:
                     return {"status": "error", "error": "Укажите название или @username канала."}
-                if channel not in channels:
-                    channels.append(channel)
+                tg_owner = str(cfg.get("tg_owner") or "denis").strip()
+                resolved_name = channel
+                if source == "telegram":
+                    ub_prov = db.get_provider("builtin.telegram_userbot", mask_secrets=False)
+                    if ub_prov and ub_prov.get("enabled"):
+                        try:
+                            chk = await TelegramUserbotPlugin().resolve_chat(db, ub_prov, channel, owner=tg_owner)
+                            if not chk.get("found"):
+                                return {
+                                    "status": "not_found",
+                                    "error": f"Канал/чат '{channel}' не найден в Telegram.",
+                                    "suggestions": chk.get("suggestions") or [],
+                                }
+                            resolved_name = str(chk.get("title") or channel).strip() or channel
+                        except Exception as e_chk:
+                            logger.warning(f"[DIGEST] Telegram resolve_chat({channel}) skipped: {e_chk}")
+                elif source == "max":
+                    max_prov = db.get_provider("builtin.max_userbot", mask_secrets=False)
+                    if max_prov and max_prov.get("enabled"):
+                        try:
+                            try:
+                                from .max_userbot import MaxUserbotPlugin
+                            except ImportError:
+                                from plugins.max_userbot import MaxUserbotPlugin
+                            chk = await MaxUserbotPlugin().resolve_chat(db, channel, owner=tg_owner, ctx={**ctx, "provider": max_prov})
+                            if not chk.get("found"):
+                                return {
+                                    "status": "not_found",
+                                    "error": f"Чат '{channel}' не найден в MAX.",
+                                    "available_chats": chk.get("available_chats") or [],
+                                }
+                            resolved_name = str(chk.get("title") or channel).strip() or channel
+                        except Exception as e_chk:
+                            logger.warning(f"[DIGEST] MAX resolve_chat({channel}) skipped: {e_chk}")
+
+                if not any(c.lower() == resolved_name.lower() for c in channels):
+                    channels.append(resolved_name)
                     cfg[cfg_key] = channels
                     db.upsert_provider(
                         provider_id=self.provider_id,
@@ -162,7 +197,7 @@ class DigestPlugin(PorfiriyPlugin):
                         enabled=bool(prov.get("enabled", True)),
                         config=cfg,
                     )
-                return {"status": "ok", cfg_key: channels, "added": channel}
+                return {"status": "ok", cfg_key: channels, "added": resolved_name}
             if action == "remove_channel":
                 new_channels = [c for c in channels if c.lower() != channel.lower()]
                 cfg[cfg_key] = new_channels
@@ -374,6 +409,7 @@ class DigestPlugin(PorfiriyPlugin):
             bundle = {"telegram": collected_tg, "max": collected_max, "mail": collected_mail}
             llm_prompt = (
                 "Ты — Порфирий. Сделай компактный, полезный дайджест новых сообщений.\n"
+                "ВАЖНО: в групповых чатах бывают тёзки пользователя. Пиши «вы писали / отправляли» ТОЛЬКО если отправитель явно помечен «(ВЫ)»; во всех остальных случаях (включая «другой участник, НЕ вы») это писал другой человек, а не пользователь.\n"
                 "Верни СТРОГО один JSON-объект без markdown-блоков:\n"
                 "{\n"
                 '  "card_html": "Текст в формате Telegram HTML (разрешены ТОЛЬКО <b>, <i>, <a href=\\"URL\\">, <code>). '

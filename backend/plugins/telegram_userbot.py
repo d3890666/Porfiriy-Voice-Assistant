@@ -383,16 +383,32 @@ class TelegramUserbotPlugin(PorfiriyPlugin):
                 await cls._drop_pooled_client(acc_id)
                 raise
 
-    @staticmethod
-    def _dialog_matches(title: str, uname: str, q: str, q_tokens: List[str]) -> int:
+    _RU_TO_LAT = str.maketrans({
+        "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e",
+        "ж": "zh", "з": "z", "и": "i", "й": "y", "к": "k", "л": "l", "м": "m",
+        "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u",
+        "ф": "f", "х": "h", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "sch",
+        "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya",
+    })
+
+    @classmethod
+    def _ru_to_lat(cls, text: str) -> str:
+        return (text or "").strip().lower().translate(cls._RU_TO_LAT)
+
+    @classmethod
+    def _dialog_matches(cls, title: str, uname: str, q: str, q_tokens: List[str]) -> int:
         """Возвращает ранг совпадения: 3 (точное), 2 (подстрока), 1 (все токены), 0 (нет)."""
-        if q == uname or q == title:
+        t_norm = title.replace("ё", "е")
+        u_norm = uname.replace("ё", "е")
+        q_norm = q.replace("ё", "е")
+        q_lat = cls._ru_to_lat(q_norm)
+        if q_norm == u_norm or q_norm == t_norm or (q_lat and q_lat == u_norm):
             return 3
-        if q in title or (uname and q in uname):
+        if q_norm in t_norm or (u_norm and q_norm in u_norm) or (q_lat and (q_lat in t_norm or (u_norm and q_lat in u_norm))):
             return 2
         if q_tokens:
-            hay = f"{title} {uname}"
-            if all(tok in hay for tok in q_tokens):
+            hay = f"{t_norm} {u_norm}"
+            if all(tok in hay or cls._ru_to_lat(tok) in hay for tok in q_tokens):
                 return 1
         return 0
 
@@ -404,16 +420,70 @@ class TelegramUserbotPlugin(PorfiriyPlugin):
         q_tokens = [t for t in re.findall(r"[0-9a-zа-яё]+", q) if len(t) >= 2]
         best = None
         best_rank = 0
-        async for d in client.iter_dialogs(limit=150):
-            title = (d.name or "").strip().lower()
-            uname = (getattr(d.entity, "username", None) or "").strip().lower()
-            rank = cls._dialog_matches(title, uname, q, q_tokens)
-            if rank == 3:
-                return d
-            if rank > best_rank:
-                best = d
-                best_rank = rank
-        return best
+        for folder in (None, 1):
+            try:
+                it = client.iter_dialogs(limit=300) if folder is None else client.iter_dialogs(limit=100, folder=folder)
+                async for d in it:
+                    title = (d.name or "").strip().lower()
+                    uname = (getattr(d.entity, "username", None) or "").strip().lower()
+                    rank = cls._dialog_matches(title, uname, q, q_tokens)
+                    if rank == 3:
+                        return d
+                    if rank > best_rank:
+                        best = d
+                        best_rank = rank
+            except Exception:
+                pass
+            if best is not None:
+                return best
+        for cand in (q, cls._ru_to_lat(q)):
+            if not cand:
+                continue
+            try:
+                ent = await client.get_entity(cand)
+                if ent is not None:
+                    class _EntDialog:
+                        def __init__(self, entity):
+                            self.entity = entity
+                            self.name = getattr(entity, "title", None) or getattr(entity, "first_name", None) or getattr(entity, "username", None) or str(getattr(entity, "id", ""))
+                            self.id = getattr(entity, "id", 0)
+                    return _EntDialog(ent)
+            except Exception:
+                pass
+        return None
+
+    async def resolve_chat(self, db: Any, provider: Dict[str, Any], chat_query: str, owner: str = "") -> Dict[str, Any]:
+        accounts = self._select_accounts(db, provider, owner=owner)
+        if not accounts:
+            return {"found": False, "error": "Нет авторизованных аккаунтов Telegram Userbot", "suggestions": []}
+        q = (chat_query or "").strip().lower().lstrip("@")
+        q_tokens = [t for t in re.findall(r"[0-9a-zа-яё]+", q) if len(t) >= 2]
+        for acc in accounts:
+            async def _job(client):
+                d = await self._find_dialog(client, chat_query)
+                if d:
+                    return {
+                        "found": True,
+                        "title": d.name or str(d.id),
+                        "username": getattr(d.entity, "username", None) or "",
+                        "owner": acc.get("owner_user_name") or acc.get("label") or "",
+                    }
+                sug: List[str] = []
+                async for dlg in client.iter_dialogs(limit=150):
+                    t = (dlg.name or "").strip()
+                    u = (getattr(dlg.entity, "username", None) or "").strip()
+                    hay = f"{t} {u}".lower().replace("ё", "е")
+                    if q_tokens and any(tok in hay or self._ru_to_lat(tok) in hay for tok in q_tokens):
+                        sug.append(f"{t}" + (f" (@{u})" if u else ""))
+                        if len(sug) >= 5:
+                            break
+                return {"found": False, "suggestions": sug}
+            res = await self._with_client(acc, db, _job)
+            if isinstance(res, dict) and res.get("found"):
+                return res
+            if isinstance(res, dict) and res.get("suggestions"):
+                return res
+        return {"found": False, "suggestions": []}
 
     async def execute_tool(self, tool_name: str, args: Dict[str, Any], ctx: Dict[str, Any]) -> Dict[str, Any]:
         if TelegramClient is None:
@@ -482,17 +552,29 @@ class TelegramUserbotPlugin(PorfiriyPlugin):
                             m_dt = m.date if m.date.tzinfo else m.date.replace(tzinfo=datetime.timezone.utc)
                             if m_dt < since_dt:
                                 break
-                        sender_name = ""
+                        owner_name = (acc.get("owner_user_name") or "").strip()
                         if m.out:
-                            sender_name = acc.get("owner_user_name") or "Я"
-                        elif m.sender:
-                            s_fn = getattr(m.sender, "first_name", "") or ""
-                            s_ln = getattr(m.sender, "last_name", "") or ""
-                            sender_name = (f"{s_fn} {s_ln}").strip() or getattr(m.sender, "title", "") or ""
+                            sender_name = f"{owner_name or 'Я'} (ВЫ)"
+                        else:
+                            raw_sender = ""
+                            s_un = ""
+                            if m.sender:
+                                s_fn = getattr(m.sender, "first_name", "") or ""
+                                s_ln = getattr(m.sender, "last_name", "") or ""
+                                s_un = (getattr(m.sender, "username", None) or "").strip()
+                                raw_sender = (f"{s_fn} {s_ln}").strip() or getattr(m.sender, "title", "") or (f"@{s_un}" if s_un else "")
+                            if not raw_sender:
+                                sender_name = "Участник"
+                            elif owner_name and raw_sender.lower() == owner_name.lower():
+                                tag = f"@{s_un}, " if s_un else ""
+                                sender_name = f"{raw_sender} ({tag}другой участник, НЕ вы)"
+                            else:
+                                sender_name = raw_sender
                         text = (m.message or "").strip() or "[медиа/вложение]"
                         raw_msgs.append({
                             "id": int(getattr(m, "id", 0) or 0),
                             "date": m.date.strftime("%Y-%m-%d %H:%M") if m.date else "",
+                            "is_me": bool(m.out),
                             "from": sender_name,
                             "text": text,
                         })
