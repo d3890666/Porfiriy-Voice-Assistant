@@ -968,6 +968,11 @@ class IntercomWatcher:
                     _ha_tok = getattr(ha_api, "supervisor_token", None) or getattr(ha_api, "fallback_token", "") or ""
                     cmd = [
                         "ffmpeg", "-loglevel", "error",
+                        "-fflags", "nobuffer+discardcorrupt",
+                        "-flags", "low_delay",
+                        "-probesize", "512000",
+                        "-analyzeduration", "500000",
+                        "-live_start_index", "-1",
                         "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "3",
                         "-headers", f"Authorization: Bearer {_ha_tok}\r\n",
                         "-i", stream_url,
@@ -1178,28 +1183,28 @@ class IntercomWatcher:
             if sf_score > float(self.stats.get("max_sface_cos", 0.0)):
                 self.stats["max_sface_cos"] = round(sf_score, 3)
             self.stats["last_sface"] = f"{sf_person or '?'} {sf_score:.2f}"
-            if not require_gemini:
-                if sf_score >= sf_thr:
-                    self.stats["last_event"] = f"SFace match {sf_person} cos={sf_score:.2f}"
-                    logger.info(f"[INTERCOM] SFace MATCH: person={sf_person} cos={sf_score:.3f} >= {sf_thr:.2f} (Gemini bypassed)")
-                    backoff_state["consec_rejects"] = 0
-                    crop_bgr = enhance_face_crop_bgr(bgr, qualifying_box)
-                    crop_jpg = await bgr_to_jpeg(crop_bgr, quality=3)
-                    if self.dry_run:
-                        await self._send_tg_notice(
-                            ha_api,
-                            f"🧪 [DRY RUN] SFace узнал {sf_person or 'жильца'} у домофона (cos={sf_score:.2f}, лицо {face_h_pct:.1f}%), дверь НЕ открывал.",
-                            photo_bytes=crop_jpg,
-                        )
-                        return True
-                    await ha_api.call_service("switch", "turn_on", {"entity_id": sw_eid})
-                    logger.info(f"[INTERCOM] OPENED {sw_eid} for {sf_person} via SFace (cos={sf_score:.2f}, face={face_h_pct:.1f}%)")
+            if sf_score >= sf_thr:
+                self.stats["last_event"] = f"SFace match {sf_person} cos={sf_score:.2f}"
+                logger.info(f"[INTERCOM] SFace MATCH: person={sf_person} cos={sf_score:.3f} >= {sf_thr:.2f} (fast-path)")
+                backoff_state["consec_rejects"] = 0
+                crop_bgr = enhance_face_crop_bgr(bgr, qualifying_box)
+                crop_jpg = await bgr_to_jpeg(crop_bgr, quality=3)
+                if self.dry_run:
                     await self._send_tg_notice(
                         ha_api,
-                        f"🔓 Открыл домофон для <b>{sf_person or 'жильца'}</b> (SFace cos={sf_score:.2f}, лицо {face_h_pct:.1f}%).",
+                        f"🧪 [DRY RUN] SFace узнал {sf_person or 'жильца'} у домофона (cos={sf_score:.2f}, лицо {face_h_pct:.1f}%), дверь НЕ открывал.",
                         photo_bytes=crop_jpg,
                     )
                     return True
+                await ha_api.call_service("switch", "turn_on", {"entity_id": sw_eid})
+                logger.info(f"[INTERCOM] OPENED {sw_eid} for {sf_person} via SFace (cos={sf_score:.2f}, face={face_h_pct:.1f}%)")
+                await self._send_tg_notice(
+                    ha_api,
+                    f"🔓 Открыл домофон для <b>{sf_person or 'жильца'}</b> (SFace cos={sf_score:.2f}, лицо {face_h_pct:.1f}%).",
+                    photo_bytes=crop_jpg,
+                )
+                return True
+            if not require_gemini:
                 self.stats["last_event"] = f"SFace reject {sf_person} cos={sf_score:.2f}"
                 if self.debug_tg and (now - last_nm_ref[0]) >= 3.0:
                     last_nm_ref[0] = now
