@@ -3018,6 +3018,7 @@ async def handle_watch_client(websocket, client_mac: str, reg_data: dict):
                 enable_google_search=options.get("enable_google_search", True),
                 vad_silence_duration_ms=vad_silence,
                 response_modalities=["AUDIO"],
+                manual_vad=True,
             )
 
         session_active = True
@@ -3036,6 +3037,15 @@ async def handle_watch_client(websocket, client_mac: str, reg_data: dict):
                             item = await audio_queue.get()
                             if item is None:
                                 break
+                            if isinstance(item, tuple) and len(item) == 2 and item[0] == "__WAV__":
+                                wav_bytes = pcm16_to_wav(item[1], sample_rate=16000)
+                                async with gemini_send_lock:
+                                    await session.send_client_content(
+                                        turns=[types.Content(role="user", parts=[types.Part.from_bytes(data=wav_bytes, mime_type="audio/wav")])],
+                                        turn_complete=True,
+                                    )
+                                logger.info(f"[WATCH-WS] Sent atomic WAV turn_complete=True ({len(wav_bytes)} bytes) for {client_mac}")
+                                continue
                             if item == "__EOS__":
                                 async with gemini_send_lock:
                                     try:
@@ -3053,11 +3063,7 @@ async def handle_watch_client(websocket, client_mac: str, reg_data: dict):
                                 continue
                             if is_tool_pending or not turn_active:
                                 continue
-                            if isinstance(item, (bytes, bytearray)) and item:
-                                async with gemini_send_lock:
-                                    await session.send_realtime_input(
-                                        audio=types.Blob(data=bytes(item), mime_type="audio/pcm;rate=16000")
-                                    )
+                            # Сырые чанки не стримим в реальном времени — они уходят атомарным WAV по end_of_speech
                     except asyncio.CancelledError:
                         pass
                     except Exception as e_tx:
@@ -3346,8 +3352,11 @@ async def handle_watch_client(websocket, client_mac: str, reg_data: dict):
                         watch_turn_meta["had_raw_output"] = False
                         device_manager.set_device_state(client_mac, "thinking")
                         await _send_json({"type": "state", "state": "thinking"})
-                        audio_queue.put_nowait("__EOS__")
-                        _start_thinking_watchdog(15.0, eos_pcm=eos_pcm)
+                        if eos_pcm:
+                            audio_queue.put_nowait(("__WAV__", eos_pcm))
+                        else:
+                            audio_queue.put_nowait("__EOS__")
+                        _start_thinking_watchdog(15.0, eos_pcm=b"")
                 elif mtype == "cancel":
                     logger.info(f"[WATCH-WS] Turn cancelled by {client_mac}")
                     _cancel_thinking_watchdog()
