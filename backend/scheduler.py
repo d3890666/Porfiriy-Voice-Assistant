@@ -959,10 +959,22 @@ class SchedulerEngine:
                         }
 
                 if mins is not None and mins <= lead_minutes:
+                    next_mins: List[int] = []
+                    for a in arrivals[1:3]:
+                        if a.get("minutes") is not None:
+                            try:
+                                next_mins.append(int(a["minutes"]))
+                            except Exception:
+                                pass
+                    next_voice = ""
+                    if len(next_mins) == 1:
+                        next_voice = f" Следующий через {_format_minutes_ru(next_mins[0])}."
+                    elif len(next_mins) >= 2:
+                        next_voice = f" Следующие через {next_mins[0]} и {_format_minutes_ru(next_mins[1])}."
                     voice_text = (
-                        f"Автобус {route_label} уже подъезжает, пора выходить."
+                        f"Автобус {route_label} уже подъезжает, пора выходить.{next_voice}"
                         if mins <= 0
-                        else f"Автобус {route_label} через {_format_minutes_ru(mins)}, пора выходить."
+                        else f"Автобус {route_label} через {_format_minutes_ru(mins)}, пора выходить.{next_voice}"
                     )
                     next_hint = ""
                     if len(arrivals) > 1:
