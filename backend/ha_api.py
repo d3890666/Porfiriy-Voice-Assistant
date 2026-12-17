@@ -984,4 +984,59 @@ class HomeAssistantAPI:
         root = self.base_url[:-4] if self.base_url.endswith("/api") else self.base_url.rstrip("/")
         return f"{root}{rel_url}"
 
+    async def get_direct_camera_stream_url(self, entity_id: str, timeout_s: float = 5.0) -> Optional[str]:
+        """Пытается получить прямой низколатентный поток камеры (например rtkey live.mp4) мимо HLS."""
+        eid = (entity_id or "").strip()
+        if not eid:
+            return None
+        try:
+            st = await self.get_entity_state(eid)
+            attrs = (st or {}).get("attributes") or {}
+            attr_url = str(attrs.get("stream_url") or "").strip()
+            if attr_url.startswith(("http://", "https://", "rtsp://")):
+                return attr_url
+        except Exception:
+            pass
+        if not self.supervisor_token:
+            return None
+        try:
+            import base64
+            import re as _re
+            session = self._get_session()
+            headers = {
+                "Authorization": f"Bearer {self.supervisor_token}",
+                "Accept": "text/plain",
+                "Range": "entries=-150:",
+            }
+            async with session.get(
+                "http://supervisor/core/logs",
+                headers=headers,
+                timeout=aiohttp.ClientTimeout(total=timeout_s),
+            ) as resp:
+                if resp.status != 200:
+                    return None
+                txt = await resp.text(errors="ignore")
+            matches = list(
+                _re.finditer(
+                    r'(https://[^\s"\']+?/stream/[^\s"\']+?/live\.mp4\?[^\s"\']*token=([A-Za-z0-9_\-\.]+))',
+                    txt,
+                )
+            )
+            if not matches:
+                return None
+            last_m = matches[-1]
+            url = last_m.group(1)
+            tok = last_m.group(2)
+            parts = tok.split(".")
+            if len(parts) >= 2:
+                b64 = parts[1] + "=" * (-len(parts[1]) % 4)
+                payload = json.loads(base64.urlsafe_b64decode(b64).decode("utf-8", errors="ignore"))
+                exp = payload.get("exp")
+                if exp is not None and float(exp) < time.time() + 15:
+                    return None
+            return url
+        except Exception as e:
+            logger.debug(f"[HA-CAM] get_direct_camera_stream_url({eid}) skipped: {e}")
+            return None
+
 

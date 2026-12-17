@@ -961,6 +961,7 @@ class IntercomWatcher:
             last_nearmiss_ts = 0.0
             gemini_window: List[float] = []
             hls_failures = 0
+            direct_failures = 0
             prev_gray: Optional[np.ndarray] = None
             backoff_state: Dict[str, float] = {
                 "consec_rejects": 0,
@@ -982,26 +983,29 @@ class IntercomWatcher:
 
             while time.time() < self.expires_at:
                 stream_url = None
-                if hls_failures < 3:
+                is_direct = False
+                if direct_failures < 2 and hasattr(ha_api, "get_direct_camera_stream_url"):
+                    stream_url = await ha_api.get_direct_camera_stream_url(cam_eid)
+                    if stream_url:
+                        is_direct = True
+                if not stream_url and hls_failures < 3:
                     stream_url = await ha_api.get_camera_stream_url(cam_eid)
 
                 if stream_url:
-                    self.stats["stream_source"] = "hls"
-                    logger.info(f"[INTERCOM] Stream connected via HLS ({cam_eid})")
-                    _ha_tok = getattr(ha_api, "supervisor_token", None) or getattr(ha_api, "fallback_token", "") or ""
-                    cmd = [
-                        "ffmpeg", "-loglevel", "error",
-                        "-fflags", "nobuffer+discardcorrupt",
-                        "-flags", "low_delay",
-                        "-probesize", "512000",
-                        "-analyzeduration", "500000",
-                        "-live_start_index", "-1",
+                    self.stats["stream_source"] = "direct_mp4" if is_direct else "hls"
+                    logger.info(
+                        f"[INTERCOM] Stream connected via {'DIRECT MP4' if is_direct else 'HLS'} ({cam_eid})"
+                    )
+                    cmd = ["ffmpeg", "-loglevel", "error", "-fflags", "nobuffer+discardcorrupt", "-flags", "low_delay", "-probesize", "512000", "-analyzeduration", "500000"]
+                    if not is_direct:
+                        _ha_tok = getattr(ha_api, "supervisor_token", None) or getattr(ha_api, "fallback_token", "") or ""
+                        cmd.extend(["-live_start_index", "-1", "-headers", f"Authorization: Bearer {_ha_tok}\r\n"])
+                    cmd.extend([
                         "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "3",
-                        "-headers", f"Authorization: Bearer {_ha_tok}\r\n",
                         "-i", stream_url,
                         "-vf", f"fps={fps},scale={in_w}:{in_h}:force_original_aspect_ratio=decrease,pad={in_w}:{in_h}:(ow-iw)/2:(oh-ih)/2",
                         "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1",
-                    ]
+                    ])
                     self._ffmpeg_proc = await asyncio.create_subprocess_exec(
                         *cmd,
                         stdout=asyncio.subprocess.PIPE,
@@ -1019,7 +1023,10 @@ class IntercomWatcher:
                         try:
                             raw = await _read_latest_frame(self._ffmpeg_proc.stdout, frame_bytes_len, timeout=10.0)
                             got_frame_in_stream = True
-                            hls_failures = 0
+                            if is_direct:
+                                direct_failures = 0
+                            else:
+                                hls_failures = 0
                         except Exception:
                             break
 
@@ -1060,7 +1067,10 @@ class IntercomWatcher:
                             pass
                     self._ffmpeg_proc = None
                     if not got_frame_in_stream:
-                        hls_failures += 1
+                        if is_direct:
+                            direct_failures += 1
+                        else:
+                            hls_failures += 1
                     await asyncio.sleep(1.0)
                 else:
                     # Fallback на snapshot
@@ -1217,6 +1227,9 @@ class IntercomWatcher:
                 self.stats["last_event"] = f"SFace match {sf_person} cos={sf_score:.2f}"
                 logger.info(f"[INTERCOM] SFace MATCH: person={sf_person} cos={sf_score:.3f} >= {sf_thr:.2f} (fast-path)")
                 backoff_state["consec_rejects"] = 0
+                if not self.dry_run:
+                    await ha_api.call_service("switch", "turn_on", {"entity_id": sw_eid})
+                    logger.info(f"[INTERCOM] OPENED {sw_eid} for {sf_person} via SFace (cos={sf_score:.2f}, face={face_h_pct:.1f}%)")
                 crop_bgr = enhance_face_crop_bgr(bgr, qualifying_box)
                 crop_jpg = await bgr_to_jpeg(crop_bgr, quality=3)
                 if self.dry_run:
@@ -1226,8 +1239,6 @@ class IntercomWatcher:
                         photo_bytes=crop_jpg,
                     )
                     return True
-                await ha_api.call_service("switch", "turn_on", {"entity_id": sw_eid})
-                logger.info(f"[INTERCOM] OPENED {sw_eid} for {sf_person} via SFace (cos={sf_score:.2f}, face={face_h_pct:.1f}%)")
                 await self._send_tg_notice(
                     ha_api,
                     f"🔓 Открыл домофон для <b>{sf_person or 'жильца'}</b> (SFace cos={sf_score:.2f}, лицо {face_h_pct:.1f}%).",
