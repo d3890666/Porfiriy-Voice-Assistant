@@ -285,14 +285,27 @@ class ToolExecutor:
 
                 orig_vol_service = service
                 target_player_state = None
-                _is_station_own_player = (
-                    domain == "media_player"
-                    and dev
-                    and dev.get("device_type") == "yandex_station"
-                    and self.device_manager
-                    and dev.get("mac")
-                    and (not target_default_player or service_data.get("entity_id") == target_default_player)
-                )
+                station_dev = None
+                if domain == "media_player" and self.device_manager:
+                    if (
+                        dev
+                        and dev.get("device_type") == "yandex_station"
+                        and dev.get("mac")
+                        and (not target_default_player or service_data.get("entity_id") == target_default_player)
+                    ):
+                        station_dev = dev
+                    elif service_data.get("entity_id"):
+                        req_eid = str(service_data["entity_id"])
+                        global_def_player = str((options or {}).get("default_music_player") or "").strip()
+                        for d_item in self.device_manager.get_all_devices():
+                            if not isinstance(d_item, dict) or d_item.get("device_type") != "yandex_station" or not d_item.get("mac"):
+                                continue
+                            d_cfg = d_item.get("config") if isinstance(d_item.get("config"), dict) else {}
+                            d_player = str(d_cfg.get("music_player") or global_def_player or "").strip()
+                            if d_player and d_player == req_eid:
+                                station_dev = d_item
+                                break
+                _is_station_own_player = bool(station_dev)
                 if domain == "media_player" and service_data.get("entity_id") and (
                     service in ("volume_up", "volume_down", "volume_set", "media_pause", "media_stop", "media_play_pause")
                 ):
@@ -351,15 +364,15 @@ class ToolExecutor:
 
                 if _is_station_own_player and orig_vol_service in ("volume_up", "volume_down", "volume_set"):
                     ma_playing = (target_player_state == "playing")
-                    airplay_playing = bool((dev or {}).get("airplay_active", False))
-                    if ma_playing or airplay_playing or orig_vol_service == "volume_set":
+                    airplay_playing = bool((station_dev or {}).get("airplay_active", False))
+                    if ma_playing or airplay_playing or orig_vol_service == "volume_set" or not (dev and dev.get("device_type") == "yandex_station"):
                         cmd_payload: Dict[str, Any] = {"type": "set_volume"}
                         if orig_vol_service in ("volume_up", "volume_down"):
                             cmd_payload["delta"] = 0.15 if orig_vol_service == "volume_up" else -0.15
                         elif service_data.get("volume_level") is not None:
                             cmd_payload["level"] = float(service_data["volume_level"])
-                        await self.device_manager.send_command(dev["mac"], cmd_payload)
-                        tool_logger.info(f"[STATION-MUSIC-VOL] Routed {orig_vol_service} -> ALSA Music ({cmd_payload})")
+                        await self.device_manager.send_command(station_dev["mac"], cmd_payload)
+                        tool_logger.info(f"[STATION-MUSIC-VOL] Routed {orig_vol_service} -> ALSA Music ({cmd_payload}, mac={station_dev['mac']})")
                         if on_feedback:
                             await on_feedback("success", False)
                         if turn_state is not None:
@@ -367,11 +380,11 @@ class ToolExecutor:
                             turn_state["volume_changed"] = True
                         return {"status": "success", "target": "station_music_alsa", "command": cmd_payload}
                     else:
-                        dev_cfg = self.device_manager.get_device_config(dev["mac"])
+                        dev_cfg = self.device_manager.get_device_config(station_dev["mac"])
                         cur_spk = float(dev_cfg.get("speaker_volume") if dev_cfg.get("speaker_volume") is not None else 0.15)
                         step = 0.04 if orig_vol_service == "volume_up" else -0.04
                         new_spk = round(max(0.04, min(1.0, cur_spk + step)), 2)
-                        await self.device_manager.update_device_config(dev["mac"], {"speaker_volume": new_spk})
+                        await self.device_manager.update_device_config(station_dev["mac"], {"speaker_volume": new_spk})
                         tool_logger.info(f"[ASSISTANT-VOL] No music playing -> speaker_volume {cur_spk:.2f} -> {new_spk:.2f}")
                         if on_feedback:
                             await on_feedback("success", False)
@@ -521,10 +534,19 @@ class ToolExecutor:
                 radio_mode = bool(args.get("radio_mode", False))
                 target_player = args.get("player") or target_default_player
 
-                if self.quasar_manager and dev and "airplay" not in str(target_player or "").lower():
-                    speaker_ip = get_device_ip(dev)
-                    if speaker_ip:
-                        asyncio.create_task(self.quasar_manager.stop_station_airplay_if_playing(speaker_ip))
+                # Pre-check: verify target_player exists and is not unavailable/unknown
+                pre_st = await self.ha_api.get_entity_state(target_player) if target_player else None
+                pre_state = pre_st.get("state") if isinstance(pre_st, dict) else None
+                if not isinstance(pre_st, dict) or pre_state in (None, "unavailable", "unknown"):
+                    tool_logger.warning(f"[MA PLAY PRE-CHECK] Player {target_player} unavailable (state={pre_state})")
+                    if on_feedback:
+                        await on_feedback("error", False)
+                    return {
+                        "status": "error",
+                        "player": target_player,
+                        "player_state": pre_state,
+                        "error": f"Плеер {target_player} недоступен (state={pre_state or 'not_found'}). Проверьте, выбран ли правильный плеер.",
+                    }
 
                 tool_logger.info(f"Gemini Playing MA URI: {uri_or_query} on {target_player}")
                 res = await self.ha_api.play_music_assistant(
@@ -536,6 +558,26 @@ class ToolExecutor:
                 tool_logger.info(f"MA Play Result: {res}")
 
                 is_ma_err = isinstance(res, dict) and res.get("status") == "error"
+                if not is_ma_err:
+                    await asyncio.sleep(1.8)
+                    post_st = await self.ha_api.get_entity_state(target_player)
+                    post_state = post_st.get("state") if isinstance(post_st, dict) else None
+                    if post_state not in ("playing", "buffering"):
+                        tool_logger.warning(f"[MA PLAY POST-CHECK] Player {target_player} did not start playing (state={post_state})")
+                        if on_feedback:
+                            await on_feedback("error", False)
+                        return {
+                            "status": "error",
+                            "player": target_player,
+                            "player_state": post_state,
+                            "error": f"Команда отправлена на {target_player}, но воспроизведение не началось (состояние плеера: {post_state}).",
+                        }
+                    if isinstance(res, dict):
+                        res["player_state"] = post_state
+                        attrs = post_st.get("attributes") if isinstance(post_st, dict) else {}
+                        if isinstance(attrs, dict) and attrs.get("media_title"):
+                            res["media_title"] = attrs.get("media_title")
+
                 if turn_state is not None and not is_ma_err:
                     turn_state["tool_executed"] = True
                     turn_state["playback_changed"] = True
