@@ -296,7 +296,7 @@ class ToolExecutor:
                         station_dev = dev
                     elif service_data.get("entity_id"):
                         req_eid = str(service_data["entity_id"])
-                        global_def_player = str((options or {}).get("default_music_player") or "").strip()
+                        global_def_player = str((options or {}).get("default_media_player") or (options or {}).get("default_music_player") or "").strip()
                         for d_item in self.device_manager.get_all_devices():
                             if not isinstance(d_item, dict) or d_item.get("device_type") != "yandex_station" or not d_item.get("mac"):
                                 continue
