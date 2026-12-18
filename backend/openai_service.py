@@ -64,7 +64,7 @@ class OpenAIService:
         self.options_callback = options_callback
         self.ducking_manager = ducking_manager
         self.quasar_manager = quasar_manager
-        self.tool_executor = ToolExecutor(ha_api, quasar_manager=quasar_manager, ducking_manager=ducking_manager)
+        self.tool_executor = ToolExecutor(ha_api, quasar_manager=quasar_manager, ducking_manager=ducking_manager, device_manager=device_manager)
         self.dialogue_history: Dict[str, Dict[str, Any]] = {}
         self._active_playback_tasks: Dict[str, asyncio.Task] = {}
 

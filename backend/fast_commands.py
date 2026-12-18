@@ -140,6 +140,40 @@ async def handle_direct_volume_command(
     if new_vol is None and delta is None:
         return None
 
+    dev = device_manager.get_device(mac) if device_manager else None
+    if dev and dev.get("device_type") == "yandex_station":
+        is_voice_cmd = ("голос" in t) or ("говори" in t)
+        airplay_playing = bool(dev.get("airplay_active", False))
+        ma_playing = False
+        if not airplay_playing and music_player and ha_api:
+            try:
+                st = await ha_api.get_entity_state(music_player)
+                ma_playing = isinstance(st, dict) and st.get("state") == "playing"
+            except Exception:
+                pass
+        music_playing = airplay_playing or ma_playing
+
+        if not is_voice_cmd and (music_playing or new_vol is not None):
+            cmd_payload: Dict[str, Any] = {"type": "set_volume"}
+            if new_vol is not None:
+                cmd_payload["level"] = new_vol
+            else:
+                cmd_payload["delta"] = 0.15 if (delta or 0.0) > 0 else -0.15
+            await device_manager.send_command(mac, cmd_payload)
+            logger.info(f"[OPENAI VOLUME] Station music volume -> ALSA Music ({cmd_payload}, mac={mac})")
+            return True
+
+        dev_cfg = device_manager.get_device_config(mac)
+        cur_spk = float(dev_cfg.get("speaker_volume") if dev_cfg.get("speaker_volume") is not None else 0.15)
+        if new_vol is not None:
+            new_spk = round(max(0.04, min(1.0, new_vol)), 2)
+        else:
+            step = 0.04 if (delta or 0.0) > 0 else -0.04
+            new_spk = round(max(0.04, min(1.0, cur_spk + step)), 2)
+        await device_manager.update_device_config(mac, {"speaker_volume": new_spk})
+        logger.info(f"[OPENAI VOLUME] Station voice speaker_volume {cur_spk:.2f} -> {new_spk:.2f} (mac={mac})")
+        return True
+
     if delta is not None:
         base_vol = ducking_manager.get_saved_volume(mac) if ducking_manager else None
         if base_vol is None:

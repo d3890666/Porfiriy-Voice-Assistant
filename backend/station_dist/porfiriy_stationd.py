@@ -1294,23 +1294,23 @@ async def run_daemon():
 
                 rx_task = asyncio.create_task(ws_receiver())
 
-            async def media_state_loop():
-                last_state = None
-                while True:
-                    try:
-                        cur = (_is_airplay_playing(player), round(_music_vol_state["pct"] / 100.0, 2))
-                        if cur != last_state:
-                            last_state = cur
-                            await ws.send(json.dumps({
-                                "type": "media_state",
-                                "airplay_active": cur[0],
-                                "music_volume": cur[1],
-                            }))
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception:
-                        pass
-                    await asyncio.sleep(2.0)
+                async def media_state_loop():
+                    last_state = None
+                    while True:
+                        try:
+                            cur = (_is_airplay_playing(player), round(_music_vol_state["pct"] / 100.0, 2))
+                            if cur != last_state:
+                                last_state = cur
+                                await ws.send(json.dumps({
+                                    "type": "media_state",
+                                    "airplay_active": cur[0],
+                                    "music_volume": cur[1],
+                                }))
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception:
+                            pass
+                        await asyncio.sleep(2.0)
 
                 media_task = asyncio.create_task(media_state_loop())
                 try:
