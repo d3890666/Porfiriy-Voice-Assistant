@@ -764,11 +764,44 @@ class NonBlockingAudioPlayer:
                         pass
 
 
+MASTER_VOICE_BASE_PCT = 62
+MUSIC_VOL_STATE_PATH = "/tmp/porfiriy_music_vol"
+_music_vol_state = {"pct": 100, "ducked": False}
+
+
+def _load_music_vol() -> int:
+    try:
+        if os.path.exists(MUSIC_VOL_STATE_PATH):
+            val = int(open(MUSIC_VOL_STATE_PATH).read().strip())
+            _music_vol_state["pct"] = max(10, min(100, val))
+    except Exception:
+        pass
+    return _music_vol_state["pct"]
+
+
+def _save_music_vol(pct: int) -> None:
+    try:
+        with open(MUSIC_VOL_STATE_PATH, "w") as f:
+            f.write(str(int(pct)))
+    except Exception:
+        pass
+
+
+def _ensure_master_voice_baseline() -> None:
+    try:
+        subprocess.run(["amixer", "set", "Master", f"{MASTER_VOICE_BASE_PCT}%"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2.0)
+        print(f"[STATIOND] Master voice baseline -> {MASTER_VOICE_BASE_PCT}%", flush=True)
+    except Exception:
+        pass
+
+
 def duck_music(enable: bool):
     if enable and (os.path.exists("/data/opt/disable_ducking") or os.path.exists("/tmp/disable_ducking")):
         return
-    pct = "25%" if enable else "100%"
-    subprocess.Popen(["amixer", "set", "Music", pct], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    _music_vol_state["ducked"] = bool(enable)
+    cur_pct = _music_vol_state["pct"]
+    target = min(25, cur_pct) if enable else cur_pct
+    subprocess.Popen(["amixer", "set", "Music", f"{target}%"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def pcm16_to_wav_bytes(pcm: bytes, sr: int = 16000) -> bytes:
@@ -805,17 +838,9 @@ def get_station_ip() -> str:
     return "127.0.0.1"
 
 
-def _apply_master_volume(level=None, delta=None) -> None:
-    """Регулирует аппаратный микшер ALSA Master напрямую на Станции."""
-    import re as _re_vol
-    cur_pct = 50
-    try:
-        out = subprocess.check_output(["amixer", "get", "Master"], text=True, stderr=subprocess.DEVNULL, timeout=2.0)
-        m = _re_vol.search(r"\[(\d+)%\]", out)
-        if m:
-            cur_pct = int(m.group(1))
-    except Exception:
-        pass
+def _apply_music_volume(level=None, delta=None) -> int:
+    """Регулирует громкость музыки через ALSA Music (не трогая Master для голоса/шиммеров)."""
+    cur_pct = _music_vol_state["pct"]
     try:
         if level is not None:
             v = float(level)
@@ -825,15 +850,32 @@ def _apply_master_volume(level=None, delta=None) -> None:
             step = int(round(d * 100)) if abs(d) <= 1.0 else int(round(d))
             pct = cur_pct + step
         else:
-            return
-        pct = max(5, min(100, pct))
-        subprocess.run(["amixer", "set", "Master", f"{pct}%"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2.0)
-        print(f"[STATIOND] Volume Master -> {pct}%", flush=True)
+            return cur_pct
+        pct = max(10, min(100, pct))
+        _music_vol_state["pct"] = pct
+        _save_music_vol(pct)
+        apply_pct = min(25, pct) if _music_vol_state["ducked"] else pct
+        subprocess.run(["amixer", "set", "Music", f"{apply_pct}%"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2.0)
+        print(f"[STATIOND] Volume Music -> {pct}% (applied={apply_pct}%)", flush=True)
+        return pct
     except Exception as e:
-        print(f"[STATIOND] Volume Master error: {e}", flush=True)
+        print(f"[STATIOND] Volume Music error: {e}", flush=True)
+        return cur_pct
+
+
+def _is_airplay_playing(player_obj=None) -> bool:
+    try:
+        if player_obj is not None and getattr(player_obj, "_proc", None) is not None and player_obj._proc.poll() is None:
+            return False
+        with open("/proc/asound/card0/pcm0p/sub0/status", "r") as f:
+            return "RUNNING" in f.read()
+    except Exception:
+        return False
 
 
 async def run_daemon():
+    _load_music_vol()
+    _ensure_master_voice_baseline()
     fallback_host = os.environ.get("PORFIRIY_HOST", "").strip()
     if not fallback_host and os.path.exists("/data/opt/porfiriy_host"):
         fallback_host = open("/data/opt/porfiriy_host").read().strip()
@@ -1239,11 +1281,38 @@ async def run_daemon():
                                         led.set_state("listening")
                                         await ws.send(json.dumps({"type": "wake_word_detected", "score": 1.0, "infer_ms": 0.0}))
                                 elif mtype == "set_volume":
-                                    asyncio.create_task(asyncio.to_thread(_apply_master_volume, data.get("level"), data.get("delta")))
+                                    def _vol_and_notify(lvl=data.get("level"), dlt=data.get("delta")):
+                                        return _apply_music_volume(lvl, dlt)
+                                    pct = await asyncio.to_thread(_vol_and_notify)
+                                    await ws.send(json.dumps({
+                                        "type": "media_state",
+                                        "airplay_active": _is_airplay_playing(player),
+                                        "music_volume": round(pct / 100.0, 2),
+                                    }))
                             except Exception as e_rx:
                                 print(f"[STATIOND] RX parse note: {e_rx}", flush=True)
 
                 rx_task = asyncio.create_task(ws_receiver())
+
+            async def media_state_loop():
+                last_state = None
+                while True:
+                    try:
+                        cur = (_is_airplay_playing(player), round(_music_vol_state["pct"] / 100.0, 2))
+                        if cur != last_state:
+                            last_state = cur
+                            await ws.send(json.dumps({
+                                "type": "media_state",
+                                "airplay_active": cur[0],
+                                "music_volume": cur[1],
+                            }))
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        pass
+                    await asyncio.sleep(2.0)
+
+                media_task = asyncio.create_task(media_state_loop())
                 try:
                     while True:
                         raw = await arecord_proc.stdout.readexactly(BYTES_PER_BLOCK_48K)
@@ -1517,6 +1586,7 @@ async def run_daemon():
                                     await ws.send(json.dumps({"type": "listen_timeout"}))
                 finally:
                     rx_task.cancel()
+                    media_task.cancel()
                     player.stop_now()
                     duck_music(False)
                     if arecord_proc and arecord_proc.returncode is None:

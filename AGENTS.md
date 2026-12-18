@@ -89,7 +89,7 @@
         4. При несовместимом изменении формата синка поднимать `SYNC_PROTOCOL_VERSION` в `db.py` (защита от рассинхрона версий).
         5. Делегирование `delegate_to_home` (`/api/cluster/delegate`) обязано работать строго через **Gemini Live API** (`GeminiProxyClient` с `system_prompt=...`, `ha_api=...`, `response_modalities=["AUDIO"]`, `manual_vad=True`) и с защитой от рекурсии (`allow_cluster_delegate=False`).
         6. Деплой обновлений выполняется на **оба** узла (Москва + Дача; пути и команды в `/share/.porfiriy_infra_notes.json`).
-*   **Звук, голос и шиммеры (железные правила громкости)**:
+*   **Звук, голос и шиммеры (железные правила громкости)** — подробно в `docs/AUDIO_AND_MEDIA_ARCHITECTURE.md` (ОБЯЗАТЕЛЬНО читать перед любыми правками звука/медиа):
     1. **НИКОГДА** не отправлять сырой PCM (`synthesize_text`, Gemini audio) или earcons (`get_earcon_pcm(..., volume=1.0)`) на колонки без масштабирования под настройки устройства (Яндекс Станция играет PCM с `1.0` на полной аппаратной громкости).
     2. Любой голос (диалог, планировщик, OpenAI/Quasar, ESP32, PC-стример) обязан проходить через `compute_response_voice_gain(...)` + `scale_pcm16(...)` (с учётом `speaker_volume`, адаптивной громкости и `quiet_mode`).
     3. Любые шиммеры/биперы/таймеры (`wake`, `eos`, `timeout`, `smarthome`, `volume`, `alarm_chime`, тест в Web UI, `play_earcon_ssh`) обязаны проходить через `compute_earcon_volume(base_gain, dev_cfg, options, quiet_active)` (с учётом `earcon_volume_scale` и `quiet_mode`).

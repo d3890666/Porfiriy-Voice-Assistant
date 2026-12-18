@@ -2686,6 +2686,14 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                             session_task.cancel()
                         else:
                             device_manager.set_device_state(client_mac, "idle")
+                    elif mtype == "media_state":
+                        device_manager.update_device_runtime(
+                            client_mac,
+                            {
+                                "airplay_active": bool(data.get("airplay_active", False)),
+                                "music_volume": data.get("music_volume"),
+                            },
+                        )
                     elif mtype == "ww_telemetry":
                         if data.get("noise_floor_dbfs") is not None:
                             try:

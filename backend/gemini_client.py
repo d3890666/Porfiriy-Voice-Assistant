@@ -466,9 +466,27 @@ class GeminiProxyClient:
             ),
         )
 
+        set_assistant_audio_tool = _make_decl(
+            name="set_assistant_audio",
+            description=(
+                "Adjust Porfiriy's own voice volume or earcon/shimmer volume on the current speaker "
+                "('говори тише/громче', 'голос на 20%', 'шиммеры тише'). Do NOT use for music."
+            ),
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "target": types.Schema(type=types.Type.STRING, enum=["voice", "earcons"], description="Target: 'voice' (default) or 'earcons'."),
+                    "action": types.Schema(type=types.Type.STRING, enum=["up", "down", "set"], description="Action: 'up', 'down', or 'set'."),
+                    "level": types.Schema(type=types.Type.NUMBER, description="Target level (0..100 or 0.0..1.0) when action='set'."),
+                },
+                required=["action"],
+            ),
+        )
+
         base_decls = [
             ha_tool, get_state_tool, search_music_tool, play_music_tool,
             schedule_create_tool, schedule_list_tool, schedule_manage_tool, bus_watch_tool,
+            set_assistant_audio_tool,
         ]
         inspect_camera_tool = _make_decl(
             name="inspect_camera",

@@ -285,21 +285,32 @@ class ToolExecutor:
 
                 orig_vol_service = service
                 target_player_state = None
-                if domain == "media_player" and service in ("volume_up", "volume_down") and service_data.get("entity_id"):
+                _is_station_own_player = (
+                    domain == "media_player"
+                    and dev
+                    and dev.get("device_type") == "yandex_station"
+                    and self.device_manager
+                    and dev.get("mac")
+                    and (not target_default_player or service_data.get("entity_id") == target_default_player)
+                )
+                if domain == "media_player" and service_data.get("entity_id") and (
+                    service in ("volume_up", "volume_down", "volume_set", "media_pause", "media_stop", "media_play_pause")
+                ):
                     try:
                         st = await self.ha_api.get_entity_state(str(service_data["entity_id"]))
                         target_player_state = (st or {}).get("state") if isinstance(st, dict) else None
-                        cur_vol = (st or {}).get("attributes", {}).get("volume_level") if isinstance(st, dict) else None
-                        if cur_vol is not None:
-                            delta = 0.12 if service == "volume_up" else -0.12
-                            new_vol = round(min(1.0, max(0.05, float(cur_vol) + delta)), 2)
-                            tool_logger.info(
-                                f"[HA-VOL] Converted {service} -> volume_set on {service_data['entity_id']} ({float(cur_vol):.2f} -> {new_vol:.2f})"
-                            )
-                            service = "volume_set"
-                            service_data["volume_level"] = new_vol
+                        if service in ("volume_up", "volume_down") and not _is_station_own_player:
+                            cur_vol = (st or {}).get("attributes", {}).get("volume_level") if isinstance(st, dict) else None
+                            if cur_vol is not None:
+                                delta = 0.12 if service == "volume_up" else -0.12
+                                new_vol = round(min(1.0, max(0.05, float(cur_vol) + delta)), 2)
+                                tool_logger.info(
+                                    f"[HA-VOL] Converted {service} -> volume_set on {service_data['entity_id']} ({float(cur_vol):.2f} -> {new_vol:.2f})"
+                                )
+                                service = "volume_set"
+                                service_data["volume_level"] = new_vol
                     except Exception as e_vol:
-                        tool_logger.debug(f"[HA-VOL] Step conversion skipped: {e_vol}")
+                        tool_logger.debug(f"[HA-VOL] State/step check skipped: {e_vol}")
 
                 if domain == "media_player" and service == "volume_set" and service_data.get("volume_level") is not None:
                     try:
@@ -338,13 +349,42 @@ class ToolExecutor:
                         if vol_lvl is not None:
                             self.ducking_manager.set_explicit_volume(dev.get("mac", ""), float(vol_lvl))
 
+                if _is_station_own_player and orig_vol_service in ("volume_up", "volume_down", "volume_set"):
+                    ma_playing = (target_player_state == "playing")
+                    airplay_playing = bool((dev or {}).get("airplay_active", False))
+                    if ma_playing or airplay_playing or orig_vol_service == "volume_set":
+                        cmd_payload: Dict[str, Any] = {"type": "set_volume"}
+                        if orig_vol_service in ("volume_up", "volume_down"):
+                            cmd_payload["delta"] = 0.15 if orig_vol_service == "volume_up" else -0.15
+                        elif service_data.get("volume_level") is not None:
+                            cmd_payload["level"] = float(service_data["volume_level"])
+                        await self.device_manager.send_command(dev["mac"], cmd_payload)
+                        tool_logger.info(f"[STATION-MUSIC-VOL] Routed {orig_vol_service} -> ALSA Music ({cmd_payload})")
+                        if on_feedback:
+                            await on_feedback("success", False)
+                        if turn_state is not None:
+                            turn_state["tool_executed"] = True
+                            turn_state["volume_changed"] = True
+                        return {"status": "success", "target": "station_music_alsa", "command": cmd_payload}
+                    else:
+                        dev_cfg = self.device_manager.get_device_config(dev["mac"])
+                        cur_spk = float(dev_cfg.get("speaker_volume") if dev_cfg.get("speaker_volume") is not None else 0.15)
+                        step = 0.04 if orig_vol_service == "volume_up" else -0.04
+                        new_spk = round(max(0.04, min(1.0, cur_spk + step)), 2)
+                        await self.device_manager.update_device_config(dev["mac"], {"speaker_volume": new_spk})
+                        tool_logger.info(f"[ASSISTANT-VOL] No music playing -> speaker_volume {cur_spk:.2f} -> {new_spk:.2f}")
+                        if on_feedback:
+                            await on_feedback("success", False)
+                        if turn_state is not None:
+                            turn_state["tool_executed"] = True
+                            turn_state["volume_changed"] = True
+                        return {"status": "success", "target": "assistant_voice", "speaker_volume": new_spk}
+
                 if (
-                    domain == "media_player"
+                    _is_station_own_player
                     and service in ("media_pause", "media_stop", "media_play_pause")
+                    and target_player_state != "playing"
                     and self.quasar_manager
-                    and dev
-                    and dev.get("device_type") == "yandex_station"
-                    and (not target_default_player or service_data.get("entity_id") == target_default_player)
                 ):
                     speaker_ip = get_device_ip(dev)
                     if speaker_ip and await self.quasar_manager.stop_station_airplay_if_playing(speaker_ip):
@@ -362,26 +402,6 @@ class ToolExecutor:
                     service_data=service_data,
                 )
                 tool_logger.info(f"HA Action Result: {action_res}")
-
-                if (
-                    domain == "media_player"
-                    and orig_vol_service in ("volume_up", "volume_down", "volume_set")
-                    and dev
-                    and dev.get("device_type") == "yandex_station"
-                    and self.device_manager
-                    and dev.get("mac")
-                    and (not target_default_player or service_data.get("entity_id") == target_default_player)
-                ):
-                    if orig_vol_service in ("volume_up", "volume_down") and target_player_state != "playing":
-                        await self.device_manager.send_command(
-                            dev["mac"],
-                            {"type": "set_volume", "delta": 0.12 if orig_vol_service == "volume_up" else -0.12},
-                        )
-                    elif service == "volume_set" and service_data.get("volume_level") is not None:
-                        await self.device_manager.send_command(
-                            dev["mac"],
-                            {"type": "set_volume", "level": float(service_data["volume_level"])},
-                        )
 
                 has_data = bool(action_res.get("has_response_data", False)) if isinstance(action_res, dict) else False
                 if isinstance(action_res, dict) and action_res.get("status") == "error":
@@ -430,6 +450,36 @@ class ToolExecutor:
                             "inspect_camera(entity_id=..., delay_seconds=3, question=...). NEVER claim what is or isn't in frame without calling inspect_camera first."
                         )
                 return safe_result
+
+            if name == "set_assistant_audio":
+                if not self.device_manager or not dev or not dev.get("mac"):
+                    return {"status": "error", "error": "Device context unavailable"}
+                mac = dev["mac"]
+                target = str(args.get("target") or "voice").strip().lower()
+                action = str(args.get("action") or "down").strip().lower()
+                dev_cfg = self.device_manager.get_device_config(mac)
+                if target == "earcons":
+                    cur = float(dev_cfg.get("earcon_volume_scale") if dev_cfg.get("earcon_volume_scale") is not None else options.get("earcon_volume_scale", 0.70))
+                    if action == "set" and args.get("level") is not None:
+                        lv = float(args["level"])
+                        new_val = round(max(0.0, min(1.5, lv / 100.0 if lv > 1.5 else lv)), 2)
+                    else:
+                        new_val = round(max(0.0, min(1.5, cur + (0.20 if action == "up" else -0.20))), 2)
+                    await self.device_manager.update_device_config(mac, {"earcon_volume_scale": new_val})
+                else:
+                    cur = float(dev_cfg.get("speaker_volume") if dev_cfg.get("speaker_volume") is not None else 0.15)
+                    if action == "set" and args.get("level") is not None:
+                        lv = float(args["level"])
+                        new_val = round(max(0.04, min(1.0, lv / 100.0 if lv > 1.0 else lv)), 2)
+                    else:
+                        new_val = round(max(0.04, min(1.0, cur + (0.04 if action == "up" else -0.04))), 2)
+                    await self.device_manager.update_device_config(mac, {"speaker_volume": new_val})
+                if turn_state is not None:
+                    turn_state["tool_executed"] = True
+                    turn_state["volume_changed"] = True
+                if on_feedback:
+                    await on_feedback("success", False)
+                return {"status": "ok", "target": target, "value": new_val}
 
             if name == "get_ha_state":
                 entity_id = args.get("entity_id")

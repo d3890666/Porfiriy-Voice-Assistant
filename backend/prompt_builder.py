@@ -244,6 +244,19 @@ async def build_system_prompt(
                 f"When handling ambiguous smart home requests (e.g. 'turn on light', 'close curtains'), "
                 f"ALWAYS prioritize devices located in '{area_name}'."
             )
+        if isinstance(dev, dict) and dev.get("device_type") == "yandex_station":
+            d_cfg = dev.get("config") or {}
+            ap_act = bool(dev.get("airplay_active", False))
+            m_vol = dev.get("music_volume")
+            m_str = f"{int(round(float(m_vol) * 100))}%" if m_vol is not None else "100%"
+            v_str = f"{int(round(float(d_cfg.get('speaker_volume', 0.15)) * 100))}%"
+            e_str = f"{int(round(float(d_cfg.get('earcon_volume_scale', 0.70)) * 100))}%"
+            parts.append(
+                f"STATION AUDIO STATE: AirPlay={'active' if ap_act else 'idle'} (music={m_str}) | "
+                f"Porfiriy voice={v_str}, earcons={e_str}. "
+                "For music volume/pause use `media_player` (`volume_up`/`volume_down`/`volume_set`/`media_pause` — backend routes music volume to ALSA Music). "
+                "If user explicitly asks to change YOUR voice or shimmers ('говори тише/громче', 'шиммеры тише'), call `set_assistant_audio`."
+            )
 
     if plugin_registry_singleton:
         try:
