@@ -1013,6 +1013,8 @@ class ShairportMetadataDacp:
             }
 
     def _resolve_dacp_endpoint(self, dacp_id: str):
+        import socket
+        import struct
         if not dacp_id:
             return None, None
         q = b"\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x05_dacp\x04_tcp\x05local\x00\x00\x0c\x00\x01"
