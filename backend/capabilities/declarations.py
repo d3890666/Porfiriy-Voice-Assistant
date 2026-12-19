@@ -112,8 +112,9 @@ def build_all_tool_declarations(
     media_control_tool = _make_decl(
         name="media_control",
         description=(
-            "Unified playback & music volume controller across all rooms/speakers (Music Assistant, AirPlay, HA players). "
-            "ALWAYS use this for pause, stop, resume/play, next/previous track, music volume_up/volume_down/volume_set, or checking what is currently playing (status)."
+            "Unified playback & volume controller across all rooms/speakers (Music Assistant, AirPlay, HA players). "
+            "ALWAYS use this for pause, stop, resume/play, next/previous track, checking what is currently playing (status), "
+            "and ALL generic volume commands ('тише', 'громче', 'сделай тише/громче', 'убавь/прибавь громкость', 'громкость N%')."
         ),
         parameters=types.Schema(
             type=types.Type.OBJECT,
@@ -252,8 +253,9 @@ def build_all_tool_declarations(
     set_assistant_audio_tool = _make_decl(
         name="set_assistant_audio",
         description=(
-            "Adjust Porfiriy's own voice volume or earcon/shimmer volume on the current speaker "
-            "('говори тише/громче', 'голос на 20%', 'шиммеры тише'). Do NOT use for music."
+            "ONLY use when user EXPLICITLY mentions your voice or shimmers "
+            "('говори тише/громче', 'твой голос на 20%', 'шиммеры тише'). "
+            "NEVER use for generic 'тише/громче/сделай тише/громкость' — ALWAYS use media_control."
         ),
         parameters=types.Schema(
             type=types.Type.OBJECT,

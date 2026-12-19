@@ -647,8 +647,10 @@ class PlaybackStateWatcher:
 
         lines.append(
             "MEDIA ROUTING: For searching/starting NEW music use Music Assistant MCP (`search_music`, `play`). "
-            "For pause, stop, resume, next/previous track, music volume, or checking what is currently playing (`action='status'`) ALWAYS use `media_control` (supports `target` room/speaker or `'all'`). "
-            "If user explicitly asks to change YOUR voice or shimmers ('говори тише/громче', 'шиммеры тише'), use `set_assistant_audio`."
+            "For pause, stop, resume, next/previous track, checking what is playing (`action='status'`), "
+            "AND ALL generic volume commands ('тише', 'громче', 'сделай тише/громче', 'убавь/прибавь звук', 'громкость N%') "
+            "ALWAYS use `media_control` (supports `target` room/speaker or `'all'`; it automatically routes to MA, AirPlay, or your voice when idle). "
+            "Use `set_assistant_audio` ONLY when the user EXPLICITLY says 'говори тише/громче', 'твой голос', or 'шиммеры/звуки уведомлений'."
         )
         return " ".join(lines)
 
