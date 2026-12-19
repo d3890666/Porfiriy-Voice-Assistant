@@ -267,7 +267,7 @@ def build_all_tool_declarations(
     )
 
     base_decls = [
-        ha_tool, get_state_tool, search_music_tool, play_music_tool,
+        ha_tool, get_state_tool, search_music_tool, play_music_tool, media_control_tool,
         schedule_create_tool, schedule_list_tool, schedule_manage_tool, bus_watch_tool,
         set_assistant_audio_tool,
     ]

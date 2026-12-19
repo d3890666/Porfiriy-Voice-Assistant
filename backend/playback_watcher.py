@@ -72,8 +72,14 @@ class PlaybackStateWatcher:
             return None
 
         cfg = dev.get("config") if isinstance(dev.get("config"), dict) else {}
-        global_def = str((options or {}).get("default_media_player") or "").strip()
-        ha_eid = str(cfg.get("music_player") or global_def or "").strip() or None
+        opts = options or {}
+        try:
+            from prompt_builder import resolve_target_player
+            resolved = str(resolve_target_player(dev, opts) or "").strip()
+        except Exception:
+            resolved = ""
+        global_def = str(opts.get("default_media_player") or opts.get("default_music_player") or "").strip()
+        ha_eid = resolved or str(cfg.get("music_player") or global_def or "").strip() or None
         zone_id = f"dev:{mac}"
         z = self.zones.get(zone_id)
         if z is None:
@@ -91,6 +97,18 @@ class PlaybackStateWatcher:
                 z.area = str(cfg.get("area") or dev.get("area") or "")
             if ha_eid:
                 z.ha_entity_id = ha_eid
+        if dev.get("airplay_active") is not None:
+            z.airplay_active = bool(dev.get("airplay_active"))
+        ap_meta = dev.get("airplay_meta") if isinstance(dev.get("airplay_meta"), dict) else None
+        if ap_meta:
+            z.airplay_session_active = bool(ap_meta.get("session_active", z.airplay_session_active))
+            z.dacp_ready = bool(ap_meta.get("dacp_ready", z.dacp_ready))
+            if ap_meta.get("client_ip"):
+                z.client_ip = str(ap_meta["client_ip"])
+            if ap_meta.get("title"):
+                z.title = str(ap_meta["title"])
+            if ap_meta.get("artist"):
+                z.artist = str(ap_meta["artist"])
         self._mac_to_zone[mac] = zone_id
         if z.ha_entity_id:
             self._entity_to_zone[z.ha_entity_id] = zone_id
@@ -331,6 +349,11 @@ class PlaybackStateWatcher:
             ]
             if matched:
                 return [matched[0]], None
+            if dev and dev.get("mac"):
+                own_id = self._mac_to_zone.get(str(dev["mac"]).strip().lower())
+                own_zone = self.zones.get(own_id) if own_id else None
+                if own_zone is not None and (own_zone.state != "idle" or own_zone.airplay_active):
+                    return [own_zone], None
             return [], f"Колонка или зона '{target}' не найдена."
 
         if dev and dev.get("mac"):
