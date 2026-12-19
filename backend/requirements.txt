@@ -9,3 +9,4 @@ asyncssh>=2.14.0
 telethon>=1.36.0
 maxapi-python==2.5.0
 
+yt-dlp>=2025.1.15

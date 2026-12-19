@@ -40,3 +40,5 @@ wear_os_app/local.properties
 
 # Local infrastructure & SSH access notes (strictly gitignored)
 .porfiriy_infra_local.json
+
+frontend/node_modules/

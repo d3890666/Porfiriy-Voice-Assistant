@@ -494,23 +494,13 @@ class ClusterManager:
         speaker_user_id: Optional[str] = None,
         speaker_name: str = "",
     ) -> Dict[str, Any]:
-        """Исполняет поручение от соседнего дома строго через Gemini Live API (WebSocket)."""
+        """Исполняет поручение от соседнего дома через единую точку входа PorfiriyKernel (Gemini Live API)."""
         if not self.options_callback or not self.tool_executor:
             return {"status": "error", "error": "ClusterManager is not configured with options_callback/tool_executor"}
-        try:
-            from google.genai import types
-            from config import DEFAULT_GEMINI_MODEL, get_active_api_key
-            from gemini_client import GeminiProxyClient, build_function_response_with_media, send_live_media_via_client_content
-            from prompt_builder import build_system_prompt
-        except ImportError as e:
-            return {"status": "error", "error": f"Gemini Live dependencies missing: {e}"}
+
+        from kernel import PorfiriyKernel, TurnRequest
 
         options = self.options_callback()
-        api_key = get_active_api_key(options.get("gemini_api_key", ""))
-        if not api_key:
-            return {"status": "error", "error": "Gemini API key is not configured on this node"}
-
-        model = options.get("gemini_model") or DEFAULT_GEMINI_MODEL
         extra_ctx = (
             f"### DELEGATED CROSS-HOME REQUEST:\n"
             f"- Target House: {self._site_title} ({self._site_id}).\n"
@@ -518,88 +508,32 @@ class ClusterManager:
             f"- Execute this request using THIS house's Home Assistant devices, sensors, cameras, and local playbooks. "
             f"Return a concise factual summary in Russian."
         )
-        system_prompt = await build_system_prompt(
-            options,
-            self.ha_api,
-            mode="satellite",
-            extra_context=extra_ctx,
-            compact_plugins=True,
-        )
-        proxy = GeminiProxyClient(
-            api_key=api_key,
-            system_prompt=system_prompt,
+        kernel = PorfiriyKernel(
             ha_api=self.ha_api,
-            voice_name=options.get("voice_name", "Charon"),
-            model=model,
-            enable_google_search=False,
-            response_modalities=["AUDIO"],
-            manual_vad=True,
+            tool_executor=self.tool_executor,
+            options_callback=self.options_callback,
         )
-
-        output_parts: List[str] = []
-        captured_images: List[bytes] = []
-        turn_state: Dict[str, Any] = {
-            "allow_cluster_delegate": False,
-            "speaker": {"user_id": speaker_user_id, "user_name": speaker_name, "confident": bool(speaker_user_id)},
-        }
-
-        async def _on_media(frames_list, _ref_list):
-            if frames_list:
-                captured_images.extend(frames_list)
-            return True
-
-        async with proxy.connect() as session:
-            await session.send_client_content(
-                turns=[types.Content(role="user", parts=[types.Part.from_text(text=request_text)])],
-                turn_complete=True,
-            )
-            turn_done = False
-            while not turn_done:
-                async for response in session.receive():
-                    if response.tool_call:
-                        fn_resps = []
-                        for call in list(response.tool_call.function_calls or []):
-                            call_args = dict(call.args) if call.args else {}
-                            before_len = len(captured_images)
-                            res = await self.tool_executor.execute(
-                                call.name,
-                                call_args,
-                                options,
-                                dev={"mac": f"cluster_{self._site_id}", "name": self._site_title, "area_name": ""},
-                                turn_state=turn_state,
-                                user_query=request_text,
-                                on_media=_on_media,
-                            )
-                            new_frames = captured_images[before_len:]
-                            if new_frames:
-                                fr, attached = build_function_response_with_media(call.id, call.name, res, new_frames, [])
-                                if not attached:
-                                    await send_live_media_via_client_content(session, new_frames, [], tag="CLUSTER")
-                                fn_resps.append(fr)
-                            else:
-                                fn_resps.append(types.FunctionResponse(id=call.id, name=call.name, response=res))
-                        await session.send_tool_response(function_responses=fn_resps)
-                        continue
-
-                    sc = getattr(response, "server_content", None)
-                    if sc:
-                        out_tr = getattr(sc, "output_transcription", None)
-                        if out_tr and getattr(out_tr, "text", None):
-                            output_parts.append(out_tr.text)
-                        mt = getattr(sc, "model_turn", None)
-                        if mt and getattr(mt, "parts", None):
-                            for part in mt.parts:
-                                if getattr(part, "text", None) and not getattr(part, "thought", False):
-                                    output_parts.append(part.text)
-                        if getattr(sc, "turn_complete", False):
-                            turn_done = True
-                            break
-
+        res = await kernel.run_turn(
+            TurnRequest(
+                channel="cluster_delegate",
+                user_text=request_text,
+                device={"mac": f"cluster_{self._site_id}", "name": self._site_title, "area_name": ""},
+                speaker_user_id=speaker_user_id,
+                speaker_name=speaker_name,
+                speaker_verified=bool(speaker_user_id),
+                extra_context=extra_ctx,
+                allow_cluster_delegate=False,
+                apply_russian_itn=False,
+            ),
+            options=options,
+        )
+        if res.status != "ok":
+            return {"status": "error", "error": res.error or "Delegated Live turn failed"}
         return {
             "status": "ok",
             "home": self._site_title,
-            "reply": "".join(output_parts).strip() or "Выполнено.",
-            "images_b64": [base64.b64encode(img).decode("ascii") for img in captured_images[:4]],
+            "reply": res.reply_text or "Выполнено.",
+            "images_b64": [base64.b64encode(img).decode("ascii") for img in res.captured_images[:4]],
         }
 
     async def forward_tg_message_to_peer(self, msg: Dict[str, Any]) -> bool:

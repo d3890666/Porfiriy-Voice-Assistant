@@ -507,10 +507,16 @@ class SFaceRecognizer:
         return best_name, max(0.0, best_score)
 
 
-class IntercomWatcher:
+from watchers_base import PersistentWatcherBase
+
+
+class IntercomWatcher(PersistentWatcherBase):
     """Фоновый вотчер домофона: живой HLS -> YuNet локально -> Gemini верификация -> открытие + фото-отчёт."""
 
+    kv_key = "intercom_active_watch"
+
     def __init__(self):
+        super().__init__()
         self.detector = YuNetFaceDetector()
         self.sface = SFaceRecognizer()
         self._task: Optional[asyncio.Task] = None
@@ -617,35 +623,22 @@ class IntercomWatcher:
         return self.get_status()
 
     def _save_persisted_state(self) -> None:
-        try:
-            from db import db_singleton
-            db_singleton.set_kv(
-                "intercom_active_watch",
-                {
-                    "expires_at": self.expires_at,
-                    "delay_until": self.delay_until,
-                    "target_person": self.target_person,
-                    "dry_run": self.dry_run,
-                    "debug_tg": self.debug_tg,
-                    "notify_target": self.notify_target,
-                },
-            )
-        except Exception as e:
-            logger.warning(f"[INTERCOM] Failed to persist active watch: {e}")
+        self.save_persisted_state(
+            {
+                "expires_at": self.expires_at,
+                "delay_until": self.delay_until,
+                "target_person": self.target_person,
+                "dry_run": self.dry_run,
+                "debug_tg": self.debug_tg,
+                "notify_target": self.notify_target,
+            }
+        )
 
     def _clear_persisted_state(self) -> None:
-        try:
-            from db import db_singleton
-            db_singleton.set_kv("intercom_active_watch", None)
-        except Exception:
-            pass
+        self.clear_persisted_state()
 
     async def restore_if_active(self, ha_api, options: Dict[str, Any]) -> bool:
-        try:
-            from db import db_singleton
-            saved = db_singleton.get_kv("intercom_active_watch")
-        except Exception:
-            return False
+        saved = self.load_persisted_state()
         if not isinstance(saved, dict):
             return False
         now = time.time()
@@ -869,42 +862,18 @@ class IntercomWatcher:
         )
         content_parts.append(types.Part.from_text(text=prompt))
 
-        client = genai.Client(http_options={"api_version": "v1alpha"}, api_key=api_key)
-        live_cfg = types.LiveConnectConfig(
-            response_modalities=["AUDIO"],
-            output_audio_transcription=types.AudioTranscriptionConfig(),
+        from kernel import porfiriy_kernel_singleton
+
+        live_res = await porfiriy_kernel_singleton.run_single_shot_live(
+            parts=content_parts,
+            options=options,
+            collect_audio=False,
+            collect_text=True,
+            timeout_s=12.0,
         )
-
-        transcript = ""
-        model_used = ""
-        last_err = ""
-        for mdl in models_to_try:
-            try:
-                async def _ask_live() -> str:
-                    buf: List[str] = []
-                    async with client.aio.live.connect(model=mdl, config=live_cfg) as session:
-                        await session.send_client_content(
-                            turns=[types.Content(role="user", parts=content_parts)],
-                            turn_complete=True,
-                        )
-                        async for resp in session.receive():
-                            sc = getattr(resp, "server_content", None)
-                            if not sc:
-                                continue
-                            ot = getattr(sc, "output_transcription", None)
-                            if ot and getattr(ot, "text", None):
-                                buf.append(ot.text)
-                            if getattr(sc, "turn_complete", False) or getattr(sc, "generation_complete", False):
-                                break
-                    return "".join(buf).strip()
-
-                transcript = await asyncio.wait_for(_ask_live(), timeout=12.0)
-                model_used = mdl
-                if transcript:
-                    break
-            except Exception as e:
-                last_err = str(e)
-                logger.warning(f"[INTERCOM] Live verify failed on {mdl}: {e}")
+        transcript = live_res.get("text") or ""
+        model_used = live_res.get("model_used") or ""
+        last_err = live_res.get("error") or ""
 
         if not transcript:
             return {"matched": False, "person": "", "confidence": 0.0, "reason": last_err or "empty live transcript"}, crop_jpg

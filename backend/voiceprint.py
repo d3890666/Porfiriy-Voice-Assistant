@@ -335,6 +335,9 @@ class VoiceprintEngine:
             pass
         return True
 
+    def invalidate_cache(self) -> None:
+        self._centroids_cache = None
+
     def _get_centroids(self) -> Dict[str, np.ndarray]:
         if self._centroids_cache is not None:
             return self._centroids_cache

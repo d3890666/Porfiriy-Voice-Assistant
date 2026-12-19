@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 import aiohttp
+from app_context import borrow_http_session
 
 try:
     from ..plugin_registry import PorfiriyPlugin
@@ -189,7 +190,7 @@ class YandexMapsPlugin(PorfiriyPlugin):
         req_url = f"{GEOSUGGEST_URL}?{'&'.join(qs_parts)}"
 
         try:
-            async with aiohttp.ClientSession() as sess:
+            async with borrow_http_session() as sess:
                 async with sess.get(req_url, timeout=aiohttp.ClientTimeout(total=10)) as resp:
                     if resp.status != 200:
                         body = await resp.text()
@@ -245,7 +246,7 @@ class YandexMapsPlugin(PorfiriyPlugin):
             "lang": "ru_RU",
         }
         try:
-            async with aiohttp.ClientSession() as sess:
+            async with borrow_http_session() as sess:
                 async with sess.get(GEOCODER_URL, params=params, timeout=aiohttp.ClientTimeout(total=10)) as resp:
                     if resp.status != 200:
                         body = await resp.text()

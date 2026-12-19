@@ -1,0 +1,214 @@
+import os
+import sys
+import tempfile
+import unittest
+from unittest.mock import AsyncMock, patch
+
+from aiohttp import web
+
+BACKEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "backend"))
+if BACKEND_DIR not in sys.path:
+    sys.path.insert(0, BACKEND_DIR)
+
+from db import PorfiriyDB
+from device_manager import DeviceManager
+from harness.fakes import FakeGeminiClientFactory, FakeHomeAssistantAPI, FakeMcpServer, MINIMAL_JPEG, make_sine_pcm16
+from mcp_client import McpHttpClient
+from plugin_registry import PluginRegistry
+from plugins import register_builtin_plugins
+from plugins.yandex_maps import YandexMapsPlugin
+from telegram_gateway import TelegramBotGateway
+from tg_actions import TelegramActionManager
+from tg_approvals import TelegramApprovalManager
+from tool_executor import ToolExecutor
+
+
+class Test07TelegramPluginsAndMcp(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.db = PorfiriyDB(os.path.join(self._tmp.name, "plugins.db"))
+        self.ha = FakeHomeAssistantAPI()
+        self.dm = DeviceManager(storage_path=os.path.join(self._tmp.name, "devices.json"))
+        self.te = ToolExecutor(self.ha, device_manager=self.dm)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    async def test_all_11_builtin_plugins_register_and_memory_keenetic_ymaps_digest_homelab_work(self):
+        reg = PluginRegistry(self.db)
+        register_builtin_plugins(reg)
+
+        # Verify all 11 builtin plugins registered
+        expected_ids = {
+            "builtin.telegram_bot", "builtin.telegram_userbot", "builtin.max_userbot",
+            "builtin.memory", "builtin.mail_imap", "builtin.digest", "builtin.homelab",
+            "builtin.keenetic", "builtin.kinowatch", "builtin.yandex_maps", "builtin.multi_home",
+        }
+        self.assertTrue(expected_ids.issubset(set(reg._builtins.keys())))
+
+        for pid in ("builtin.memory", "builtin.keenetic", "builtin.homelab", "builtin.digest", "builtin.yandex_maps"):
+            self.db.set_provider_enabled(pid, True)
+
+        specs = reg.get_active_tool_specs()
+        spec_names = {s["name"] for s in specs}
+        for must_have in ("remember_info", "recall_memory", "manage_list", "keenetic_list_groups", "homelab_status", "digest_run", "yandex_maps_find_place"):
+            self.assertIn(must_have, spec_names)
+
+        # 1. MemoryPlugin: remember, recall, shopping list add/get/done
+        ctx = {"db": self.db, "ha_api": self.ha, "options": {}, "speaker_user_id": "denis", "turn_state": {}}
+        r_add = await reg.execute_tool("manage_list", {"action": "add", "list_name": "покупки", "items": ["Хлеб", "Сыр"]}, ctx)
+        self.assertEqual(r_add["status"], "ok")
+        r_get = await reg.execute_tool("manage_list", {"action": "get", "list_name": "покупки"}, ctx)
+        self.assertEqual(len(r_get["items"]), 2)
+        r_done = await reg.execute_tool("manage_list", {"action": "done", "list_name": "покупки", "item": "Хлеб"}, ctx)
+        self.assertEqual(r_done["status"], "ok")
+
+        # 2. KeeneticPlugin: list groups & check domain against IPv4/FQDN router groups via HA RCI
+        k_groups = await reg.execute_tool("keenetic_list_groups", {}, ctx)
+        self.assertEqual(k_groups["status"], "ok")
+        k_chk = await reg.execute_tool("keenetic_check_domain", {"domain": "chat.openai.com"}, ctx)
+        self.assertEqual(k_chk["status"], "ok")
+
+        # 3. HomelabPlugin: read-only status summary across devices, jobs, HA, audit
+        h_stat = await reg.execute_tool("homelab_status", {"scope": "all"}, ctx)
+        self.assertEqual(h_stat["status"], "ok")
+
+        # 4. DigestPlugin: configure channel & cursor persistence
+        d_cfg = await reg.execute_tool("digest_configure", {"action": "get"}, ctx)
+        self.assertEqual(d_cfg["status"], "ok")
+
+    async def test_mcp_streamable_http_pagination_404_reconnect_context_gate_and_image_delivery(self):
+        mcp_srv = FakeMcpServer()
+        await mcp_srv.start()
+        try:
+            client = McpHttpClient()
+            # 1. Paginated tools/list across 2 pages
+            tools_resp = await client.list_tools(mcp_srv.url)
+            tools_list = tools_resp["tools"] if isinstance(tools_resp, dict) else tools_resp
+            self.assertEqual([t["name"] for t in tools_list], ["compare_prices", "compare_browser_snapshot"])
+
+            # 2. Session expiry (HTTP 404) automatically re-initializes session without failing!
+            mcp_srv.expire_next_call = True
+            snap_res = await client.call_tool(mcp_srv.url, "compare_browser_snapshot", {})
+            self.assertIn("_images", snap_res)
+            self.assertEqual(snap_res["_images"][0]["bytes"], MINIMAL_JPEG)
+            await client.close()
+
+            # 3. PluginRegistry Context Gate compresses >4000-char MCP output via BigModelPool AND delivers images via on_media!
+            self.db.upsert_provider(
+                provider_id="mcp.marketplaces",
+                kind="mcp_http",
+                title="Marketplaces",
+                enabled=True,
+                config={"url": mcp_srv.url, "prompt_hint": "Матрица площадок: Ozon, WB, DNS."},
+                cached_tools=tools_list,
+            )
+            reg = PluginRegistry(self.db)
+            register_builtin_plugins(reg)
+
+            # Progressive disclosure domain instructions must include prompt_hint!
+            inst = reg.get_domain_instructions("mcp.marketplaces", {})
+            self.assertIn("Матрица площадок", inst)
+
+            received_media = []
+
+            async def _on_media(frames, refs):
+                received_media.extend(frames)
+                return True
+
+            with (
+                patch("big_models.big_model_pool_singleton.run_text_task", new=AsyncMock(return_value={"success": True, "model": "models/gemini-2.5-pro", "text": "Топ-1: DeLonghi за 45000 ₽ на Ozon"})),
+                patch("plugins.telegram_bot.TelegramBotPlugin.send_message", new=AsyncMock(return_value={"status": "ok"})),
+            ):
+                cg_res = await reg.execute_tool(
+                    "compare_prices",
+                    {"query": "кофемашина DeLonghi"},
+                    {
+                        "db": self.db,
+                        "ha_api": self.ha,
+                        "options": {"big_models_enabled": True, "gemini_api_key": "k1"},
+                        "user_query": "найди кофемашину DeLonghi",
+                        "turn_state": {},
+                    },
+                )
+                img_res = await reg.execute_tool(
+                    "compare_browser_snapshot",
+                    {},
+                    {"db": self.db, "ha_api": self.ha, "options": {}, "on_media": _on_media, "turn_state": {}},
+                )
+
+            self.assertIn("45000 ₽", str(cg_res))
+            self.assertEqual(len(received_media), 1)
+        finally:
+            await mcp_srv.stop()
+
+    async def test_telegram_gateway_code_menus_approvals_action_cards_and_forwarded_voice(self):
+        self.db.upsert_user(user_id="denis", name="Денис", telegram_chat_id="100500")
+        self.db.upsert_provider(
+            provider_id="builtin.telegram_bot",
+            kind="builtin",
+            title="TG Bot",
+            enabled=True,
+            config={"mode": "direct_bot", "bot_token": "999:TESTTOKEN"},
+        )
+
+        # 1. Telegram code menus render deterministically with 0 LLM calls
+        gw = TelegramBotGateway(self.ha, self.te, lambda: {"gemini_api_key": "k"}, device_manager=self.dm)
+        with patch("telegram_gateway.db_singleton", self.db):
+            txt_main, kb_main = gw._render_main_menu()
+            txt_stat, _ = gw._render_status_menu()
+            txt_mem, _ = gw._render_memory_menu()
+            self.assertIn("Порфирий", txt_main)
+            self.assertIn("inline_keyboard", kb_main)
+            self.assertTrue(len(txt_stat) > 10 and len(txt_mem) > 10)
+            self.assertTrue(TelegramBotGateway.is_forwarded_message({"forward_origin": {"type": "user", "sender_user": {"first_name": "Иван"}}}))
+
+        # 2. Persistent Telegram Action Cards (tg_actions, TTL 72h in SQLite) execute save_memory callback
+        act_mgr = TelegramActionManager()
+        aid = "act_test_001"
+        self.db.create_tg_card_action(
+            action_id=aid,
+            action_type="save_memory",
+            payload={"title": "Артикул фильтра", "content": "Аквафор К5-К2-К7"},
+            owner_user_id="denis",
+            chat_id="100500",
+        )
+        with (
+            patch("tg_actions.db_singleton", self.db),
+            patch.object(act_mgr, "_answer_cb", new=AsyncMock()),
+            patch.object(act_mgr, "_send_reply", new=AsyncMock()),
+        ):
+            await act_mgr.handle_callback(
+                "999:TESTTOKEN",
+                {"id": "cb1", "data": f"act:{aid}", "from": {"id": 100500}, "message": {"chat": {"id": 100500}, "message_id": 1}},
+            )
+        saved_mem = self.db.search_memory(query="Аквафор")
+        self.assertEqual(len(saved_mem), 1)
+
+        # 3. TelegramApprovalManager executes approved sensitive callback once confirmed by owner
+        appr_mgr = TelegramApprovalManager()
+        executed_flag = []
+
+        async def _on_approve():
+            executed_flag.append(True)
+            return "Дверь открыта"
+
+        with patch("tg_approvals.db_singleton", self.db), patch("aiohttp.ClientSession.post") as mock_post:
+            mock_resp = AsyncMock()
+            mock_resp.status = 200
+            mock_resp.json = AsyncMock(return_value={"ok": True, "result": {"message_id": 55}})
+            mock_post.return_value.__aenter__.return_value = mock_resp
+
+            req = await appr_mgr.request_approval("Открыть замок", "Тест замка", _on_approve, target_user_id="denis", db=self.db)
+            self.assertTrue(req.get("success"))
+            ap_id = req["action_id"]
+
+            await appr_mgr.handle_callback(
+                "999:TESTTOKEN",
+                {"id": "cb2", "data": f"appr:yes:{ap_id}", "from": {"id": 100500}, "message": {"chat": {"id": 100500}, "message_id": 55}},
+            )
+        self.assertEqual(executed_flag, [True])
+
+
+if __name__ == "__main__":
+    unittest.main()

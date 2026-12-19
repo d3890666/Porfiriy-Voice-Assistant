@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import urlparse
 
 import aiohttp
+from app_context import borrow_http_session
 
 try:
     from ..plugin_registry import PorfiriyPlugin
@@ -455,7 +456,7 @@ class KeeneticPlugin(PorfiriyPlugin):
 
         url = url_template.format(name=slug)
         raw_text = ""
-        async with aiohttp.ClientSession() as sess:
+        async with borrow_http_session() as sess:
             async with sess.get(url, timeout=aiohttp.ClientTimeout(total=15)) as resp:
                 if resp.status == 404:
                     raise GeoSiteNotFoundError(f"GeoSite '{slug}' не найден (HTTP 404)")
@@ -679,7 +680,7 @@ class KeeneticPlugin(PorfiriyPlugin):
                 geo_tpl = str(cfg.get("geoip_url_template") or DEFAULT_GEOIP_URL)
                 geo_info: Dict[str, Any] = {}
                 try:
-                    async with aiohttp.ClientSession() as sess:
+                    async with borrow_http_session() as sess:
                         async with sess.get(geo_tpl.format(query=geo_target), timeout=aiohttp.ClientTimeout(total=12)) as resp:
                             if resp.status == 200:
                                 geo_info = await resp.json(content_type=None)

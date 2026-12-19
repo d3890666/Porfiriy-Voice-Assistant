@@ -229,15 +229,8 @@ def _scale_pcm16(pcm: bytes, factor: float) -> bytes:
     if not pcm or factor >= 0.99:
         return pcm
     f = max(0.05, min(1.0, float(factor)))
-    try:
-        import audioop
-        return audioop.mul(pcm, 2, f)
-    except Exception:
-        import struct
-        n = len(pcm) // 2
-        samples = struct.unpack(f"<{n}h", pcm[: n * 2])
-        scaled = [max(-32768, min(32767, int(s * f))) for s in samples]
-        return struct.pack(f"<{n}h", *scaled)
+    from audio_utils import scale_pcm16
+    return scale_pcm16(pcm, f)
 
 
 async def _fetch_moscow_transport_arrivals(ha_api: Any, stop: str, route: str = "") -> Dict[str, Any]:
@@ -1035,57 +1028,57 @@ class SchedulerEngine:
                 "done": job.get("one_shot", False),
             }
 
-        # Универсальный ai_prompt с доступом к разрешённым инструментам (до 4 шагов)
+        # Универсальный ai_prompt через единую точку входа 2-модельного пайплайна (PorfiriyKernel: Gemini Live -> CapabilityRegistry / BigModelPool)
+        from kernel import PorfiriyKernel, TurnRequest
+
         prompt = str(act.get("prompt") or "").strip()
         allowed_tools = list(act.get("allowed_tools") or [])
         prev_state = job.get("state") or {}
-        tool_catalog = self._describe_allowed_tools(allowed_tools)
-        observations: List[Dict[str, Any]] = []
+        owner_uid = str(job.get("owner_user_id") or "family").strip()
 
-        for step_idx in range(4):
-            full_prompt = (
-                f"Ты — фоновый планировщик Порфирия. Выполни задачу по расписанию.\n"
-                f"ЗАДАЧА: {prompt}\n\n"
-                f"ПРОШЛОЕ СОСТОЯНИЕ (state_json): {json.dumps(prev_state, ensure_ascii=False)}\n"
-                f"УЖЕ ПОЛУЧЕННЫЕ ДАННЫЕ ПО ШАГАМ: {json.dumps(observations, ensure_ascii=False)[:40000]}\n\n"
-                f"ДОСТУПНЫЕ ИНСТРУМЕНТЫ:\n{tool_catalog}\n\n"
-                "ПРАВИЛА ОТВЕТА (ОТВЕЧАЙ СТРОГО ОДНИМ JSON-ОБЪЕКТОМ БЕЗ ЛИШНЕГО ТЕКСТА):\n"
-                "- Если нужно вызвать инструмент (макс. 3 вызова), верни:\n"
-                "  {\"call_tool\": {\"name\": \"...\", \"args\": {...}}}\n"
-                "- Когда данных достаточно для итогового решения, верни:\n"
-                "  {\"notify\": true/false, \"message_html\": \"текст для Telegram HTML (<b>, <a href=...>, цены цифрами)\", "
-                "\"message_voice\": \"короткий текст 1-2 фразы\", \"next_state\": {...}, \"done\": true/false, \"summary\": \"краткий лог\"}\n"
-                "- Если ничего важного не изменилось/условие не сработало — ставь \"notify\": false и обнови \"next_state\"."
-            )
-            llm_res = await big_model_pool_singleton.run_text_task(full_prompt, opts)
-            if not llm_res.get("success"):
-                raise RuntimeError(llm_res.get("error") or "BigModelPool failed")
-            parsed = self._extract_json_object(llm_res.get("text") or "")
+        sched_ctx = (
+            "### SCHEDULED BACKGROUND TASK (ПЛАНИРОВЩИК ПОРФИРИЯ):\n"
+            f"- Задача: {job.get('title') or job.get('id')}\n"
+            f"- Прошлое состояние (state_json): {json.dumps(prev_state, ensure_ascii=False)}\n"
+            "- Выполни необходимые инструменты. Если условие уведомления НЕ выполнилось (например, цена не упала или новых важных событий нет), "
+            "начни итоговый ответ строго с маркера [NO_NOTIFY] и кратко укажи причину. "
+            "Если нужно уведомить пользователя — дай готовый содержательный ответ на русском (цены и числа цифрами)."
+        )
+        kernel = PorfiriyKernel(
+            ha_api=self.ha_api,
+            tool_executor=self.tool_executor,
+            options_callback=getattr(self, "options_callback", None),
+        )
+        k_res = await kernel.run_turn(
+            TurnRequest(
+                channel="scheduler_ai",
+                user_text=prompt,
+                device={"mac": f"sched_{job.get('id')}", "name": "Планировщик", "area_name": ""},
+                speaker_user_id=owner_uid if owner_uid != "family" else None,
+                speaker_verified=True,
+                extra_context=sched_ctx,
+                allowed_tools=set(allowed_tools) if allowed_tools else None,
+                chrome_semaphore=self._chrome_sem,
+                apply_russian_itn=True,
+            ),
+            options=opts,
+        )
+        if k_res.status != "ok":
+            raise RuntimeError(k_res.error or "PorfiriyKernel scheduled turn failed")
 
-            call_spec = parsed.get("call_tool")
-            if isinstance(call_spec, dict) and call_spec.get("name") and step_idx < 3:
-                t_name = str(call_spec["name"]).strip()
-                if allowed_tools and t_name not in allowed_tools:
-                    observations.append({"tool": t_name, "error": f"Инструмент '{t_name}' не разрешён для этой задачи"})
-                    continue
-                t_args = call_spec.get("args") if isinstance(call_spec.get("args"), dict) else {}
-                t_res = await self._call_scheduler_tool(t_name, t_args, opts)
-                observations.append({"tool": t_name, "args": t_args, "result": t_res})
-                continue
-
-            next_state = parsed.get("next_state")
-            if not isinstance(next_state, dict):
-                next_state = prev_state
-            return {
-                "notify": bool(parsed.get("notify", False)),
-                "message_html": str(parsed.get("message_html") or "").strip(),
-                "message_voice": str(parsed.get("message_voice") or "").strip(),
-                "next_state": next_state,
-                "done": bool(parsed.get("done", False)),
-                "summary": str(parsed.get("summary") or f"notify={bool(parsed.get('notify'))}")[:240],
-            }
-
-        raise RuntimeError("Превышен лимит шагов ai_prompt (4)")
+        reply = (k_res.reply_text or "").strip()
+        no_notify = reply.startswith("[NO_NOTIFY]")
+        clean_reply = reply[len("[NO_NOTIFY]"):].strip() if no_notify else reply
+        next_state = dict(prev_state)
+        next_state["last_reply_preview"] = clean_reply[:300]
+        return {
+            "notify": bool(clean_reply) and not no_notify,
+            "message_html": clean_reply,
+            "message_voice": clean_reply[:280],
+            "next_state": next_state,
+            "done": bool(job.get("one_shot", False)),
+            "summary": (clean_reply or "Выполнено без уведомления")[:240],
+        }
 
     async def _call_scheduler_tool(self, tool_name: str, args: Dict[str, Any], opts: Dict[str, Any]) -> Any:
         if not self.tool_executor:

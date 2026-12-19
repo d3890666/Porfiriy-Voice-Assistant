@@ -1,0 +1,349 @@
+import { h } from 'preact';
+import { useEffect, useState } from 'preact/hooks';
+import { api } from '../api/client';
+import { Drawer } from '../components/Drawer';
+import { SchemaForm } from '../components/SchemaForm';
+import { TG_HOOKS_SCHEMA } from '../schemas/settingsSchemas';
+
+export function PluginsPage({ providers, options, initialProviderId, onSaveGlobal, onRefreshProviders, onNotify }) {
+  const [tab, setTab] = useState('plugins');
+  const [selectedProv, setSelectedProv] = useState(null);
+  const [provConfigJson, setProvConfigJson] = useState('{}');
+  const [provTitle, setProvTitle] = useState('');
+  const [mcpAddOpen, setMcpAddOpen] = useState(false);
+  const [newMcp, setNewMcp] = useState({ id: 'mcp.', title: '', url: '', prompt_hint: '' });
+
+  // Telegram Hooks
+  const [hooksDraft, setHooksDraft] = useState({ tg_video_downloader_enabled: options?.tg_video_downloader_enabled !== false });
+  useEffect(() => {
+    setHooksDraft({ tg_video_downloader_enabled: options?.tg_video_downloader_enabled !== false });
+  }, [options?.tg_video_downloader_enabled]);
+
+  // Memory
+  const [memory, setMemory] = useState([]);
+  const [memQuery, setMemQuery] = useState('');
+  const [newMem, setNewMem] = useState({ kind: 'note', title: '', content: '' });
+
+  // Schedules
+  const [schedules, setSchedules] = useState([]);
+  const [runsModal, setRunsModal] = useState(null);
+
+  useEffect(() => {
+    if (initialProviderId) {
+      const found = providers.find((p) => p.id === initialProviderId);
+      if (found) openProvider(found);
+    }
+  }, [initialProviderId, providers]);
+
+  const loadMemory = async (q = memQuery) => {
+    try {
+      const r = await api.get(`api/memory${q ? `?q=${encodeURIComponent(q)}` : ''}`);
+      setMemory(r.items || []);
+    } catch {}
+  };
+
+  const loadSchedules = async () => {
+    try {
+      const r = await api.get('api/schedules');
+      setSchedules(r.jobs || r.schedules || []);
+    } catch {}
+  };
+
+  useEffect(() => {
+    if (tab === 'memory') loadMemory();
+    if (tab === 'schedules') loadSchedules();
+  }, [tab]);
+
+  const openProvider = (p) => {
+    setSelectedProv(p);
+    setProvTitle(p.title || p.id);
+    setProvConfigJson(JSON.stringify(p.config || {}, null, 2));
+  };
+
+  const toggleProvider = async (p, enabled) => {
+    try {
+      await api.post(`api/providers/${encodeURIComponent(p.id)}/toggle`, { enabled });
+      onRefreshProviders();
+      onNotify(`${p.title || p.id}: ${enabled ? 'включён' : 'выключен'}`, 'ok');
+    } catch (e) {
+      onNotify(e.message, 'err');
+    }
+  };
+
+  const saveProvider = async () => {
+    if (!selectedProv) return;
+    try {
+      const parsedCfg = JSON.parse(provConfigJson || '{}');
+      await api.post('api/providers', {
+        id: selectedProv.id,
+        kind: selectedProv.kind,
+        title: provTitle,
+        enabled: selectedProv.enabled,
+        config: parsedCfg,
+      });
+      onNotify('Провайдер сохранён', 'ok');
+      setSelectedProv(null);
+      onRefreshProviders();
+    } catch (e) {
+      onNotify(`Ошибка JSON/сохранения: ${e.message}`, 'err');
+    }
+  };
+
+  const testProvider = async (pid) => {
+    const map = {
+      'builtin.telegram_bot': () => api.post('api/providers/builtin.telegram_bot/test', { text: 'Тест из нового Web UI Порфирия' }),
+      'builtin.keenetic': () => api.post('api/providers/builtin.keenetic/test', {}),
+      'builtin.yandex_maps': () => api.post('api/providers/builtin.yandex_maps/test', {}),
+      'builtin.homelab': () => api.post('api/providers/builtin.homelab/test', {}),
+    };
+    const fn = map[pid];
+    if (!fn) return;
+    try {
+      const r = await fn();
+      onNotify(r.success || r.status === 'ok' ? 'Тест пройден!' : (r.error || 'Ошибка теста'), (r.success || r.status === 'ok') ? 'ok' : 'err');
+    } catch (e) {
+      onNotify(e.message, 'err');
+    }
+  };
+
+  return (
+    <div class="grid" style={{ gap: 14 }}>
+      <div class="tabs">
+        <button type="button" class={`tab ${tab === 'plugins' ? 'active' : ''}`} onClick={() => setTab('plugins')}>🧩 Плагины и MCP ({providers.length})</button>
+        <button type="button" class={`tab ${tab === 'hooks' ? 'active' : ''}`} onClick={() => setTab('hooks')}>🪝 Telegram-хуки</button>
+        <button type="button" class={`tab ${tab === 'memory' ? 'active' : ''}`} onClick={() => setTab('memory')}>🧠 Память и Списки</button>
+        <button type="button" class={`tab ${tab === 'schedules' ? 'active' : ''}`} onClick={() => setTab('schedules')}>⏰ Планировщик</button>
+      </div>
+
+      {tab === 'plugins' && (
+        <div class="grid" style={{ gap: 12 }}>
+          <div class="row" style={{ justifyContent: 'space-between' }}>
+            <div class="muted">11 встроенных плагинов + внешние Streamable HTTP MCP-серверы</div>
+            <button type="button" class="btn sm primary" onClick={() => setMcpAddOpen(true)}>+ Добавить MCP</button>
+          </div>
+          <div class="grid grid-3">
+            {providers.map((p) => (
+              <div class="card" key={p.id}>
+                <div class="card-head">
+                  <div>
+                    <div class="card-title">{p.title || p.id}</div>
+                    <div class="mono muted">{p.id}</div>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" checked={Boolean(p.enabled)} onChange={(e) => toggleProvider(p, e.currentTarget.checked)} />
+                    <span class="switch-track" />
+                  </label>
+                </div>
+                <div class="row" style={{ justifyContent: 'space-between' }}>
+                  <span class={`badge ${p.kind === 'mcp_http' ? 'accent' : ''}`}>{p.kind}</span>
+                  <button type="button" class="btn sm" onClick={() => openProvider(p)}>Настроить →</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {tab === 'hooks' && (
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">🪝 Конвейер Telegram-хуков (до вызова модели)</div>
+          </div>
+          <div class="field-row">
+            <div>
+              <div class="field-label">📝 Расшифровка пересланных голосовых (встроено)</div>
+              <div class="field-hint">Пересланное голосовое расшифровывается дословно через Gemini Live API без ответа от лица Порфирия</div>
+            </div>
+            <span class="badge ok">Активен</span>
+          </div>
+          <SchemaForm fields={TG_HOOKS_SCHEMA} values={hooksDraft} onChange={setHooksDraft} />
+          <div class="row" style={{ justifyContent: 'flex-end', marginTop: 10 }}>
+            <button type="button" class="btn sm primary" onClick={() => onSaveGlobal(hooksDraft)}>Сохранить</button>
+          </div>
+        </div>
+      )}
+
+      {tab === 'memory' && (
+        <div class="grid" style={{ gap: 12 }}>
+          <div class="card">
+            <div class="row">
+              <input class="input" style={{ flex: 1 }} placeholder="Поиск по памяти (FTS5)…" value={memQuery} onInput={(e) => setMemQuery(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === 'Enter') loadMemory(e.currentTarget.value); }} />
+              <button type="button" class="btn sm" onClick={() => loadMemory(memQuery)}>Найти</button>
+              <button type="button" class="btn sm danger" onClick={() => api.post('api/memory/cleanup', {}).then(() => { loadMemory(); onNotify('Очистка выполнена', 'ok'); })}>Очистить старое</button>
+            </div>
+          </div>
+          <div class="card">
+            <div class="row" style={{ marginBottom: 10 }}>
+              <select class="select" style={{ width: 130 }} value={newMem.kind} onChange={(e) => setNewMem({ ...newMem, kind: e.currentTarget.value })}>
+                <option value="note">Заметка</option>
+                <option value="fact">Факт</option>
+                <option value="playbook">Playbook</option>
+              </select>
+              <input class="input" style={{ flex: 1 }} placeholder="Заголовок" value={newMem.title} onInput={(e) => setNewMem({ ...newMem, title: e.currentTarget.value })} />
+              <input class="input" style={{ flex: 2 }} placeholder="Содержание" value={newMem.content} onInput={(e) => setNewMem({ ...newMem, content: e.currentTarget.value })} />
+              <button
+                type="button"
+                class="btn sm primary"
+                onClick={async () => {
+                  if (!newMem.content.trim()) return;
+                  await api.post('api/memory', newMem);
+                  setNewMem({ kind: 'note', title: '', content: '' });
+                  loadMemory();
+                  onNotify('Запись добавлена', 'ok');
+                }}
+              >
+                + Добавить
+              </button>
+            </div>
+            {memory.map((m) => (
+              <div class="field-row" key={m.id}>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div class="row">
+                    <span class="badge">{m.kind}</span>
+                    <strong>{m.title || '(без заголовка)'}</strong>
+                  </div>
+                  <div class="muted" style={{ marginTop: 2 }}>{m.content}</div>
+                </div>
+                <button type="button" class="btn sm danger" onClick={() => api.del(`api/memory/${m.id}`).then(() => loadMemory())}>✕</button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {tab === 'schedules' && (
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">⏰ Задачи планировщика ({schedules.length})</div>
+            <button type="button" class="btn sm" onClick={loadSchedules}>↻ Обновить</button>
+          </div>
+          {schedules.length === 0 && <div class="muted">Нет активных задач.</div>}
+          {schedules.map((j) => (
+            <div class="field-row" key={j.id}>
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div class="row">
+                  <span class={`dot ${j.enabled ? 'ok' : ''}`} />
+                  <strong>{j.title || j.name || j.id}</strong>
+                  <span class="badge">{j.trigger_type || j.kind}</span>
+                  <span class="mono muted">{j.cron_expr || j.run_at || ''}</span>
+                </div>
+                <div class="muted">{j.action_type}: {String(j.prompt || j.tool_name || '').slice(0, 110)}</div>
+              </div>
+              <div class="row">
+                <button type="button" class="btn sm" onClick={() => api.post(`api/schedules/${encodeURIComponent(j.id)}/run`, {}).then(() => onNotify('Задача запущена', 'ok')).catch((e) => onNotify(e.message, 'err'))}>▶</button>
+                <button type="button" class="btn sm" onClick={() => api.get(`api/schedules/${encodeURIComponent(j.id)}/runs`).then((r) => setRunsModal({ job: j, runs: r.runs || [] }))}>История</button>
+                <button type="button" class="btn sm" onClick={() => api.post(`api/schedules/${encodeURIComponent(j.id)}/toggle`, { enabled: !j.enabled }).then(loadSchedules)}>{j.enabled ? 'Пауза' : 'Вкл'}</button>
+                <button type="button" class="btn sm danger" onClick={() => api.del(`api/schedules/${encodeURIComponent(j.id)}`).then(loadSchedules)}>✕</button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Provider Drawer */}
+      <Drawer
+        open={Boolean(selectedProv)}
+        title={selectedProv?.title || selectedProv?.id || ''}
+        subtitle={selectedProv ? `${selectedProv.id} • ${selectedProv.kind}` : ''}
+        onClose={() => setSelectedProv(null)}
+        footer={
+          selectedProv && (
+            <>
+              <div class="row">
+                {selectedProv.kind === 'mcp_http' && (
+                  <button
+                    type="button"
+                    class="btn sm"
+                    onClick={() => api.post(`api/providers/${encodeURIComponent(selectedProv.id)}/sync_tools`, {}).then((r) => { onNotify(`Синхронизировано тулзов: ${r.count ?? 'ОК'}`, 'ok'); onRefreshProviders(); }).catch((e) => onNotify(e.message, 'err'))}
+                  >
+                    ↻ Sync Tools
+                  </button>
+                )}
+                {['builtin.telegram_bot', 'builtin.keenetic', 'builtin.yandex_maps', 'builtin.homelab'].includes(selectedProv.id) && (
+                  <button type="button" class="btn sm" onClick={() => testProvider(selectedProv.id)}>🧪 Тест</button>
+                )}
+              </div>
+              <div class="row">
+                <button type="button" class="btn sm" onClick={() => setSelectedProv(null)}>Отмена</button>
+                <button type="button" class="btn sm primary" onClick={saveProvider}>Сохранить</button>
+              </div>
+            </>
+          )
+        }
+      >
+        {selectedProv && (
+          <div>
+            <div class="field">
+              <label class="field-label">Название</label>
+              <input class="input" value={provTitle} onInput={(e) => setProvTitle(e.currentTarget.value)} />
+            </div>
+            <div class="field">
+              <label class="field-label">Конфигурация (JSON)</label>
+              <div class="field-hint">Секреты с маской "***" сохраняются без перезаписи на сервере.</div>
+              <textarea class="textarea" rows={14} value={provConfigJson} onInput={(e) => setProvConfigJson(e.currentTarget.value)} />
+            </div>
+          </div>
+        )}
+      </Drawer>
+
+      {/* Add MCP Drawer */}
+      <Drawer open={mcpAddOpen} title="Добавить внешний MCP-сервер (Streamable HTTP)" onClose={() => setMcpAddOpen(false)}>
+        <div class="field">
+          <label class="field-label">ID провайдера</label>
+          <input class="input" value={newMcp.id} onInput={(e) => setNewMcp({ ...newMcp, id: e.currentTarget.value })} placeholder="mcp.music_assistant" />
+        </div>
+        <div class="field">
+          <label class="field-label">Название</label>
+          <input class="input" value={newMcp.title} onInput={(e) => setNewMcp({ ...newMcp, title: e.currentTarget.value })} placeholder="Music Assistant MCP" />
+        </div>
+        <div class="field">
+          <label class="field-label">URL</label>
+          <input class="input" value={newMcp.url} onInput={(e) => setNewMcp({ ...newMcp, url: e.currentTarget.value })} placeholder="http://192.168.110.x:8095/mcp" />
+        </div>
+        <div class="field">
+          <label class="field-label">Подсказка для модели (prompt_hint)</label>
+          <textarea class="textarea" rows={4} value={newMcp.prompt_hint} onInput={(e) => setNewMcp({ ...newMcp, prompt_hint: e.currentTarget.value })} />
+        </div>
+        <button
+          type="button"
+          class="btn primary"
+          onClick={async () => {
+            try {
+              await api.post('api/providers', {
+                id: newMcp.id.trim(),
+                kind: 'mcp_http',
+                title: newMcp.title.trim() || newMcp.id.trim(),
+                enabled: true,
+                config: { url: newMcp.url.trim(), prompt_hint: newMcp.prompt_hint },
+              });
+              setMcpAddOpen(false);
+              onRefreshProviders();
+              onNotify('MCP-сервер добавлен', 'ok');
+            } catch (e) {
+              onNotify(e.message, 'err');
+            }
+          }}
+        >
+          Добавить
+        </button>
+      </Drawer>
+
+      {/* Schedule Runs Drawer */}
+      <Drawer open={Boolean(runsModal)} title={`История: ${runsModal?.job?.title || ''}`} onClose={() => setRunsModal(null)}>
+        {(runsModal?.runs || []).length === 0 ? (
+          <div class="muted">Запусков пока не было.</div>
+        ) : (
+          (runsModal?.runs || []).map((r, i) => (
+            <div class="field-row" key={i}>
+              <div>
+                <span class={`badge ${r.status === 'ok' ? 'ok' : 'err'}`}>{r.status}</span>
+                <span class="mono muted" style={{ marginLeft: 8 }}>{r.started_at}</span>
+                <div class="muted" style={{ marginTop: 4 }}>{r.summary || r.error || ''}</div>
+              </div>
+            </div>
+          ))
+        )}
+      </Drawer>
+    </div>
+  );
+}

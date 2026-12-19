@@ -1,0 +1,3215 @@
+{
+ "modules": [
+  {
+   "path": "backend/api/__init__.py",
+   "lines": 14,
+   "doc": "Modular HTTP API route mixins for `WebServer`.",
+   "classes": [],
+   "functions": []
+  },
+  {
+   "path": "backend/api/_deps.py",
+   "lines": 59,
+   "doc": "Dynamic runtime dependency lookups for `backend/api/` route modules.",
+   "classes": [],
+   "functions": [
+    {
+     "name": "_ws_mod",
+     "line": 20
+    },
+    {
+     "name": "get_db",
+     "line": 24
+    },
+    {
+     "name": "get_quiet_mode",
+     "line": 28
+    },
+    {
+     "name": "get_scheduler",
+     "line": 32
+    },
+    {
+     "name": "get_big_models",
+     "line": 42
+    },
+    {
+     "name": "get_serper",
+     "line": 46
+    },
+    {
+     "name": "get_mcp_client",
+     "line": 50
+    },
+    {
+     "name": "get_ww_captures",
+     "line": 54
+    },
+    {
+     "name": "get_presence_proxy",
+     "line": 58
+    }
+   ]
+  },
+  {
+   "path": "backend/api/debug_and_legacy_routes.py",
+   "lines": 326,
+   "doc": "Unified `POST /api/debug/turn` entry into `PorfiriyKernel` + isolated legacy UI compatibility handlers (ESP32 OTA, Quasar Alice hijack, PC Streamer) to be removed when the new Web UI lands.",
+   "classes": [
+    {
+     "name": "DebugAndLegacyRoutesMixin",
+     "line": 42,
+     "methods": [
+      "handle_debug_turn",
+      "handle_firmware_info",
+      "handle_device_ota",
+      "handle_bulk_ota",
+      "handle_get_quasar_config",
+      "handle_save_quasar_config",
+      "handle_extract_ha_keywords",
+      "handle_quasar_test_route",
+      "handle_get_quasar_version",
+      "handle_update_quasar",
+      "handle_station_alice_state",
+      "handle_virtual_response_wav",
+      "handle_upload_ww_model",
+      "handle_streamer_config"
+     ]
+    }
+   ],
+   "functions": []
+  },
+  {
+   "path": "backend/api/devices_station_routes.py",
+   "lines": 651,
+   "doc": "Active Device Management, Wear OS Watch OTA, Earcons, Audio Diagnostics & Native Yandex Station Routes.",
+   "classes": [
+    {
+     "name": "DevicesAndStationRoutesMixin",
+     "line": 42,
+     "methods": [
+      "handle_get_devices",
+      "handle_delete_device",
+      "handle_device_config",
+      "handle_bulk_config",
+      "handle_device_beep",
+      "handle_device_reboot",
+      "handle_device_wake",
+      "handle_device_stop",
+      "handle_watch_apk_info",
+      "handle_watch_apk_download",
+      "handle_get_areas",
+      "handle_get_media_players",
+      "handle_mic_test_start",
+      "handle_mic_test_audio",
+      "handle_mic_test_status",
+      "handle_last_utterance_audio",
+      "handle_last_utterance_status",
+      "handle_events",
+      "handle_ww_monitor",
+      "handle_get_ww_captures",
+      "handle_get_ww_capture_clip",
+      "handle_delete_ww_capture_clip",
+      "handle_clear_ww_captures",
+      "handle_download_ww_captures_archive",
+      "handle_earcons_catalog",
+      "handle_earcon_preview",
+      "handle_device_play_earcon",
+      "handle_add_yandex_station",
+      "_resolve_quasar_target",
+      "_sync_quasar_device_metadata",
+      "handle_quasar_squeezelite",
+      "handle_quasar_airplay",
+      "handle_station_airplay_state",
+      "_resolve_station_ssh",
+      "handle_station_native_status",
+      "handle_station_toggle_alice",
+      "handle_station_control_stationd",
+      "handle_station_upload_model",
+      "handle_station_dump_mic",
+      "handle_station_wifi_get",
+      "handle_station_wifi_save",
+      "handle_station_wifi_delete"
+     ]
+    }
+   ],
+   "functions": []
+  },
+  {
+   "path": "backend/api/providers_plugins_routes.py",
+   "lines": 387,
+   "doc": "Builtin Plugins, External MCP Servers, OAuth/QR Flows, BigModelPool & WebSearch Testing, and Tool Audit Routes.",
+   "classes": [
+    {
+     "name": "ProvidersAndPluginsRoutesMixin",
+     "line": 42,
+     "methods": [
+      "handle_get_providers",
+      "handle_save_provider",
+      "handle_toggle_provider",
+      "handle_sync_provider_tools",
+      "handle_delete_provider",
+      "handle_save_provider_account",
+      "handle_delete_provider_account",
+      "handle_get_tools_audit",
+      "handle_test_telegram_bot",
+      "handle_tg_userbot_auth_start",
+      "handle_tg_userbot_auth_verify",
+      "handle_mail_imap_test",
+      "handle_test_keenetic",
+      "handle_kinowatch_auth_start",
+      "handle_kinowatch_auth_poll",
+      "handle_kinowatch_folders",
+      "handle_test_yandex_maps",
+      "handle_test_homelab",
+      "handle_max_account_qr_start",
+      "handle_max_account_auth_status",
+      "handle_max_qr_auth",
+      "handle_test_big_model",
+      "handle_test_web_search"
+     ]
+    }
+   ],
+   "functions": []
+  },
+  {
+   "path": "backend/api/system_cluster_schedules_routes.py",
+   "lines": 948,
+   "doc": "Global Options, Phrases, Memory, Persistent Schedules, Intercom Watch, Quiet Mode, Logs, Camera, Backup & Multi-Home Cluster P2P Routes.",
+   "classes": [
+    {
+     "name": "SystemClusterSchedulesRoutesMixin",
+     "line": 42,
+     "methods": [
+      "_safe_options",
+      "handle_get_intercom_watch",
+      "handle_post_intercom_watch",
+      "handle_get_global",
+      "handle_refresh_models",
+      "handle_set_global",
+      "handle_regenerate_phrases",
+      "handle_phrases_status",
+      "handle_get_memory",
+      "handle_add_memory",
+      "handle_patch_memory",
+      "handle_delete_memory",
+      "handle_cleanup_memory",
+      "handle_get_schedules",
+      "handle_create_schedule",
+      "handle_patch_schedule",
+      "handle_delete_schedule",
+      "handle_toggle_schedule",
+      "handle_run_schedule",
+      "handle_get_schedule_runs",
+      "handle_get_quiet_candidates",
+      "handle_get_quiet_status",
+      "_get_log_dir",
+      "handle_get_logs",
+      "handle_download_logs",
+      "handle_cluster_status",
+      "handle_cluster_ha_location",
+      "handle_backup_download",
+      "handle_backup_restore",
+      "handle_big_models_status",
+      "handle_big_models_unban",
+      "handle_system_self_check",
+      "handle_activity_feed",
+      "handle_cluster_sync_now",
+      "handle_cluster_set_user_home",
+      "_check_cluster_token",
+      "handle_cluster_p2p_health",
+      "handle_cluster_p2p_sync",
+      "handle_cluster_p2p_delegate",
+      "handle_cluster_p2p_tg_message",
+      "handle_camera_snapshot"
+     ]
+    }
+   ],
+   "functions": []
+  },
+  {
+   "path": "backend/api/users_biometrics_routes.py",
+   "lines": 244,
+   "doc": "Residents CRUD, HA Presence Trackers, Reference Face Photos, Voiceprint Biometrics & Family Channels Routes.",
+   "classes": [
+    {
+     "name": "UsersAndBiometricsRoutesMixin",
+     "line": 42,
+     "methods": [
+      "handle_get_ha_trackers",
+      "handle_get_users",
+      "handle_save_user",
+      "handle_delete_user",
+      "handle_get_user_photos",
+      "handle_upload_user_photo",
+      "handle_get_user_photo_file",
+      "handle_delete_user_photo",
+      "handle_get_user_voice",
+      "handle_upload_user_voice",
+      "handle_delete_user_voice",
+      "handle_save_family_channels"
+     ]
+    }
+   ],
+   "functions": []
+  },
+  {
+   "path": "backend/app_context.py",
+   "lines": 115,
+   "doc": "Central Dependency Injection & Lifecycle Container (`AppContext`) + Managed HTTP Pool.",
+   "classes": [
+    {
+     "name": "ManagedHttpPool",
+     "line": 16,
+     "methods": [
+      "__init__",
+      "get_session",
+      "close"
+     ]
+    },
+    {
+     "name": "AppContext",
+     "line": 53,
+     "methods": [
+      "options",
+      "shutdown"
+     ]
+    }
+   ],
+   "functions": [
+    {
+     "name": "get_app_context",
+     "line": 98
+    },
+    {
+     "name": "set_app_context",
+     "line": 105
+    },
+    {
+     "name": "borrow_http_session",
+     "line": 112
+    }
+   ]
+  },
+  {
+   "path": "backend/audio_utils.py",
+   "lines": 627,
+   "doc": "",
+   "classes": [],
+   "functions": [
+    {
+     "name": "calculate_pcm_rms",
+     "line": 11
+    },
+    {
+     "name": "rms_to_dbfs",
+     "line": 28
+    },
+    {
+     "name": "scale_pcm16",
+     "line": 33
+    },
+    {
+     "name": "measure_speech_dbfs",
+     "line": 67
+    },
+    {
+     "name": "compute_adaptive_voice_gain",
+     "line": 82
+    },
+    {
+     "name": "compute_response_voice_gain",
+     "line": 104
+    },
+    {
+     "name": "compute_ambient_gain",
+     "line": 132
+    },
+    {
+     "name": "compute_earcon_volume",
+     "line": 160
+    },
+    {
+     "name": "generate_beep",
+     "line": 183
+    },
+    {
+     "name": "_apply_warm_reverb_and_lpf",
+     "line": 258
+    },
+    {
+     "name": "_synth_rich_tone",
+     "line": 288
+    },
+    {
+     "name": "_mix_studio",
+     "line": 354
+    },
+    {
+     "name": "_build_earcon_pcm",
+     "line": 378
+    },
+    {
+     "name": "get_earcon_pcm",
+     "line": 504
+    },
+    {
+     "name": "get_earcon_wav",
+     "line": 513
+    },
+    {
+     "name": "list_earcon_presets",
+     "line": 519
+    },
+    {
+     "name": "is_simple_smarthome_action",
+     "line": 535
+    },
+    {
+     "name": "filter_pcm16_highpass",
+     "line": 542
+    },
+    {
+     "name": "pcm16_to_wav",
+     "line": 561
+    },
+    {
+     "name": "analyze_pcm16",
+     "line": 572
+    }
+   ]
+  },
+  {
+   "path": "backend/big_models.py",
+   "lines": 610,
+   "doc": "",
+   "classes": [
+    {
+     "name": "BigModelPool",
+     "line": 41,
+     "methods": [
+      "__init__",
+      "configure_db",
+      "_persist_state",
+      "get_health_map",
+      "unban_model",
+      "_record_health",
+      "get_api_keys",
+      "_call_live_model",
+      "_call_single_model",
+      "test_model",
+      "run_text_task",
+      "run_vision_task",
+      "run_health_check_once",
+      "start_periodic_health_check"
+     ]
+    }
+   ],
+   "functions": [
+    {
+     "name": "_now_iso",
+     "line": 19
+    },
+    {
+     "name": "_is_quota_or_rate_error",
+     "line": 23
+    },
+    {
+     "name": "_is_model_not_found_error",
+     "line": 31
+    },
+    {
+     "name": "_is_live_model",
+     "line": 36
+    }
+   ]
+  },
+  {
+   "path": "backend/capabilities/__init__.py",
+   "lines": 3,
+   "doc": "",
+   "classes": [],
+   "functions": []
+  },
+  {
+   "path": "backend/capabilities/context.py",
+   "lines": 41,
+   "doc": "",
+   "classes": [
+    {
+     "name": "ToolExecutionCall",
+     "line": 29,
+     "methods": []
+    }
+   ],
+   "functions": []
+  },
+  {
+   "path": "backend/capabilities/declarations.py",
+   "lines": 420,
+   "doc": "Unified Gemini Live FunctionDeclarations builder for all native, plugin, and MCP capabilities.",
+   "classes": [],
+   "functions": [
+    {
+     "name": "build_all_tool_declarations",
+     "line": 12
+    }
+   ]
+  },
+  {
+   "path": "backend/capabilities/ha_music_handlers.py",
+   "lines": 388,
+   "doc": "",
+   "classes": [],
+   "functions": [
+    {
+     "name": "handle_ha_audio_music",
+     "line": 30
+    }
+   ]
+  },
+  {
+   "path": "backend/capabilities/registry.py",
+   "lines": 195,
+   "doc": "Unified CapabilityRegistry — single source of truth for all Native, Plugin, and MCP capabilities.",
+   "classes": [
+    {
+     "name": "CapabilityRegistry",
+     "line": 57,
+     "methods": [
+      "__init__",
+      "build_declarations",
+      "list_native_capability_names",
+      "execute"
+     ]
+    }
+   ],
+   "functions": [
+    {
+     "name": "is_sensitive_capability",
+     "line": 26
+    }
+   ]
+  },
+  {
+   "path": "backend/capabilities/scheduler_handlers.py",
+   "lines": 314,
+   "doc": "",
+   "classes": [],
+   "functions": [
+    {
+     "name": "_build_schedule_trigger_and_action",
+     "line": 30
+    },
+    {
+     "name": "handle_scheduler_and_bus",
+     "line": 151
+    }
+   ]
+  },
+  {
+   "path": "backend/capabilities/search_bigmodel_handlers.py",
+   "lines": 349,
+   "doc": "",
+   "classes": [],
+   "functions": [
+    {
+     "name": "_format_fact_html",
+     "line": 30
+    },
+    {
+     "name": "handle_search_bigmodel_dialogue",
+     "line": 46
+    }
+   ]
+  },
+  {
+   "path": "backend/capabilities/vision_intercom_handlers.py",
+   "lines": 222,
+   "doc": "",
+   "classes": [],
+   "functions": [
+    {
+     "name": "handle_vision_and_intercom",
+     "line": 30
+    }
+   ]
+  },
+  {
+   "path": "backend/channels/__init__.py",
+   "lines": 3,
+   "doc": "",
+   "classes": [],
+   "functions": []
+  },
+  {
+   "path": "backend/channels/station_ws.py",
+   "lines": 1573,
+   "doc": "Native Yandex Station 2 (`porfiriy_stationd`) WebSocket audio channel adapter.",
+   "classes": [],
+   "functions": [
+    {
+     "name": "_main_mod",
+     "line": 42
+    },
+    {
+     "name": "handle_yandex_station_streamer",
+     "line": 47
+    }
+   ]
+  },
+  {
+   "path": "backend/channels/telegram/__init__.py",
+   "lines": 16,
+   "doc": "Telegram channel adapter package (`TelegramBotGateway` + `TelegramContentHookRegistry`).",
+   "classes": [],
+   "functions": []
+  },
+  {
+   "path": "backend/channels/telegram/content_hooks.py",
+   "lines": 262,
+   "doc": "Extensible Telegram Content / Attachment Hook Pipeline.",
+   "classes": [
+    {
+     "name": "TelegramHookContext",
+     "line": 27,
+     "methods": []
+    },
+    {
+     "name": "TelegramContentHook",
+     "line": 51,
+     "methods": []
+    },
+    {
+     "name": "TelegramContentHookRegistry",
+     "line": 178,
+     "methods": [
+      "__init__",
+      "register_hook",
+      "unregister_hook",
+      "list_hooks",
+      "register_default_hooks",
+      "try_handle"
+     ]
+    }
+   ],
+   "functions": [
+    {
+     "name": "is_forwarded_message",
+     "line": 59
+    },
+    {
+     "name": "extract_forward_author",
+     "line": 69
+    },
+    {
+     "name": "transcribe_forwarded_voice",
+     "line": 99
+    }
+   ]
+  },
+  {
+   "path": "backend/channels/telegram/gateway.py",
+   "lines": 745,
+   "doc": "Telegram Bot Gateway Channel Adapter (`TelegramBotGateway`).",
+   "classes": [
+    {
+     "name": "TelegramBotGateway",
+     "line": 41,
+     "methods": [
+      "__init__",
+      "is_actively_polling",
+      "_get_chat_lock",
+      "is_forwarded_message",
+      "_extract_forward_author",
+      "_transcribe_forwarded_voice",
+      "get_allowed_chats",
+      "_get_history_for_chat",
+      "_save_turn",
+      "start",
+      "handle_forwarded_peer_message",
+      "_dispatch_message",
+      "_process_message"
+     ]
+    }
+   ],
+   "functions": []
+  },
+  {
+   "path": "backend/channels/telegram/menus_and_commands.py",
+   "lines": 916,
+   "doc": "Pure-code Telegram slash commands, inline menus, and Bot API HTTP transport helpers.",
+   "classes": [
+    {
+     "name": "TelegramMenusAndTransportMixin",
+     "line": 29,
+     "methods": [
+      "try_handle_slash_command",
+      "_run_ffmpeg",
+      "_register_bot_commands",
+      "_send_or_edit_html",
+      "_answer_callback",
+      "_delete_message",
+      "_render_main_menu",
+      "_render_jobs_menu",
+      "_render_job_detail",
+      "_render_memory_menu",
+      "_render_status_menu",
+      "_render_cluster_menu",
+      "_render_quiet_menu",
+      "_send_tg_document",
+      "_run_backup_command",
+      "_run_digest_command",
+      "_run_homelab_command",
+      "_handle_menu_callback",
+      "_download_tg_file",
+      "_send_chat_action",
+      "_send_tg_text",
+      "_delete_tg_msg",
+      "_send_tg_voice"
+     ]
+    }
+   ],
+   "functions": [
+    {
+     "name": "_resolve_db",
+     "line": 24
+    }
+   ]
+  },
+  {
+   "path": "backend/channels/telegram/video_downloader_hook.py",
+   "lines": 136,
+   "doc": "Telegram Content Hook: download short social videos (Instagram Reels, TikTok, YouTube Shorts, VK Clips) via yt-dlp.",
+   "classes": [],
+   "functions": [
+    {
+     "name": "extract_supported_video_url",
+     "line": 34
+    },
+    {
+     "name": "is_video_download_request",
+     "line": 41
+    },
+    {
+     "name": "_send_tg_video",
+     "line": 49
+    },
+    {
+     "name": "download_video_via_ytdlp",
+     "line": 72
+    },
+    {
+     "name": "handle_video_download_hook",
+     "line": 117
+    }
+   ]
+  },
+  {
+   "path": "backend/channels/watch_ws.py",
+   "lines": 686,
+   "doc": "Pixel Watch 2 / Wear OS (`ru.porfiriy.watch`) WebSocket channel adapter.",
+   "classes": [],
+   "functions": [
+    {
+     "name": "_main_mod",
+     "line": 38
+    },
+    {
+     "name": "handle_watch_client",
+     "line": 43
+    }
+   ]
+  },
+  {
+   "path": "backend/channels/ws_router.py",
+   "lines": 100,
+   "doc": "WebSocket :8765 connection handshake & channel dispatcher (Yandex Station 2 & Wear OS Watch).",
+   "classes": [],
+   "functions": [
+    {
+     "name": "handle_ws_connection",
+     "line": 13
+    }
+   ]
+  },
+  {
+   "path": "backend/cluster_manager.py",
+   "lines": 583,
+   "doc": "",
+   "classes": [
+    {
+     "name": "ClusterManager",
+     "line": 42,
+     "methods": [
+      "__init__",
+      "configure",
+      "reload_config",
+      "site_id",
+      "site_title",
+      "peer_site_id",
+      "peer_site_title",
+      "is_configured_cluster",
+      "is_peer_online",
+      "is_primary",
+      "should_poll_telegram",
+      "verify_token",
+      "start",
+      "stop",
+      "trigger_sync_soon",
+      "_desired_primary_site",
+      "_heartbeat_loop",
+      "check_peer_health",
+      "_recompute_role",
+      "_sync_loop",
+      "ensure_shared_brain_seeded",
+      "apply_shared_brain_if_newer",
+      "sync_with_peer",
+      "get_user_homes",
+      "get_user_active_home",
+      "set_user_active_home",
+      "touch_user_presence",
+      "resolve_home_alias",
+      "delegate_command",
+      "execute_local_delegated_request",
+      "forward_tg_message_to_peer",
+      "get_status_snapshot"
+     ]
+    }
+   ],
+   "functions": []
+  },
+  {
+   "path": "backend/config.py",
+   "lines": 297,
+   "doc": "",
+   "classes": [],
+   "functions": [
+    {
+     "name": "get_addon_version",
+     "line": 130
+    },
+    {
+     "name": "get_active_api_key",
+     "line": 156
+    },
+    {
+     "name": "get_available_models",
+     "line": 168
+    },
+    {
+     "name": "refresh_available_models",
+     "line": 172
+    },
+    {
+     "name": "get_options",
+     "line": 188
+    },
+    {
+     "name": "save_options",
+     "line": 277
+    }
+   ]
+  },
+  {
+   "path": "backend/db.py",
+   "lines": 32,
+   "doc": "Backward-compatible database facade re-exporting modular repositories from `storage`.",
+   "classes": [],
+   "functions": []
+  },
+  {
+   "path": "backend/device_manager.py",
+   "lines": 895,
+   "doc": "",
+   "classes": [
+    {
+     "name": "DeviceManager",
+     "line": 72,
+     "methods": [
+      "__init__",
+      "_load",
+      "_save",
+      "save_devices",
+      "notify_device_updated",
+      "_resolve_mac",
+      "add_subscriber",
+      "_notify",
+      "register_device",
+      "update_heartbeat",
+      "set_device_state",
+      "update_device_runtime",
+      "set_device_offline",
+      "delete_device",
+      "get_device",
+      "get_firmware_path",
+      "get_firmware_info",
+      "get_outdated_devices",
+      "get_watch_apk_path",
+      "get_watch_apk_info",
+      "get_all_devices",
+      "get_devices",
+      "send_command",
+      "register_wake_handler",
+      "unregister_wake_handler",
+      "trigger_wake",
+      "update_device_config",
+      "bulk_update_config",
+      "set_device_area",
+      "get_device_config",
+      "get_device_area",
+      "start_ota_update",
+      "_ota_worker",
+      "start_bulk_ota",
+      "start_mic_test",
+      "_auto_finish_mic_test",
+      "is_mic_test_active",
+      "get_mic_test_end_time",
+      "append_mic_test_chunk",
+      "finish_mic_test",
+      "get_mic_test_result",
+      "save_last_utterance",
+      "get_last_utterance_result",
+      "update_ww_score",
+      "save_response_wav",
+      "get_response_wav"
+     ]
+    }
+   ],
+   "functions": [
+    {
+     "name": "is_newer_version",
+     "line": 16
+    }
+   ]
+  },
+  {
+   "path": "backend/gemini_client.py",
+   "lines": 348,
+   "doc": "",
+   "classes": [
+    {
+     "name": "GeminiProxyClient",
+     "line": 236,
+     "methods": [
+      "__init__",
+      "_get_config",
+      "connect"
+     ]
+    }
+   ],
+   "functions": [
+    {
+     "name": "build_function_response_with_media",
+     "line": 18
+    },
+    {
+     "name": "send_live_media_via_client_content",
+     "line": 53
+    },
+    {
+     "name": "_json_schema_to_genai",
+     "line": 80
+    },
+    {
+     "name": "fetch_available_gemini_models",
+     "line": 161
+    }
+   ]
+  },
+  {
+   "path": "backend/ha_api.py",
+   "lines": 1042,
+   "doc": "",
+   "classes": [
+    {
+     "name": "HomeAssistantAPI",
+     "line": 13,
+     "methods": [
+      "__init__",
+      "_get_session",
+      "_ws_authenticate",
+      "get_states",
+      "get_entity_state",
+      "get_playing_media_players",
+      "get_media_players",
+      "call_service",
+      "call_service_ws",
+      "get_config_entries",
+      "get_services",
+      "get_data_actions_prompt",
+      "call_ha_action",
+      "get_music_assistant_entry_id",
+      "_run_ma_search",
+      "_simplify_ma_results",
+      "search_music_assistant",
+      "play_music_assistant",
+      "_ws_send_and_receive",
+      "get_exposed_entities_metadata",
+      "get_filtered_entities",
+      "get_entities_prompt",
+      "get_areas",
+      "get_devices",
+      "get_device_area_name",
+      "get_media_player_areas",
+      "extract_smart_home_keywords",
+      "_add_phrase_keywords",
+      "start_state_listener",
+      "get_camera_snapshot",
+      "get_camera_frames",
+      "get_camera_stream_url",
+      "get_direct_camera_stream_url"
+     ]
+    }
+   ],
+   "functions": []
+  },
+  {
+   "path": "backend/intercom_watcher.py",
+   "lines": 1316,
+   "doc": "",
+   "classes": [
+    {
+     "name": "YuNetFaceDetector",
+     "line": 66,
+     "methods": [
+      "__init__",
+      "_load",
+      "detect",
+      "detect_with_kps"
+     ]
+    },
+    {
+     "name": "SFaceRecognizer",
+     "line": 374,
+     "methods": [
+      "__init__",
+      "ref_count",
+      "_load_sync",
+      "ensure_model",
+      "get_embedding",
+      "sync_reference_embeddings",
+      "match"
+     ]
+    },
+    {
+     "name": "IntercomWatcher",
+     "line": 513,
+     "methods": [
+      "__init__",
+      "get_config",
+      "get_status",
+      "stop",
+      "_save_persisted_state",
+      "_clear_persisted_state",
+      "restore_if_active",
+      "start",
+      "on_ha_event",
+      "_send_tg_notice",
+      "_verify_with_gemini",
+      "_run_loop",
+      "_process_frame"
+     ]
+    }
+   ],
+   "functions": [
+    {
+     "name": "_save_debug_jpeg",
+     "line": 32
+    },
+    {
+     "name": "_default_yunet_path",
+     "line": 58
+    },
+    {
+     "name": "enhance_face_crop_bgr",
+     "line": 193
+    },
+    {
+     "name": "bgr_to_jpeg",
+     "line": 221
+    },
+    {
+     "name": "_parse_json_safe",
+     "line": 244
+    },
+    {
+     "name": "align_face_112_bgr",
+     "line": 268
+    },
+    {
+     "name": "jpeg_to_bgr",
+     "line": 350
+    }
+   ]
+  },
+  {
+   "path": "backend/kernel/__init__.py",
+   "lines": 3,
+   "doc": "",
+   "classes": [],
+   "functions": []
+  },
+  {
+   "path": "backend/kernel/porfiriy_kernel.py",
+   "lines": 604,
+   "doc": "Unified 2-Model Entry Point (`PorfiriyKernel.run_turn`) for Porfiriy Voice Assistant.",
+   "classes": [
+    {
+     "name": "TurnRequest",
+     "line": 34,
+     "methods": []
+    },
+    {
+     "name": "TurnResult",
+     "line": 70,
+     "methods": []
+    },
+    {
+     "name": "PorfiriyKernel",
+     "line": 88,
+     "methods": [
+      "__init__",
+      "configure",
+      "_candidate_live_models",
+      "run_single_shot_live",
+      "execute_live_tool_batch",
+      "is_quota_error",
+      "run_turn",
+      "_execute_on_live_model"
+     ]
+    }
+   ],
+   "functions": []
+  },
+  {
+   "path": "backend/main.py",
+   "lines": 277,
+   "doc": "Porfiriy Voice Assistant — Application Bootstrap & AppContext Wiring.",
+   "classes": [],
+   "functions": [
+    {
+     "name": "_memory_cleanup_loop",
+     "line": 95
+    },
+    {
+     "name": "sync_ww_engine",
+     "line": 124
+    },
+    {
+     "name": "main",
+     "line": 169
+    }
+   ]
+  },
+  {
+   "path": "backend/mcp_client.py",
+   "lines": 335,
+   "doc": "",
+   "classes": [
+    {
+     "name": "McpHttpClient",
+     "line": 16,
+     "methods": [
+      "__init__",
+      "_next_id",
+      "_get_http_session",
+      "close",
+      "_build_headers",
+      "_parse_jsonrpc_response",
+      "_initialize",
+      "_rpc_call",
+      "list_tools",
+      "call_tool"
+     ]
+    }
+   ],
+   "functions": []
+  },
+  {
+   "path": "backend/media_utils.py",
+   "lines": 203,
+   "doc": "",
+   "classes": [],
+   "functions": [
+    {
+     "name": "_safe_user_id",
+     "line": 24
+    },
+    {
+     "name": "_run_ffmpeg_cmd",
+     "line": 29
+    },
+    {
+     "name": "resize_image_jpeg",
+     "line": 51
+    },
+    {
+     "name": "extract_video_frames_and_audio",
+     "line": 66
+    },
+    {
+     "name": "list_user_photos",
+     "line": 112
+    },
+    {
+     "name": "save_user_photo",
+     "line": 134
+    },
+    {
+     "name": "get_user_photo_path",
+     "line": 159
+    },
+    {
+     "name": "delete_user_photo",
+     "line": 168
+    },
+    {
+     "name": "load_all_user_reference_photos",
+     "line": 179
+    }
+   ]
+  },
+  {
+   "path": "backend/mqtt_discovery.py",
+   "lines": 360,
+   "doc": "",
+   "classes": [
+    {
+     "name": "MQTTDiscoveryManager",
+     "line": 12,
+     "methods": [
+      "__init__",
+      "add_on_connect_callback",
+      "publish_raw",
+      "_resolve_broker_config",
+      "start",
+      "stop",
+      "_on_connect",
+      "_on_disconnect",
+      "_find_target_mac",
+      "_on_message",
+      "_on_device_event",
+      "publish_device_discovery",
+      "publish_device_state"
+     ]
+    }
+   ],
+   "functions": []
+  },
+  {
+   "path": "backend/net_utils.py",
+   "lines": 81,
+   "doc": "",
+   "classes": [],
+   "functions": [
+    {
+     "name": "normalize_mac",
+     "line": 6
+    },
+    {
+     "name": "clean_ip",
+     "line": 13
+    },
+    {
+     "name": "is_valid_lan_ip",
+     "line": 23
+    },
+    {
+     "name": "get_device_ip",
+     "line": 33
+    },
+    {
+     "name": "extract_client_ip",
+     "line": 44
+    },
+    {
+     "name": "get_local_addon_base_url",
+     "line": 65
+    }
+   ]
+  },
+  {
+   "path": "backend/phrase_manager.py",
+   "lines": 432,
+   "doc": "",
+   "classes": [
+    {
+     "name": "PhraseManager",
+     "line": 66,
+     "methods": [
+      "__init__",
+      "_hash_persona",
+      "load_from_cache",
+      "initialize",
+      "generate_phrases",
+      "get_phrase",
+      "play_phrase",
+      "get_status",
+      "regenerate",
+      "synthesize_text"
+     ]
+    }
+   ],
+   "functions": [
+    {
+     "name": "build_generation_prompt",
+     "line": 36
+    }
+   ]
+  },
+  {
+   "path": "backend/plugin_registry.py",
+   "lines": 650,
+   "doc": "",
+   "classes": [
+    {
+     "name": "PorfiriyPlugin",
+     "line": 22,
+     "methods": [
+      "get_tool_specs",
+      "get_prompt_snippet",
+      "_deliver_tool_images",
+      "execute_tool"
+     ]
+    },
+    {
+     "name": "PluginRegistry",
+     "line": 97,
+     "methods": [
+      "__init__",
+      "register_builtin",
+      "get_builtin",
+      "get_active_tool_specs",
+      "get_active_prompt_sections",
+      "get_domain_instructions",
+      "handles_tool",
+      "_deliver_tool_images",
+      "execute_tool"
+     ]
+    }
+   ],
+   "functions": [
+    {
+     "name": "_safe_args_preview",
+     "line": 81
+    }
+   ]
+  },
+  {
+   "path": "backend/plugins/__init__.py",
+   "lines": 42,
+   "doc": "",
+   "classes": [],
+   "functions": [
+    {
+     "name": "register_builtin_plugins",
+     "line": 20
+    }
+   ]
+  },
+  {
+   "path": "backend/plugins/digest.py",
+   "lines": 520,
+   "doc": "",
+   "classes": [
+    {
+     "name": "DigestPlugin",
+     "line": 28,
+     "methods": [
+      "get_tool_specs",
+      "get_prompt_snippet",
+      "_load_cursors",
+      "_save_cursors",
+      "execute_tool"
+     ]
+    }
+   ],
+   "functions": []
+  },
+  {
+   "path": "backend/plugins/homelab.py",
+   "lines": 652,
+   "doc": "",
+   "classes": [
+    {
+     "name": "HomelabPlugin",
+     "line": 60,
+     "methods": [
+      "get_tool_specs",
+      "get_prompt_snippet",
+      "_supervisor_get",
+      "_collect_status",
+      "_diagnose_internet",
+      "execute_tool"
+     ]
+    }
+   ],
+   "functions": [
+    {
+     "name": "_tcp_probe",
+     "line": 35
+    },
+    {
+     "name": "_send_wol_packet",
+     "line": 50
+    }
+   ]
+  },
+  {
+   "path": "backend/plugins/keenetic.py",
+   "lines": 902,
+   "doc": "",
+   "classes": [
+    {
+     "name": "GeoSiteNotFoundError",
+     "line": 74,
+     "methods": []
+    },
+    {
+     "name": "KeeneticPlugin",
+     "line": 297,
+     "methods": [
+      "resolve_entry_id",
+      "rci_call",
+      "fetch_fqdn_groups_meta",
+      "fetch_fqdn_groups",
+      "apply_add_domains",
+      "apply_remove_domain",
+      "test_connection",
+      "_fetch_geosite_domains",
+      "_dns_resolve",
+      "get_tool_specs",
+      "get_prompt_snippet",
+      "execute_tool"
+     ]
+    }
+   ],
+   "functions": [
+    {
+     "name": "_is_ip",
+     "line": 96
+    },
+    {
+     "name": "_as_ipv4_net",
+     "line": 104
+    },
+    {
+     "name": "normalize_ipv4_or_cidr",
+     "line": 117
+    },
+    {
+     "name": "normalize_domain",
+     "line": 139
+    },
+    {
+     "name": "normalize_entry",
+     "line": 188
+    },
+    {
+     "name": "check_domain_in_list",
+     "line": 200
+    },
+    {
+     "name": "_parse_fqdn_groups_meta",
+     "line": 247
+    },
+    {
+     "name": "_parse_fqdn_groups",
+     "line": 291
+    }
+   ]
+  },
+  {
+   "path": "backend/plugins/kinowatch.py",
+   "lines": 609,
+   "doc": "",
+   "classes": [
+    {
+     "name": "KinoWatchPlugin",
+     "line": 123,
+     "methods": [
+      "_save_cfg",
+      "_oauth_post",
+      "start_device_auth",
+      "poll_device_auth",
+      "refresh_access_token",
+      "api_request",
+      "sync_folders",
+      "get_tool_specs",
+      "get_prompt_snippet",
+      "execute_tool"
+     ]
+    }
+   ],
+   "functions": [
+    {
+     "name": "_quality_sort_key",
+     "line": 23
+    },
+    {
+     "name": "_extract_media_summary",
+     "line": 28
+    }
+   ]
+  },
+  {
+   "path": "backend/plugins/mail_imap.py",
+   "lines": 603,
+   "doc": "",
+   "classes": [
+    {
+     "name": "MailImapPlugin",
+     "line": 119,
+     "methods": [
+      "get_tool_specs",
+      "get_prompt_snippet",
+      "_select_accounts",
+      "_open_imap",
+      "_sync_test_account",
+      "test_connection",
+      "_sync_list_recent",
+      "_list_searchable_folders",
+      "_run_imap_search_pass",
+      "_sync_search",
+      "_sync_read_message",
+      "execute_tool"
+     ]
+    }
+   ],
+   "functions": [
+    {
+     "name": "_format_imap_date",
+     "line": 24
+    },
+    {
+     "name": "_decode_mime_header",
+     "line": 28
+    },
+    {
+     "name": "_html_to_text",
+     "line": 44
+    },
+    {
+     "name": "_extract_text_body",
+     "line": 54
+    },
+    {
+     "name": "_format_msg_date",
+     "line": 100
+    },
+    {
+     "name": "_extract_bytes_from_fetch",
+     "line": 110
+    }
+   ]
+  },
+  {
+   "path": "backend/plugins/max_userbot.py",
+   "lines": 773,
+   "doc": "",
+   "classes": [
+    {
+     "name": "MaxUserbotPlugin",
+     "line": 57,
+     "methods": [
+      "get_tool_specs",
+      "_session_path_for",
+      "_session_path_for_account",
+      "sync_accounts_from_sessions",
+      "delete_account_session",
+      "_resolve_user",
+      "_list_authorized_owners",
+      "_select_targets",
+      "get_prompt_snippet",
+      "_with_client",
+      "_load_all_chats",
+      "_norm_title",
+      "_find_chat",
+      "resolve_chat",
+      "_chat_title",
+      "_msg_to_dict",
+      "_send_qr_photo_to_tg",
+      "start_qr_auth_for_account",
+      "get_auth_status",
+      "execute_tool"
+     ]
+    }
+   ],
+   "functions": [
+    {
+     "name": "_render_qr_png",
+     "line": 35
+    }
+   ]
+  },
+  {
+   "path": "backend/plugins/memory.py",
+   "lines": 271,
+   "doc": "",
+   "classes": [
+    {
+     "name": "MemoryPlugin",
+     "line": 29,
+     "methods": [
+      "get_tool_specs",
+      "get_prompt_snippet",
+      "execute_tool"
+     ]
+    }
+   ],
+   "functions": [
+    {
+     "name": "_resolve_owner_user_id",
+     "line": 16
+    }
+   ]
+  },
+  {
+   "path": "backend/plugins/multi_home.py",
+   "lines": 139,
+   "doc": "",
+   "classes": [
+    {
+     "name": "MultiHomePlugin",
+     "line": 16,
+     "methods": [
+      "get_tool_specs",
+      "get_prompt_snippet",
+      "execute_tool"
+     ]
+    }
+   ],
+   "functions": []
+  },
+  {
+   "path": "backend/plugins/telegram_bot.py",
+   "lines": 394,
+   "doc": "",
+   "classes": [
+    {
+     "name": "TelegramBotPlugin",
+     "line": 23,
+     "methods": [
+      "get_tool_specs",
+      "get_prompt_snippet",
+      "_resolve_chat_id",
+      "send_message",
+      "send_photo",
+      "execute_tool"
+     ]
+    }
+   ],
+   "functions": [
+    {
+     "name": "_is_numeric_chat_id",
+     "line": 19
+    }
+   ]
+  },
+  {
+   "path": "backend/plugins/telegram_userbot.py",
+   "lines": 642,
+   "doc": "",
+   "classes": [
+    {
+     "name": "TelegramUserbotPlugin",
+     "line": 28,
+     "methods": [
+      "get_tool_specs",
+      "get_prompt_snippet",
+      "_cleanup_pending",
+      "start_auth",
+      "verify_auth",
+      "_select_accounts",
+      "_schedule_idle_disconnect",
+      "_drop_pooled_client",
+      "_with_client",
+      "_ru_to_lat",
+      "_dialog_matches",
+      "_find_dialog",
+      "resolve_chat",
+      "execute_tool"
+     ]
+    }
+   ],
+   "functions": []
+  },
+  {
+   "path": "backend/plugins/yandex_maps.py",
+   "lines": 561,
+   "doc": "",
+   "classes": [
+    {
+     "name": "YandexMapsPlugin",
+     "line": 101,
+     "methods": [
+      "get_tool_specs",
+      "get_prompt_snippet",
+      "_search_geosuggest",
+      "_search_geocoder",
+      "_search_serper_fallback",
+      "test_connection",
+      "execute_tool"
+     ]
+    }
+   ],
+   "functions": [
+    {
+     "name": "_extract_oid",
+     "line": 29
+    },
+    {
+     "name": "_build_org_url",
+     "line": 34
+    },
+    {
+     "name": "_build_point_url",
+     "line": 38
+    },
+    {
+     "name": "_query_contains_city",
+     "line": 42
+    },
+    {
+     "name": "_build_place_card_html",
+     "line": 58
+    }
+   ]
+  },
+  {
+   "path": "backend/presence_proxy.py",
+   "lines": 240,
+   "doc": "",
+   "classes": [
+    {
+     "name": "PresenceProxyManager",
+     "line": 28,
+     "methods": [
+      "__init__",
+      "configure",
+      "_on_mqtt_connect",
+      "_now_iso",
+      "_user_slug",
+      "publish_user_discovery",
+      "remove_user_discovery",
+      "_compute_user_state",
+      "compute_and_publish_user",
+      "_rebuild_source_map",
+      "sync_all",
+      "on_ha_state_changed",
+      "get_user_presence",
+      "is_anyone_home"
+     ]
+    }
+   ],
+   "functions": [
+    {
+     "name": "normalize_source_state",
+     "line": 12
+    }
+   ]
+  },
+  {
+   "path": "backend/prompt_builder.py",
+   "lines": 362,
+   "doc": "",
+   "classes": [],
+   "functions": [
+    {
+     "name": "resolve_target_player",
+     "line": 28
+    },
+    {
+     "name": "format_dialogue_context_block",
+     "line": 42
+    },
+    {
+     "name": "build_live_history_turns",
+     "line": 70
+    },
+    {
+     "name": "build_system_prompt",
+     "line": 114
+    }
+   ]
+  },
+  {
+   "path": "backend/quasar_manager.py",
+   "lines": 1537,
+   "doc": "",
+   "classes": [
+    {
+     "name": "QuasarManager",
+     "line": 41,
+     "methods": [
+      "__init__",
+      "play_earcon_ssh",
+      "set_station_hw_volume",
+      "_station_volume_worker",
+      "_open_ssh_connection",
+      "get_config",
+      "save_config",
+      "test_route",
+      "get_bundled_version_info",
+      "get_version_info",
+      "_is_process_running",
+      "_install_station_service",
+      "_control_station_service",
+      "ensure_squeezelite_installed",
+      "control_squeezelite",
+      "ensure_station_airplay_installed",
+      "control_station_airplay",
+      "stop_station_airplay_if_playing",
+      "_cleanup_legacy_volume_ducking",
+      "ensure_asound_music_duck",
+      "_is_routable_lan_ip",
+      "_resolve_porfiriy_host",
+      "ensure_server_host_synced",
+      "ensure_alice_watcher_installed",
+      "_configure_routing_rules",
+      "update_station",
+      "get_native_station_status",
+      "set_alice_disabled",
+      "deploy_stationd_files",
+      "control_stationd",
+      "upload_station_ww_model",
+      "_parse_wpa_supplicant",
+      "_render_wpa_supplicant",
+      "get_station_wifi_networks",
+      "save_station_wifi_network",
+      "delete_station_wifi_network"
+     ]
+    }
+   ],
+   "functions": []
+  },
+  {
+   "path": "backend/quiet_mode.py",
+   "lines": 289,
+   "doc": "",
+   "classes": [
+    {
+     "name": "QuietModeManager",
+     "line": 44,
+     "methods": [
+      "__init__",
+      "configure",
+      "_get_options",
+      "start",
+      "_hydrate_states",
+      "_clock_loop",
+      "_schedule_debounced_sync",
+      "record_pushed_threshold",
+      "on_ha_state_changed",
+      "on_config_changed",
+      "get_status",
+      "is_active",
+      "get_effective_ww_threshold",
+      "sync_devices_threshold",
+      "get_candidates"
+     ]
+    }
+   ],
+   "functions": [
+    {
+     "name": "is_in_time_window",
+     "line": 12
+    },
+    {
+     "name": "is_entity_awake",
+     "line": 31
+    }
+   ]
+  },
+  {
+   "path": "backend/scheduler.py",
+   "lines": 1485,
+   "doc": "",
+   "classes": [
+    {
+     "name": "SchedulerEngine",
+     "line": 259,
+     "methods": [
+      "__init__",
+      "configure",
+      "start",
+      "stop",
+      "validate_and_prepare",
+      "_compute_following_run",
+      "create_job",
+      "find_jobs_by_query",
+      "_reconcile_on_startup",
+      "_tick_loop",
+      "on_ha_state_changed",
+      "run_job_now",
+      "_check_conditions",
+      "_run_job_safe",
+      "_execute_action",
+      "_call_scheduler_tool",
+      "_describe_allowed_tools",
+      "_extract_json_object",
+      "_deliver_notification",
+      "manage_bus_watch"
+     ]
+    }
+   ],
+   "functions": [
+    {
+     "name": "_parse_cron_field",
+     "line": 32
+    },
+    {
+     "name": "compute_next_cron_utc",
+     "line": 80
+    },
+    {
+     "name": "_parse_iso_utc",
+     "line": 133
+    },
+    {
+     "name": "_parse_user_run_at_utc",
+     "line": 146
+    },
+    {
+     "name": "format_iso_local",
+     "line": 162
+    },
+    {
+     "name": "_is_in_quiet_hours",
+     "line": 172
+    },
+    {
+     "name": "_matches_ha_trigger",
+     "line": 189
+    },
+    {
+     "name": "_format_minutes_ru",
+     "line": 215
+    },
+    {
+     "name": "_scale_pcm16",
+     "line": 228
+    },
+    {
+     "name": "_fetch_moscow_transport_arrivals",
+     "line": 236
+    }
+   ]
+  },
+  {
+   "path": "backend/serper_search.py",
+   "lines": 219,
+   "doc": "",
+   "classes": [
+    {
+     "name": "SerperSearchClient",
+     "line": 15,
+     "methods": [
+      "__init__",
+      "_get_session",
+      "close",
+      "_format_results",
+      "search",
+      "fetch_page_text"
+     ]
+    }
+   ],
+   "functions": []
+  },
+  {
+   "path": "backend/station_ducking.py",
+   "lines": 230,
+   "doc": "",
+   "classes": [
+    {
+     "name": "StationDuckingManager",
+     "line": 11,
+     "methods": [
+      "__init__",
+      "resolve_station_player",
+      "find_station_by_ip",
+      "_cancel_watchdog",
+      "get_saved_volume",
+      "set_explicit_volume",
+      "_restore_volume",
+      "_watchdog_restore",
+      "on_alice_state",
+      "on_speech_arrived",
+      "finish_speech",
+      "is_airplay_player",
+      "on_airplay_state"
+     ]
+    }
+   ],
+   "functions": []
+  },
+  {
+   "path": "backend/storage/__init__.py",
+   "lines": 33,
+   "doc": "Modular SQLite storage repositories for Porfiriy Voice Assistant.",
+   "classes": [
+    {
+     "name": "PorfiriyDB",
+     "line": 23,
+     "methods": []
+    }
+   ],
+   "functions": []
+  },
+  {
+   "path": "backend/storage/cluster_sync_repo.py",
+   "lines": 397,
+   "doc": "",
+   "classes": [
+    {
+     "name": "ClusterSyncRepoMixin",
+     "line": 23,
+     "methods": [
+      "export_sync_delta",
+      "apply_sync_delta"
+     ]
+    }
+   ],
+   "functions": []
+  },
+  {
+   "path": "backend/storage/dialogues_cards_repo.py",
+   "lines": 485,
+   "doc": "",
+   "classes": [
+    {
+     "name": "DialoguesAndCardsRepoMixin",
+     "line": 23,
+     "methods": [
+      "save_rich_result",
+      "create_tg_card_action",
+      "get_tg_card_action",
+      "mark_tg_card_action_done",
+      "cleanup_expired_tg_card_actions",
+      "list_recent_rich_results",
+      "find_rich_result",
+      "cleanup_rich_results",
+      "save_dialogue_message",
+      "get_reply_thread",
+      "get_recent_dialogue",
+      "cleanup_dialogue_messages",
+      "get_kv",
+      "set_kv"
+     ]
+    }
+   ],
+   "functions": []
+  },
+  {
+   "path": "backend/storage/memory_repo.py",
+   "lines": 640,
+   "doc": "",
+   "classes": [
+    {
+     "name": "MemoryRepoMixin",
+     "line": 23,
+     "methods": [
+      "_row_to_memory",
+      "add_memory_item",
+      "_russian_stem_prefix",
+      "_build_fts_query",
+      "search_memory",
+      "list_memory_lists",
+      "update_memory_item",
+      "complete_list_items",
+      "delete_memory_item",
+      "run_memory_cleanup",
+      "get_memory_stats"
+     ]
+    }
+   ],
+   "functions": []
+  },
+  {
+   "path": "backend/storage/providers_repo.py",
+   "lines": 469,
+   "doc": "",
+   "classes": [
+    {
+     "name": "ProvidersRepoMixin",
+     "line": 23,
+     "methods": [
+      "_row_to_provider",
+      "list_providers",
+      "get_provider",
+      "upsert_provider",
+      "set_provider_enabled",
+      "delete_provider",
+      "upsert_provider_account",
+      "delete_provider_account",
+      "get_provider_account",
+      "update_provider_account_status",
+      "log_tool_call",
+      "list_audit_log"
+     ]
+    }
+   ],
+   "functions": []
+  },
+  {
+   "path": "backend/storage/scheduler_repo.py",
+   "lines": 356,
+   "doc": "",
+   "classes": [
+    {
+     "name": "SchedulerRepoMixin",
+     "line": 23,
+     "methods": [
+      "_row_to_scheduled_job",
+      "list_scheduled_jobs",
+      "get_scheduled_job",
+      "upsert_scheduled_job",
+      "delete_scheduled_job",
+      "record_job_run",
+      "list_job_runs",
+      "cleanup_scheduler_data"
+     ]
+    }
+   ],
+   "functions": []
+  },
+  {
+   "path": "backend/storage/schema.py",
+   "lines": 686,
+   "doc": "",
+   "classes": [
+    {
+     "name": "SchemaMixin",
+     "line": 23,
+     "methods": [
+      "__init__",
+      "set_site_id",
+      "_load_site_id_from_db",
+      "_restore_shared_from_backup_if_present",
+      "_connect",
+      "_init_schema",
+      "_ensure_column",
+      "_run_migration_v2",
+      "_seed_defaults",
+      "create_backup"
+     ]
+    }
+   ],
+   "functions": []
+  },
+  {
+   "path": "backend/storage/scopes.py",
+   "lines": 196,
+   "doc": "",
+   "classes": [],
+   "functions": [
+    {
+     "name": "resolve_kv_scope",
+     "line": 71
+    },
+    {
+     "name": "resolve_provider_sync_scope",
+     "line": 89
+    },
+    {
+     "name": "resolve_memory_sync_scope",
+     "line": 101
+    },
+    {
+     "name": "resolve_job_sync_scope",
+     "line": 109
+    },
+    {
+     "name": "_now_iso",
+     "line": 149
+    },
+    {
+     "name": "_default_db_path",
+     "line": 153
+    },
+    {
+     "name": "_is_secret_key",
+     "line": 159
+    },
+    {
+     "name": "_mask_dict",
+     "line": 164
+    },
+    {
+     "name": "_merge_preserving_secrets",
+     "line": 178
+    },
+    {
+     "name": "_slugify",
+     "line": 190
+    }
+   ]
+  },
+  {
+   "path": "backend/storage/users_repo.py",
+   "lines": 313,
+   "doc": "",
+   "classes": [
+    {
+     "name": "UsersRepoMixin",
+     "line": 23,
+     "methods": [
+      "sanitize_presence_slug",
+      "_row_to_user",
+      "list_users",
+      "get_user",
+      "upsert_user",
+      "delete_user",
+      "get_family_channels",
+      "set_family_channel",
+      "build_users_prompt_section"
+     ]
+    }
+   ],
+   "functions": []
+  },
+  {
+   "path": "backend/telegram_gateway.py",
+   "lines": 30,
+   "doc": "Backward-compatible facade for `backend/channels/telegram/`.",
+   "classes": [],
+   "functions": []
+  },
+  {
+   "path": "backend/text_formatter.py",
+   "lines": 505,
+   "doc": "",
+   "classes": [],
+   "functions": [
+    {
+     "name": "_word_to_int",
+     "line": 93
+    },
+    {
+     "name": "parse_russian_int_phrase",
+     "line": 113
+    },
+    {
+     "name": "_num_phrase_pattern",
+     "line": 139
+    },
+    {
+     "name": "_format_num_token",
+     "line": 163
+    },
+    {
+     "name": "_replace_decimals",
+     "line": 172
+    },
+    {
+     "name": "normalize_ru_numbers_python",
+     "line": 194
+    },
+    {
+     "name": "has_complex_number_words",
+     "line": 450
+    },
+    {
+     "name": "format_reply_text",
+     "line": 457
+    }
+   ]
+  },
+  {
+   "path": "backend/tg_actions.py",
+   "lines": 248,
+   "doc": "",
+   "classes": [
+    {
+     "name": "TelegramActionManager",
+     "line": 20,
+     "methods": [
+      "__init__",
+      "register_handler",
+      "build_keyboard",
+      "_handle_watch_price",
+      "_handle_save_memory",
+      "_handle_add_todo",
+      "_handle_remind_later",
+      "handle_callback",
+      "_answer_cb",
+      "_send_reply"
+     ]
+    }
+   ],
+   "functions": []
+  },
+  {
+   "path": "backend/tg_approvals.py",
+   "lines": 265,
+   "doc": "",
+   "classes": [
+    {
+     "name": "TelegramApprovalManager",
+     "line": 21,
+     "methods": [
+      "__init__",
+      "_cleanup_expired",
+      "_get_bot_token",
+      "_resolve_target_chat",
+      "request_approval",
+      "handle_callback",
+      "_answer_cb",
+      "_edit_message",
+      "_clear_markup"
+     ]
+    }
+   ],
+   "functions": []
+  },
+  {
+   "path": "backend/tool_executor.py",
+   "lines": 49,
+   "doc": "ToolExecutor facade delegating all native, plugin, and MCP execution to Unified CapabilityRegistry.",
+   "classes": [
+    {
+     "name": "ToolExecutor",
+     "line": 13,
+     "methods": [
+      "__init__",
+      "execute"
+     ]
+    }
+   ],
+   "functions": []
+  },
+  {
+   "path": "backend/voiceprint.py",
+   "lines": 387,
+   "doc": "",
+   "classes": [
+    {
+     "name": "VoiceprintEngine",
+     "line": 111,
+     "methods": [
+      "__init__",
+      "is_model_ready",
+      "ensure_model",
+      "_get_session",
+      "extract_embedding",
+      "_profile_dir",
+      "_load_profile_meta",
+      "_save_profile_meta",
+      "has_enrolled_users",
+      "list_user_samples",
+      "enroll_pcm",
+      "enroll_audio_bytes",
+      "delete_sample",
+      "invalidate_cache",
+      "_get_centroids",
+      "identify"
+     ]
+    }
+   ],
+   "functions": [
+    {
+     "name": "_safe_user_id",
+     "line": 28
+    },
+    {
+     "name": "_hz_to_mel",
+     "line": 32
+    },
+    {
+     "name": "_mel_to_hz",
+     "line": 36
+    },
+    {
+     "name": "_build_mel_filterbank",
+     "line": 40
+    },
+    {
+     "name": "compute_fbank_80",
+     "line": 57
+    }
+   ]
+  },
+  {
+   "path": "backend/wakeword_engine.py",
+   "lines": 509,
+   "doc": "wakeword_engine.py -- Серверный детектор вейкворда (LiveKit WakeWord v2 + openWakeWord ONNX)",
+   "classes": [
+    {
+     "name": "WakeWordEngine",
+     "line": 24,
+     "methods": [
+      "__init__",
+      "_resolve_file",
+      "_load_silero_vad",
+      "_load_model",
+      "is_ready",
+      "model_name",
+      "_get_source",
+      "_predict_chunk",
+      "_vad_chunk",
+      "_ww_gate",
+      "_save_capture",
+      "process_chunk",
+      "is_triggered",
+      "consume_preroll",
+      "reset",
+      "reload_model",
+      "set_threshold",
+      "update_settings"
+     ]
+    }
+   ],
+   "functions": []
+  },
+  {
+   "path": "backend/watchers_base.py",
+   "lines": 66,
+   "doc": "Base class for restart-surviving local watchers (`PersistentWatcherBase`).",
+   "classes": [
+    {
+     "name": "PersistentWatcherBase",
+     "line": 19,
+     "methods": [
+      "__init__",
+      "_resolve_db",
+      "load_persisted_state",
+      "save_persisted_state",
+      "clear_persisted_state",
+      "is_expired"
+     ]
+    }
+   ],
+   "functions": []
+  },
+  {
+   "path": "backend/web_server.py",
+   "lines": 359,
+   "doc": "HTTP API & Ingress Web Server (`WebServer`).",
+   "classes": [
+    {
+     "name": "WebServer",
+     "line": 41,
+     "methods": [
+      "__init__",
+      "_setup_routes",
+      "_on_device_event",
+      "handle_index",
+      "handle_static_asset",
+      "handle_static",
+      "_serve_static_rel",
+      "_on_ha_state_changed",
+      "start"
+     ]
+    }
+   ],
+   "functions": []
+  },
+  {
+   "path": "backend/ww_capture.py",
+   "lines": 278,
+   "doc": "",
+   "classes": [
+    {
+     "name": "WakeWordCaptureStore",
+     "line": 40,
+     "methods": [
+      "__init__",
+      "_load",
+      "_persist_locked",
+      "_prune_locked",
+      "save_clip",
+      "update_outcome",
+      "list_clips",
+      "get_clip_path",
+      "delete_clip",
+      "clear_clips",
+      "build_zip_bytes"
+     ]
+    }
+   ],
+   "functions": []
+  }
+ ],
+ "routes": [
+  {
+   "method": "GET",
+   "path": "/",
+   "handler": "handle_index",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/devices",
+   "handler": "handle_get_devices",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/devices/yandex/add",
+   "handler": "handle_add_yandex_station",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/quasar/config",
+   "handler": "handle_get_quasar_config",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/quasar/config",
+   "handler": "handle_save_quasar_config",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/quasar/version",
+   "handler": "handle_get_quasar_version",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/quasar/update",
+   "handler": "handle_update_quasar",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/quasar/squeezelite",
+   "handler": "handle_quasar_squeezelite",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/quasar/airplay",
+   "handler": "handle_quasar_airplay",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/station/alice_state",
+   "handler": "handle_station_alice_state",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/station/airplay_state",
+   "handler": "handle_station_airplay_state",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/quasar/extract-ha-keywords",
+   "handler": "handle_extract_ha_keywords",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/quasar/test-route",
+   "handler": "handle_quasar_test_route",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/devices/{mac}",
+   "handler": "handle_delete_device",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/devices/{mac}/config",
+   "handler": "handle_device_config",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/devices/bulk_config",
+   "handler": "handle_bulk_config",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/devices/{mac}/beep",
+   "handler": "handle_device_beep",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/devices/{mac}/reboot",
+   "handler": "handle_device_reboot",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/devices/{mac}/wake",
+   "handler": "handle_device_wake",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/devices/{mac}/stop",
+   "handler": "handle_device_stop",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/areas",
+   "handler": "handle_get_areas",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/media_players",
+   "handler": "handle_get_media_players",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/global",
+   "handler": "handle_get_global",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/global",
+   "handler": "handle_set_global",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/intercom_watch",
+   "handler": "handle_get_intercom_watch",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/intercom_watch",
+   "handler": "handle_post_intercom_watch",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/models/refresh",
+   "handler": "handle_refresh_models",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/phrases/regenerate",
+   "handler": "handle_regenerate_phrases",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/phrases/status",
+   "handler": "handle_phrases_status",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/firmware/info",
+   "handler": "handle_firmware_info",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/watch/apk/info",
+   "handler": "handle_watch_apk_info",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/watch/apk/download",
+   "handler": "handle_watch_apk_download",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/devices/{mac}/ota",
+   "handler": "handle_device_ota",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/devices/bulk_ota",
+   "handler": "handle_bulk_ota",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/devices/{mac}/mic_test/start",
+   "handler": "handle_mic_test_start",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/devices/{mac}/mic_test/audio",
+   "handler": "handle_mic_test_audio",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/devices/{mac}/mic_test/status",
+   "handler": "handle_mic_test_status",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/devices/{mac}/last_utterance/audio",
+   "handler": "handle_last_utterance_audio",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/devices/{mac}/last_utterance/status",
+   "handler": "handle_last_utterance_status",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/events",
+   "handler": "handle_events",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/ww_monitor",
+   "handler": "handle_ww_monitor",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/ww_captures",
+   "handler": "handle_get_ww_captures",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/ww_captures/archive",
+   "handler": "handle_download_ww_captures_archive",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/ww_captures/clip/{filename}",
+   "handler": "handle_get_ww_capture_clip",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/ww_captures/clip/{filename}",
+   "handler": "handle_delete_ww_capture_clip",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/ww_captures",
+   "handler": "handle_clear_ww_captures",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/static/{filename:.*}",
+   "handler": "handle_static",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/assets/{filename:.*}",
+   "handler": "handle_static_asset",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/virtual/{mac}/response.wav",
+   "handler": "handle_virtual_response_wav",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/virtual/upload_model",
+   "handler": "handle_upload_ww_model",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/devices/{mac}/streamer_config",
+   "handler": "handle_streamer_config",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/earcons/catalog",
+   "handler": "handle_earcons_catalog",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/earcons/preview/{category}/{preset}",
+   "handler": "handle_earcon_preview",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/devices/{mac}/play_earcon",
+   "handler": "handle_device_play_earcon",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/station/{mac}/native_status",
+   "handler": "handle_station_native_status",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/station/{mac}/toggle_alice",
+   "handler": "handle_station_toggle_alice",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/station/{mac}/stationd",
+   "handler": "handle_station_control_stationd",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/station/{mac}/upload_model",
+   "handler": "handle_station_upload_model",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/station/{mac}/dump_mic",
+   "handler": "handle_station_dump_mic",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/station/{mac}/wifi",
+   "handler": "handle_station_wifi_get",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/station/{mac}/wifi",
+   "handler": "handle_station_wifi_save",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/station/{mac}/wifi",
+   "handler": "handle_station_wifi_delete",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/users",
+   "handler": "handle_get_users",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/cluster/status",
+   "handler": "handle_cluster_status",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/cluster/ha_location",
+   "handler": "handle_cluster_ha_location",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/backup/download",
+   "handler": "handle_backup_download",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/backup/restore",
+   "handler": "handle_backup_restore",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/system/self_check",
+   "handler": "handle_system_self_check",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/activity/feed",
+   "handler": "handle_activity_feed",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/big_models/status",
+   "handler": "handle_big_models_status",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/big_models/unban",
+   "handler": "handle_big_models_unban",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/cluster/sync_now",
+   "handler": "handle_cluster_sync_now",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/cluster/set_user_home",
+   "handler": "handle_cluster_set_user_home",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/cluster/health",
+   "handler": "handle_cluster_p2p_health",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/cluster/sync",
+   "handler": "handle_cluster_p2p_sync",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/cluster/delegate",
+   "handler": "handle_cluster_p2p_delegate",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/cluster/tg_message",
+   "handler": "handle_cluster_p2p_tg_message",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/users",
+   "handler": "handle_save_user",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/ha/trackers",
+   "handler": "handle_get_ha_trackers",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/users/{user_id}",
+   "handler": "handle_delete_user",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/users/{user_id}/photos",
+   "handler": "handle_get_user_photos",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/users/{user_id}/photos",
+   "handler": "handle_upload_user_photo",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/users/{user_id}/photos/{filename}",
+   "handler": "handle_get_user_photo_file",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/users/{user_id}/photos/{filename}",
+   "handler": "handle_delete_user_photo",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/users/{user_id}/voice",
+   "handler": "handle_get_user_voice",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/users/{user_id}/voice",
+   "handler": "handle_upload_user_voice",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/users/{user_id}/voice/{filename}",
+   "handler": "handle_delete_user_voice",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/family/channels",
+   "handler": "handle_save_family_channels",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/providers",
+   "handler": "handle_get_providers",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/providers",
+   "handler": "handle_save_provider",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/providers/{provider_id}/toggle",
+   "handler": "handle_toggle_provider",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/providers/{provider_id}/sync_tools",
+   "handler": "handle_sync_provider_tools",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/providers/builtin.telegram_bot/test",
+   "handler": "handle_test_telegram_bot",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/providers/builtin.telegram_userbot/accounts/{account_id}/auth/start",
+   "handler": "handle_tg_userbot_auth_start",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/providers/builtin.telegram_userbot/accounts/{account_id}/auth/verify",
+   "handler": "handle_tg_userbot_auth_verify",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/providers/builtin.max_userbot/accounts/{account_id}/auth/qr",
+   "handler": "handle_max_account_qr_start",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/providers/builtin.max_userbot/accounts/{account_id}/auth/status",
+   "handler": "handle_max_account_auth_status",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/providers/builtin.mail_imap/accounts/{account_id}/test",
+   "handler": "handle_mail_imap_test",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/providers/builtin.keenetic/test",
+   "handler": "handle_test_keenetic",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/providers/builtin.kinowatch/auth/start",
+   "handler": "handle_kinowatch_auth_start",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/providers/builtin.kinowatch/auth/poll",
+   "handler": "handle_kinowatch_auth_poll",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/providers/builtin.kinowatch/folders",
+   "handler": "handle_kinowatch_folders",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/providers/builtin.yandex_maps/test",
+   "handler": "handle_test_yandex_maps",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/providers/builtin.homelab/test",
+   "handler": "handle_test_homelab",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/providers/builtin.max_userbot/qr",
+   "handler": "handle_max_qr_auth",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/providers/{provider_id}/accounts",
+   "handler": "handle_save_provider_account",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/providers/accounts/{account_id}",
+   "handler": "handle_delete_provider_account",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/providers/{provider_id}",
+   "handler": "handle_delete_provider",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/tools/audit",
+   "handler": "handle_get_tools_audit",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/big_models/test",
+   "handler": "handle_test_big_model",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/web_search/test",
+   "handler": "handle_test_web_search",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/memory",
+   "handler": "handle_get_memory",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/memory",
+   "handler": "handle_add_memory",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/memory/cleanup",
+   "handler": "handle_cleanup_memory",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/memory/{item_id}",
+   "handler": "handle_patch_memory",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/memory/{item_id}",
+   "handler": "handle_delete_memory",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/schedules",
+   "handler": "handle_get_schedules",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/schedules",
+   "handler": "handle_create_schedule",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/schedules/{job_id}",
+   "handler": "handle_patch_schedule",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/schedules/{job_id}",
+   "handler": "handle_delete_schedule",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/schedules/{job_id}/toggle",
+   "handler": "handle_toggle_schedule",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/schedules/{job_id}/run",
+   "handler": "handle_run_schedule",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/schedules/{job_id}/runs",
+   "handler": "handle_get_schedule_runs",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/quiet_mode/candidates",
+   "handler": "handle_get_quiet_candidates",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/quiet_mode/status",
+   "handler": "handle_get_quiet_status",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/logs",
+   "handler": "handle_get_logs",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/logs/download",
+   "handler": "handle_download_logs",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/camera/snapshot/{entity_id}",
+   "handler": "handle_camera_snapshot",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/debug/turn",
+   "handler": "handle_debug_turn",
+   "file": "backend/web_server.py"
+  }
+ ],
+ "stats": {
+  "modules": 81,
+  "routes": 129,
+  "lines": 34549
+ }
+}

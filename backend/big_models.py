@@ -115,6 +115,26 @@ class BigModelPool:
             out[k] = item
         return out
 
+    def unban_model(self, model_id: str = "") -> Dict[str, Any]:
+        mid = str(model_id or "").strip()
+        removed = []
+        if mid:
+            if mid in self._banned_until:
+                self._banned_until.pop(mid, None)
+                removed.append(mid)
+            if mid in self._health:
+                self._health[mid].pop("banned_until", None)
+                self._health[mid]["banned"] = False
+        else:
+            removed = list(self._banned_until.keys())
+            self._banned_until.clear()
+            for entry in self._health.values():
+                if isinstance(entry, dict):
+                    entry.pop("banned_until", None)
+                    entry["banned"] = False
+        self._persist_state()
+        return {"removed": removed, "health": self.get_health_map()}
+
     def _record_health(
         self,
         model_id: str,

@@ -12,14 +12,16 @@ def calculate_pcm_rms(pcm_data: bytes) -> float:
     """Вычисляет среднеквадратичную амплитуду (RMS) 16-битного PCM звука."""
     if not pcm_data or len(pcm_data) < 2:
         return 0.0
+    n_bytes = (len(pcm_data) // 2) * 2
     try:
-        import audioop
-        return float(audioop.rms(pcm_data, 2))
+        import numpy as np
+        samples = np.frombuffer(pcm_data, dtype="<i2", count=n_bytes // 2).astype(np.float64)
+        return float(math.sqrt(float(np.mean(samples * samples)))) if samples.size else 0.0
     except Exception:
-        count = len(pcm_data) // 2
+        count = n_bytes // 2
         if count == 0:
             return 0.0
-        shorts = struct.unpack(f"<{count}h", pcm_data[: count * 2])
+        shorts = struct.unpack(f"<{count}h", pcm_data[:n_bytes])
         return math.sqrt(sum(s * s for s in shorts) / count)
 
 
@@ -33,15 +35,20 @@ def scale_pcm16(pcm_data: bytes, volume: float) -> bytes:
     if not pcm_data or volume == 1.0:
         return pcm_data
     volume = max(0.0, min(2.0, float(volume)))
+    n_bytes = (len(pcm_data) // 2) * 2
+    if n_bytes == 0:
+        return b""
     try:
-        import audioop
-        return audioop.mul(pcm_data, 2, volume)
+        import numpy as np
+        samples = np.frombuffer(pcm_data, dtype="<i2", count=n_bytes // 2).astype(np.float32)
+        scaled = np.clip(np.rint(samples * volume), -32768.0, 32767.0).astype("<i2")
+        return scaled.tobytes()
     except Exception:
         import array
         arr = array.array("h")
-        arr.frombytes(pcm_data)
+        arr.frombytes(pcm_data[:n_bytes])
         for i in range(len(arr)):
-            v = int(arr[i] * volume)
+            v = int(round(arr[i] * volume))
             if v > 32767:
                 v = 32767
             elif v < -32768:

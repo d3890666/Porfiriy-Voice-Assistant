@@ -45,6 +45,54 @@ class QuasarManager:
         self._vol_tasks: Dict[str, asyncio.Task] = {}
         self._target_vols: Dict[str, int] = {}
 
+    async def play_earcon_ssh(
+        self,
+        dev: Dict[str, Any],
+        category: str,
+        preset: str,
+        volume: Optional[float] = None,
+        options: Optional[Dict[str, Any]] = None,
+    ) -> bool:
+        """Короткое воспроизведение 24 кГц PCM earcon на Яндекс Станции через SSH aplay."""
+        if not HAS_ASYNCSSH or not isinstance(dev, dict):
+            return False
+        from audio_utils import compute_ambient_gain, compute_earcon_volume, get_earcon_pcm
+        from net_utils import get_device_ip
+
+        if volume is None:
+            opts = options or {}
+            dev_cfg = dev.get("config", {})
+            try:
+                from quiet_mode import quiet_mode_singleton
+                quiet_active = quiet_mode_singleton.is_active(opts)
+            except Exception:
+                quiet_active = False
+            base_gain = compute_ambient_gain(None, dev_cfg, opts, quiet_active)
+            volume = compute_earcon_volume(base_gain, dev_cfg, opts, quiet_active)
+            if volume <= 0.0:
+                return True
+        pcm = get_earcon_pcm(category, preset, sample_rate=24000, volume=volume)
+        if not pcm:
+            return False
+        cfg = dev.get("config", {})
+        speaker_ip = get_device_ip(dev)
+        if not speaker_ip or speaker_ip == "---":
+            return False
+        ssh_port = int(cfg.get("ssh_port", DEFAULT_SSH_PORT))
+        try:
+            async with await self._open_ssh_connection(speaker_ip, ssh_port, timeout=3.0) as conn:
+                proc = await conn.create_process(
+                    "aplay -D default -t raw -f S16_LE -c 1 -r 24000 -q",
+                    encoding=None,
+                )
+                proc.stdin.write(pcm)
+                proc.stdin.write_eof()
+                await asyncio.wait_for(proc.wait(), timeout=4.0)
+            return True
+        except Exception as e:
+            logger.debug(f"[EARCON SSH] Playback note ({speaker_ip}): {e}")
+            return False
+
     def set_station_hw_volume(self, dev: Dict[str, Any], volume_percent: int) -> None:
         """
         Запускает фоновую неблокирующую задачу синхронизации аппаратной громкости

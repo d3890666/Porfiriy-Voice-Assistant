@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
 import aiohttp
+from app_context import borrow_http_session
 
 try:
     from ..big_models import big_model_pool_singleton
@@ -174,7 +175,7 @@ class HomelabPlugin(PorfiriyPlugin):
         url = f"http://supervisor{path}"
         headers = {"Authorization": f"Bearer {token}"}
         try:
-            async with aiohttp.ClientSession() as sess:
+            async with borrow_http_session() as sess:
                 async with sess.get(url, headers=headers, timeout=aiohttp.ClientTimeout(total=timeout_s)) as resp:
                     if resp.status != 200:
                         return None
@@ -279,7 +280,7 @@ class HomelabPlugin(PorfiriyPlugin):
         # 2. External HTTPS
         t1 = time.monotonic()
         try:
-            async with aiohttp.ClientSession() as sess:
+            async with borrow_http_session() as sess:
                 async with sess.get("https://www.google.com/generate_204", timeout=aiohttp.ClientTimeout(total=4.0)) as resp:
                     checks["https_ext"] = {"ok": resp.status in (200, 204), "status": resp.status, "latency_ms": int((time.monotonic() - t1) * 1000)}
         except Exception as e:
@@ -301,7 +302,7 @@ class HomelabPlugin(PorfiriyPlugin):
         if with_speedtest:
             st_res: Dict[str, Any] = {"ok": False}
             try:
-                async with aiohttp.ClientSession() as sess:
+                async with borrow_http_session() as sess:
                     t_st = time.monotonic()
                     total_bytes = 0
                     async with sess.get(
@@ -576,7 +577,7 @@ class HomelabPlugin(PorfiriyPlugin):
                     token = os.environ.get("SUPERVISOR_TOKEN") or ""
                     if not token:
                         return "SUPERVISOR_TOKEN недоступен."
-                    async with aiohttp.ClientSession() as sess:
+                    async with borrow_http_session() as sess:
                         async with sess.post(
                             f"http://supervisor/addons/{target}/restart",
                             headers={"Authorization": f"Bearer {token}"},

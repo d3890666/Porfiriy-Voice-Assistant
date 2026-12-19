@@ -403,74 +403,29 @@ class PhraseManager:
             logger.info("Manual phrase regeneration completed.")
 
     async def synthesize_text(self, text: str, options: dict, timeout_s: float = 18.0) -> Optional[bytes]:
-        """Синтезирует произвольную короткую фразу в 24 кГц PCM16 строго через Gemini Live API."""
+        """Синтезирует произвольную короткую фразу в 24 кГц PCM16 строго через Gemini Live API (`PorfiriyKernel`)."""
         clean_text = (text or "").strip()
         if not clean_text:
             return None
-        api_key = get_active_api_key((options or {}).get("gemini_api_key", ""))
-        if not api_key:
-            logger.warning("synthesize_text skipped: Gemini API key is missing.")
-            return None
+        from kernel import porfiriy_kernel_singleton
 
-        voice_name = (options or {}).get("voice_name", "Charon")
-        primary_model = (options or {}).get("gemini_model", DEFAULT_GEMINI_MODEL)
-        fallback_model = ((options or {}).get("gemini_fallback_model") or "").strip()
-        models_to_try = [primary_model]
-        if fallback_model and fallback_model != primary_model:
-            models_to_try.append(fallback_model)
-
-        client = genai.Client(http_options={"api_version": "v1alpha"}, api_key=api_key)
-        live_config = types.LiveConnectConfig(
-            response_modalities=["AUDIO"],
-            speech_config=types.SpeechConfig(
-                voice_config=types.VoiceConfig(
-                    prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice_name)
-                )
+        res = await porfiriy_kernel_singleton.run_single_shot_live(
+            parts=[types.Part(text=f"Произнеси строго следующий текст: {clean_text}")],
+            options=options or {},
+            system_instruction=(
+                "Ты движок озвучки коротких голосовых уведомлений. Когда пользователь присылает фразу, "
+                "произнеси СТРОГО и ТОЧНО только эти слова своим фирменным голосом, "
+                "без вводных слов, приветствий или пояснений."
             ),
-            system_instruction=types.Content(
-                parts=[types.Part(
-                    text="Ты движок озвучки коротких голосовых уведомлений. Когда пользователь присылает фразу, "
-                         "произнеси СТРОГО и ТОЧНО только эти слова своим фирменным голосом, "
-                         "без вводных слов, приветствий или пояснений."
-                )]
-            ),
+            collect_audio=True,
+            collect_text=False,
+            timeout_s=timeout_s,
         )
-
-        for m_name in models_to_try:
-            live_model = m_name if m_name.startswith("models/") else f"models/{m_name}"
-            try:
-                async with client.aio.live.connect(model=live_model, config=live_config) as session:
-                    await session.send_client_content(
-                        turns=[
-                            types.Content(
-                                role="user",
-                                parts=[types.Part(text=f"Произнеси строго следующий текст: {clean_text}")],
-                            )
-                        ],
-                        turn_complete=True,
-                    )
-
-                    async def _collect() -> bytearray:
-                        buf = bytearray()
-                        async for live_msg in session.receive():
-                            sc = getattr(live_msg, "server_content", None)
-                            if not sc:
-                                continue
-                            mt = getattr(sc, "model_turn", None)
-                            if mt and getattr(mt, "parts", None):
-                                for part in mt.parts:
-                                    idata = getattr(part, "inline_data", None)
-                                    if idata and getattr(idata, "data", None):
-                                        buf.extend(idata.data)
-                            if getattr(sc, "turn_complete", False):
-                                break
-                        return buf
-
-                    pcm_buf = await asyncio.wait_for(_collect(), timeout=timeout_s)
-                    if len(pcm_buf) > 0:
-                        return bytes(pcm_buf)
-            except Exception as e:
-                logger.warning(f"synthesize_text via {live_model} failed: {e}")
+        pcm = res.get("audio_pcm_24k") or b""
+        if res.get("status") == "ok" and pcm:
+            return pcm
+        if res.get("error"):
+            logger.warning(f"synthesize_text failed: {res['error']}")
         return None
 
 

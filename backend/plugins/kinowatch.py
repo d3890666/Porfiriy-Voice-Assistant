@@ -6,6 +6,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 import aiohttp
+from app_context import borrow_http_session
 
 try:
     from ..plugin_registry import PorfiriyPlugin
@@ -138,7 +139,7 @@ class KinoWatchPlugin(PorfiriyPlugin):
     @classmethod
     async def _oauth_post(cls, api_base: str, path: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         url = f"{api_base.rstrip('/')}{path}"
-        async with aiohttp.ClientSession() as sess:
+        async with borrow_http_session() as sess:
             async with sess.post(url, data=payload, timeout=aiohttp.ClientTimeout(total=15)) as resp:
                 data = await resp.json(content_type=None)
                 if not isinstance(data, dict):
@@ -307,7 +308,7 @@ class KinoWatchPlugin(PorfiriyPlugin):
             q_params = dict(params or {})
             q_params["access_token"] = token
             headers = {"Authorization": f"Bearer {token}"}
-            async with aiohttp.ClientSession() as sess:
+            async with borrow_http_session() as sess:
                 async with sess.request(
                     method.upper(),
                     url,
