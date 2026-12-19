@@ -42,6 +42,9 @@
 html, body {
   margin: 0;
   padding: 0;
+  width: 100%;
+  max-width: 100vw;
+  overflow-x: hidden;
   background: var(--bg);
   color: var(--text);
   font-family: var(--font);
@@ -188,21 +191,28 @@ button, input, select, textarea {
   .sidebar.collapsed { width: 260px; }
   .sidebar.collapsed .nav-label,
   .sidebar.collapsed .brand-text { display: inline; }
-  .main, .main.sidebar-collapsed { margin-left: 0; }
+  .main, .main.sidebar-collapsed { margin-left: 0; width: 100%; max-width: 100vw; }
   .menu-btn { display: inline-flex; }
   .desktop-collapse-btn { display: none; }
-  .content { padding: 12px; }
+  .content { padding: 10px; max-width: 100vw; }
+  .grid-2, .grid-3 { grid-template-columns: 1fr !important; }
+  .topbar { padding: 0 10px; gap: 6px; }
+  .topbar-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .card { padding: 12px; }
 }
 
 /* Cards & Grids */
-.grid { display: grid; gap: 12px; }
-.grid-2 { grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
-.grid-3 { grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+.grid { display: grid; gap: 12px; min-width: 0; }
+.grid-2 { grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); }
+.grid-3 { grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); }
 .card {
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 14px 16px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 .card-head {
   display: flex;
