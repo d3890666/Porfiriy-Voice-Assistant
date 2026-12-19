@@ -867,6 +867,7 @@ class ShairportMetadataDacp:
     """Lightweight reader for /tmp/shairport-sync-metadata + direct DACP HTTP client."""
 
     PIPE_PATH = "/tmp/shairport-sync-metadata"
+    STATE_FILE = "/tmp/porfiriy_airplay_meta.json"
     TAGS = {"daid", "acre", "pbeg", "pend", "pvol", "clip", "minm", "asar", "asal"}
     ACTION_MAP = {
         "pause": "pause",
@@ -894,6 +895,29 @@ class ShairportMetadataDacp:
         self._endpoint_cache = {}
         self._thread = None
         self._stop_event = threading.Event()
+        self._load_state()
+
+    def _load_state(self):
+        try:
+            if os.path.exists(self.STATE_FILE):
+                with open(self.STATE_FILE, "r", encoding="utf-8") as f:
+                    saved = json.load(f)
+                if isinstance(saved, dict):
+                    with self._lock:
+                        for k in ("session_active", "dacp_id", "active_remote", "client_ip", "pvol_db", "title", "artist", "album", "updated_at"):
+                            if k in saved:
+                                self._state[k] = saved[k]
+        except Exception:
+            pass
+
+    def _save_state(self):
+        try:
+            tmp = self.STATE_FILE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self._state, f)
+            os.replace(tmp, self.STATE_FILE)
+        except Exception:
+            pass
 
     def start(self):
         if self._thread is not None and self._thread.is_alive():
@@ -973,6 +997,8 @@ class ShairportMetadataDacp:
                 self._state["artist"] = val.strip()
             elif code == "asal":
                 self._state["album"] = val.strip()
+            if code in ("daid", "acre", "clip", "pbeg", "pend", "minm", "asar", "asal"):
+                self._save_state()
 
     def snapshot(self) -> dict:
         with self._lock:
