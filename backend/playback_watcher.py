@@ -182,7 +182,8 @@ class PlaybackStateWatcher:
         action: str,
         device_manager: Any,
         *,
-        timeout: float = 4.0,
+        level: Optional[float] = None,
+        timeout: float = 5.0,
     ) -> Dict[str, Any]:
         if not device_manager or not mac:
             return {"ok": False, "via": "none", "error": "Device manager or MAC unavailable"}
@@ -191,10 +192,10 @@ class PlaybackStateWatcher:
         fut: asyncio.Future = loop.create_future()
         self._pending_airplay_rpc[req_id] = fut
         try:
-            sent = await device_manager.send_command(
-                mac,
-                {"type": "airplay_control", "action": action, "req_id": req_id},
-            )
+            payload: Dict[str, Any] = {"type": "airplay_control", "action": action, "req_id": req_id}
+            if level is not None:
+                payload["level"] = level
+            sent = await device_manager.send_command(mac, payload)
             if not sent:
                 self._pending_airplay_rpc.pop(req_id, None)
                 return {"ok": False, "via": "none", "error": "Station WebSocket not connected"}
@@ -500,8 +501,8 @@ class PlaybackStateWatcher:
                 return {"status": "success", "zone": z.name, "source": z.source, "volume_level": new_v}
 
             if z.source == "airplay" and z.device_mac and device_manager:
-                if act in ("volume_up", "volume_down") and z.dacp_ready:
-                    rpc = await self.send_station_airplay_control(z.device_mac, act, device_manager)
+                if act in ("volume_up", "volume_down", "volume_set") and z.dacp_ready:
+                    rpc = await self.send_station_airplay_control(z.device_mac, act, device_manager, level=level)
                     if rpc.get("ok"):
                         if turn_state is not None:
                             turn_state["tool_executed"] = True

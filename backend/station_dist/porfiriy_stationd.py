@@ -1045,25 +1045,46 @@ class ShairportMetadataDacp:
                 pass
         return None, None
 
-    def send_dacp(self, action: str) -> dict:
+    def send_dacp(self, action: str, level=None) -> dict:
         import urllib.request
 
         act = str(action or "").strip().lower()
-        cmd = self.ACTION_MAP.get(act)
-        if not cmd:
-            return {"ok": False, "via": "none", "status": None, "error": f"Unknown action: {act}"}
+        if act != "volume_set":
+            cmd = self.ACTION_MAP.get(act)
+            if not cmd:
+                return {"ok": False, "via": "none", "status": None, "error": f"Unknown action: {act}"}
+        else:
+            cmd = None
 
         with self._lock:
             dacp_id = self._state["dacp_id"]
             acre = self._state["active_remote"]
+            pvol_db = self._state["pvol_db"]
             cached = self._endpoint_cache.get(dacp_id) if dacp_id else None
 
         if dacp_id and acre:
+            steps = 2 if act in ("volume_up", "volume_down") else 1
+            step_delay = 0.12
+            if act == "volume_set":
+                try:
+                    raw_l = float(level if level is not None else 50.0)
+                    target_pct = max(0.0, min(100.0, raw_l * 100.0 if raw_l <= 1.0 else raw_l))
+                except (TypeError, ValueError):
+                    return {"ok": False, "via": "dacp", "status": None, "error": f"Invalid level: {level}"}
+                cur_pct = (
+                    50.0 if pvol_db is None
+                    else (0.0 if pvol_db <= -100.0 else max(0.0, min(100.0, (pvol_db + 30.0) / 30.0 * 100.0)))
+                )
+                diff_steps = max(-12, min(12, int(round((target_pct - cur_pct) / 6.25))))
+                if diff_steps == 0:
+                    return {"ok": True, "via": "dacp", "status": 200, "error": None}
+                cmd = "volumeup" if diff_steps > 0 else "volumedown"
+                steps = abs(diff_steps)
+                step_delay = 0.08
             ip, port = cached if cached else self._resolve_dacp_endpoint(dacp_id)
             if ip and port:
                 with self._lock:
                     self._endpoint_cache[dacp_id] = (ip, port)
-                steps = 2 if act in ("volume_up", "volume_down") else 1
                 last_status = None
                 for attempt in range(2):
                     try:
@@ -1073,7 +1094,7 @@ class ShairportMetadataDacp:
                             with urllib.request.urlopen(req, timeout=2.5) as resp:
                                 last_status = resp.status
                             if idx + 1 < steps:
-                                time.sleep(0.12)
+                                time.sleep(step_delay)
                         return {"ok": True, "via": "dacp", "status": last_status, "error": None}
                     except Exception as e_http:
                         if attempt == 0:
@@ -1536,7 +1557,7 @@ async def run_daemon():
                                 elif mtype == "airplay_control":
                                     act = str(data.get("action") or "")
                                     req_id = data.get("req_id")
-                                    res = await asyncio.to_thread(shairport_meta.send_dacp, act)
+                                    res = await asyncio.to_thread(shairport_meta.send_dacp, act, data.get("level"))
                                     await ws.send(json.dumps({
                                         "type": "airplay_control_result",
                                         "req_id": req_id,
