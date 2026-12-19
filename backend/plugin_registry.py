@@ -462,18 +462,37 @@ class PluginRegistry:
                     and tool_name not in ("marketplace_health", "marketplace_sources", "compare_sources", "compare_browser_snapshot")
                 )
                 is_cian_tool = (pid == "mcp.marketplaces" and tool_name in ("cian_search", "cian_card"))
-                if is_marketplace_product_tool and isinstance(res, dict) and res.get("status") == "ok":
+                is_travel_tool = (pid == "mcp.travel" and tool_name != "list_destinations")
+                if (is_marketplace_product_tool or is_travel_tool) and isinstance(res, dict) and res.get("status") == "ok":
                     raw_json = json.dumps(res, ensure_ascii=False)
                     user_q = str(ctx_dict.get("user_query") or clean_args.get("query") or "").strip()
                     if ctx_dict.get("on_progress"):
                         try:
                             await ctx_dict["on_progress"](
-                                "🏠 Подбираю варианты на Циан и готовлю ссылки..." if is_cian_tool
-                                else "🔍 Обрабатываю результаты и готовлю подборку со ссылками..."
+                                "✈️ Подбираю туры/билеты и готовлю ссылки..." if is_travel_tool
+                                else (
+                                    "🏠 Подбираю варианты на Циан и готовлю ссылки..." if is_cian_tool
+                                    else "🔍 Обрабатываю результаты и готовлю подборку со ссылками..."
+                                )
                             )
                         except Exception:
                             pass
-                    if is_cian_tool:
+                    if is_travel_tool:
+                        card_prompt = (
+                            f"Исходный запрос пользователя: {user_q or 'Подбери лучшие туры/билеты/отели.'}\n\n"
+                            f"Ниже JSON-ответ сервиса путешествий от инструмента `{tool_name}`.\n"
+                            f"Сформируй компактную, красивую карточку для Telegram строго в формате **Telegram HTML**.\n"
+                            f"ПРАВИЛА:\n"
+                            f"1. Разрешены ТОЛЬКО теги Telegram HTML: <b>, <i>, <a href=\"URL\">, <code>. НЕ используй Markdown (**, ##, []()), списки <ul>/<li> и <br>. Символ & в тексте экранируй как &amp;.\n"
+                            f"2. Все цены пиши СТРОГО ЦИФРАМИ (например: <b>75 300 ₽</b>), никогда прописью.\n"
+                            f"3. Выбери 4–6 лучших релевантных вариантов (туры/отели/авиабилеты/поезда/экскурсии). Формат каждой строки:\n"
+                            f"   1. <a href=\"URL\">Название отеля / рейса / экскурсии</a> — <b>ЦЕНА ₽</b> (даты, ночи, питание/рейтинг если есть)\n"
+                            f"   Если URL нет в данных — пиши просто название без ссылки.\n"
+                            f"4. В начале заголовок: ✈️ <b>Подборка: {user_q or 'путешествия'}</b>\n"
+                            f"5. В конце добавь 1–2 предложения: 💡 <b>Сводка:</b> вилка цен и лучший выбор.\n\n"
+                            f"ДАННЫЕ:\n{raw_json[:150000]}"
+                        )
+                    elif is_cian_tool:
                         card_prompt = (
                             f"Исходный запрос пользователя: {user_q or 'Подбери варианты недвижимости на Циан.'}\n\n"
                             f"Ниже JSON-ответ Циан от инструмента `{tool_name}`.\n"
@@ -572,7 +591,7 @@ class PluginRegistry:
                             logger.warning(f"Marketplace Telegram card send exception: {tg_ex}")
                         try:
                             self.db.save_rich_result(
-                                kind="marketplace",
+                                kind="travel" if is_travel_tool else "marketplace",
                                 topic=user_q or tool_name,
                                 query=user_q,
                                 html_text=card_html,
