@@ -109,6 +109,33 @@ def build_all_tool_declarations(
         )
     )
 
+    media_control_tool = _make_decl(
+        name="media_control",
+        description=(
+            "Unified playback & music volume controller across all rooms/speakers (Music Assistant, AirPlay, HA players). "
+            "ALWAYS use this for pause, stop, resume/play, next/previous track, and music volume_up/volume_down/volume_set."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "action": types.Schema(
+                    type=types.Type.STRING,
+                    enum=["play", "pause", "stop", "next", "previous", "volume_up", "volume_down", "volume_set"],
+                    description="Playback or volume action to perform.",
+                ),
+                "target": types.Schema(
+                    type=types.Type.STRING,
+                    description="Optional room/speaker name, entity_id, or 'all' (везде). Omit for current speaker or single active zone.",
+                ),
+                "level": types.Schema(
+                    type=types.Type.NUMBER,
+                    description="Optional target volume for volume_set (0..100 or 0.0..1.0).",
+                ),
+            },
+            required=["action"],
+        ),
+    )
+
     schedule_create_tool = _make_decl(
         name="schedule_create",
         description=(
@@ -418,11 +445,11 @@ def build_all_tool_declarations(
         except Exception as e:
             logger.warning(f"Failed to attach plugin tool declarations: {e}")
 
-    # Automatically suppress legacy HA Music Assistant wrappers when native MA MCP tools are active
+    # Automatically suppress legacy HA Music Assistant wrappers & redundant MA MCP transport tools when native MA MCP is active
     if "search_music" in declared_names and "play" in declared_names:
         base_decls = [
             d for d in base_decls
-            if getattr(d, "name", "") not in ("search_music_assistant", "play_music_assistant")
+            if getattr(d, "name", "") not in ("search_music_assistant", "play_music_assistant", "control_player", "set_volume")
         ]
 
     return base_decls

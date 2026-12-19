@@ -42,6 +42,7 @@ NATIVE_CAPABILITY_DISPATCH: Dict[str, Callable[[ToolExecutionCall], Awaitable[Di
     "search_music_assistant": handle_ha_audio_music,
     "play_music_assistant": handle_ha_audio_music,
     "play_music": handle_ha_audio_music,
+    "media_control": handle_ha_audio_music,
     "bus_watch": handle_scheduler_and_bus,
     "schedule_create": handle_scheduler_and_bus,
     "schedule_list": handle_scheduler_and_bus,

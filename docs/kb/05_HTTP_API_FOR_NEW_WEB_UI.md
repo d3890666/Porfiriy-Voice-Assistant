@@ -73,6 +73,7 @@
 | POST | `/api/providers` | `handle_save_provider` |
 | POST | `/api/providers/{provider_id}/toggle` | `handle_toggle_provider` |
 | POST | `/api/providers/{provider_id}/sync_tools` | `handle_sync_provider_tools` |
+| GET | `/api/providers/{provider_id}/ma_players` | `handle_provider_ma_players` |
 | POST | `/api/providers/builtin.telegram_bot/test` | `handle_test_telegram_bot` |
 | POST | `/api/providers/builtin.telegram_userbot/accounts/{account_id}/auth/start` | `handle_tg_userbot_auth_start` |
 | POST | `/api/providers/builtin.telegram_userbot/accounts/{account_id}/auth/verify` | `handle_tg_userbot_auth_verify` |

@@ -438,6 +438,12 @@ class PluginRegistry:
                     timeout_s=timeout_s,
                     extra_headers=extra_headers,
                 )
+                if pid == "mcp.music_assistant" and tool_name == "play" and isinstance(res, dict) and res.get("status") != "error":
+                    try:
+                        from playback_watcher import playback_watcher_singleton
+                        playback_watcher_singleton.mark_source_started("ma", dev=ctx_dict.get("dev"))
+                    except Exception:
+                        pass
                 if isinstance(res, dict) and res.get("status") == "error":
                     status = "error"
                     error_text = str(res.get("error") or "")

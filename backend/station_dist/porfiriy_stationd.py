@@ -863,6 +863,219 @@ def _apply_music_volume(level=None, delta=None) -> int:
         return cur_pct
 
 
+class ShairportMetadataDacp:
+    """Lightweight reader for /tmp/shairport-sync-metadata + direct DACP HTTP client."""
+
+    PIPE_PATH = "/tmp/shairport-sync-metadata"
+    TAGS = {"daid", "acre", "pbeg", "pend", "pvol", "clip", "minm", "asar", "asal"}
+    ACTION_MAP = {
+        "pause": "pause",
+        "play": "play",
+        "stop": "stop",
+        "next": "nextitem",
+        "previous": "previtem",
+        "volume_up": "volumeup",
+        "volume_down": "volumedown",
+    }
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._state = {
+            "session_active": False,
+            "dacp_id": "",
+            "active_remote": "",
+            "client_ip": "",
+            "pvol_db": None,
+            "title": "",
+            "artist": "",
+            "album": "",
+            "updated_at": 0.0,
+        }
+        self._endpoint_cache = {}
+        self._thread = None
+        self._stop_event = threading.Event()
+
+    def start(self):
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._thread = threading.Thread(target=self._reader_loop, name="shairport_meta", daemon=True)
+        self._thread.start()
+
+    def _reader_loop(self):
+        import base64
+        import re as _re
+
+        item_re = _re.compile(
+            r"<item><type>([0-9a-fA-F]+)</type><code>([0-9a-fA-F]+)</code><length>(\d+)</length>\s*"
+            r"(?:<data encoding=\"base64\">\s*(.*?)\s*</data>)?\s*</item>",
+            _re.S,
+        )
+        buf = ""
+        while not self._stop_event.is_set():
+            if not os.path.exists(self.PIPE_PATH):
+                time.sleep(1.0)
+                continue
+            try:
+                with open(self.PIPE_PATH, "r", encoding="utf-8", errors="replace") as f:
+                    for line in f:
+                        if self._stop_event.is_set():
+                            break
+                        buf += line
+                        while True:
+                            m = item_re.search(buf)
+                            if not m:
+                                if len(buf) > 65536:
+                                    buf = buf[-16384:]
+                                break
+                            buf = buf[m.end():]
+                            try:
+                                code = bytes.fromhex(m.group(2)).decode("ascii", errors="replace")
+                            except Exception:
+                                continue
+                            if code not in self.TAGS:
+                                continue
+                            b64 = (m.group(4) or "").strip()
+                            val = ""
+                            if b64:
+                                try:
+                                    val = base64.b64decode(b64).decode("utf-8", errors="replace")
+                                except Exception:
+                                    val = ""
+                            self._apply_tag(code, val)
+            except Exception:
+                time.sleep(1.0)
+
+    def _apply_tag(self, code: str, val: str):
+        with self._lock:
+            now = time.time()
+            self._state["updated_at"] = now
+            if code == "pbeg":
+                self._state["session_active"] = True
+            elif code == "pend":
+                self._state["session_active"] = False
+            elif code == "daid":
+                clean = val.strip()
+                if clean and clean != self._state["dacp_id"]:
+                    self._endpoint_cache.pop(self._state["dacp_id"], None)
+                    self._state["dacp_id"] = clean
+            elif code == "acre":
+                self._state["active_remote"] = val.strip()
+            elif code == "clip":
+                self._state["client_ip"] = val.strip()
+            elif code == "pvol":
+                try:
+                    self._state["pvol_db"] = float(val.split(",")[0].strip())
+                except Exception:
+                    pass
+            elif code == "minm":
+                self._state["title"] = val.strip()
+            elif code == "asar":
+                self._state["artist"] = val.strip()
+            elif code == "asal":
+                self._state["album"] = val.strip()
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            return {
+                "session_active": bool(self._state["session_active"]),
+                "client_ip": self._state["client_ip"],
+                "dacp_ready": bool(self._state["dacp_id"] and self._state["active_remote"]),
+                "title": self._state["title"],
+                "artist": self._state["artist"],
+                "album": self._state["album"],
+                "pvol_db": self._state["pvol_db"],
+            }
+
+    def _resolve_dacp_endpoint(self, dacp_id: str):
+        if not dacp_id:
+            return None, None
+        q = b"\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x05_dacp\x04_tcp\x05local\x00\x00\x0c\x00\x01"
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+        try:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.settimeout(2.0)
+            s.sendto(q, ("224.0.0.251", 5353))
+            target = dacp_id.lower().encode("ascii", errors="ignore")
+            while True:
+                try:
+                    data, addr = s.recvfrom(4096)
+                except socket.timeout:
+                    break
+                if target in data.lower():
+                    idx = data.find(b"\x00\x21\x00\x01")
+                    port = None
+                    if idx != -1 and idx + 16 <= len(data):
+                        port = struct.unpack("!H", data[idx + 14:idx + 16])[0]
+                    if port:
+                        return addr[0], port
+        except Exception:
+            pass
+        finally:
+            try:
+                s.close()
+            except Exception:
+                pass
+        return None, None
+
+    def send_dacp(self, action: str) -> dict:
+        import urllib.request
+
+        act = str(action or "").strip().lower()
+        cmd = self.ACTION_MAP.get(act)
+        if not cmd:
+            return {"ok": False, "via": "none", "status": None, "error": f"Unknown action: {act}"}
+
+        with self._lock:
+            dacp_id = self._state["dacp_id"]
+            acre = self._state["active_remote"]
+            cached = self._endpoint_cache.get(dacp_id) if dacp_id else None
+
+        if dacp_id and acre:
+            ip, port = cached if cached else self._resolve_dacp_endpoint(dacp_id)
+            if ip and port:
+                with self._lock:
+                    self._endpoint_cache[dacp_id] = (ip, port)
+                steps = 2 if act in ("volume_up", "volume_down") else 1
+                last_status = None
+                for attempt in range(2):
+                    try:
+                        for idx in range(steps):
+                            url = f"http://{ip}:{port}/ctrl-int/1/{cmd}"
+                            req = urllib.request.Request(url, headers={"Active-Remote": acre})
+                            with urllib.request.urlopen(req, timeout=2.5) as resp:
+                                last_status = resp.status
+                            if idx + 1 < steps:
+                                time.sleep(0.12)
+                        return {"ok": True, "via": "dacp", "status": last_status, "error": None}
+                    except Exception as e_http:
+                        if attempt == 0:
+                            ip, port = self._resolve_dacp_endpoint(dacp_id)
+                            if ip and port:
+                                with self._lock:
+                                    self._endpoint_cache[dacp_id] = (ip, port)
+                                continue
+                        if act not in ("stop", "pause"):
+                            return {"ok": False, "via": "dacp", "status": last_status, "error": str(e_http)}
+                        break
+
+        if act in ("stop", "pause"):
+            try:
+                subprocess.run(
+                    ["/bin/sh", "/etc/init.d/S98shairport-sync", "restart"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5.0,
+                    check=False,
+                )
+                with self._lock:
+                    self._state["session_active"] = False
+                return {"ok": True, "via": "shairport_restart", "status": 200, "error": None}
+            except Exception as e_rst:
+                return {"ok": False, "via": "shairport_restart", "status": None, "error": str(e_rst)}
+
+        return {"ok": False, "via": "none", "status": None, "error": "DACP unavailable for current AirPlay session"}
+
+
 def _is_airplay_playing(player_obj=None) -> bool:
     try:
         if player_obj is not None and getattr(player_obj, "_proc", None) is not None and player_obj._proc.poll() is None:
@@ -898,6 +1111,8 @@ async def run_daemon():
     print(f"[STATIOND] Using wake word model: {chosen_ww_model}", flush=True)
 
     mac = get_station_mac()
+    shairport_meta = ShairportMetadataDacp()
+    shairport_meta.start()
     led = StationLEDController()
     led.start()
     dsp = DSPProcessor()
@@ -1288,6 +1503,22 @@ async def run_daemon():
                                         "type": "media_state",
                                         "airplay_active": _is_airplay_playing(player),
                                         "music_volume": round(pct / 100.0, 2),
+                                        "airplay_meta": shairport_meta.snapshot(),
+                                    }))
+                                elif mtype == "airplay_control":
+                                    act = str(data.get("action") or "")
+                                    req_id = data.get("req_id")
+                                    res = await asyncio.to_thread(shairport_meta.send_dacp, act)
+                                    await ws.send(json.dumps({
+                                        "type": "airplay_control_result",
+                                        "req_id": req_id,
+                                        **res,
+                                    }))
+                                    await ws.send(json.dumps({
+                                        "type": "media_state",
+                                        "airplay_active": _is_airplay_playing(player),
+                                        "music_volume": round(_music_vol_state["pct"] / 100.0, 2),
+                                        "airplay_meta": shairport_meta.snapshot(),
                                     }))
                             except Exception as e_rx:
                                 print(f"[STATIOND] RX parse note: {e_rx}", flush=True)
@@ -1296,15 +1527,22 @@ async def run_daemon():
 
                 async def media_state_loop():
                     last_state = None
+                    prev_airplay = False
                     while True:
                         try:
-                            cur = (_is_airplay_playing(player), round(_music_vol_state["pct"] / 100.0, 2))
+                            ap_now = _is_airplay_playing(player)
+                            if prev_airplay and not ap_now and _music_vol_state["pct"] != 95:
+                                await asyncio.to_thread(_apply_music_volume, 0.95, None)
+                            prev_airplay = ap_now
+                            meta_snap = shairport_meta.snapshot()
+                            cur = (ap_now, round(_music_vol_state["pct"] / 100.0, 2), tuple(sorted(meta_snap.items())))
                             if cur != last_state:
                                 last_state = cur
                                 await ws.send(json.dumps({
                                     "type": "media_state",
                                     "airplay_active": cur[0],
                                     "music_volume": cur[1],
+                                    "airplay_meta": meta_snap,
                                 }))
                         except asyncio.CancelledError:
                             raise

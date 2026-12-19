@@ -1529,8 +1529,25 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                             {
                                 "airplay_active": bool(data.get("airplay_active", False)),
                                 "music_volume": data.get("music_volume"),
+                                "airplay_meta": data.get("airplay_meta") if isinstance(data.get("airplay_meta"), dict) else {},
                             },
                         )
+                        try:
+                            from playback_watcher import playback_watcher_singleton
+                            playback_watcher_singleton.update_from_station_media_state(
+                                client_mac,
+                                data,
+                                device_manager=device_manager,
+                                options=get_options(),
+                            )
+                        except Exception:
+                            pass
+                    elif mtype == "airplay_control_result":
+                        try:
+                            from playback_watcher import playback_watcher_singleton
+                            playback_watcher_singleton.resolve_airplay_control_result(data.get("req_id"), data)
+                        except Exception:
+                            pass
                     elif mtype == "ww_telemetry":
                         if data.get("noise_floor_dbfs") is not None:
                             try:

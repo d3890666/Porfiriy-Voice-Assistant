@@ -2,6 +2,8 @@
 
 Этот файл содержит память проекта, актуальные процессы разработки/деплоя и правила для агента. **Агент обязан учитывать этот файл при каждом новом сеансе работы.**
 
+> **Живая База Знаний (`docs/kb/`) и автотесты (`tests/`):** Актуальная карта архитектуры, реестр модулей/роутов и журнал рефакторинга ведутся в `docs/kb/00_INDEX.md` .. `06_ROADMAP.md` и машинной карте `docs/kb/kb_manifest.json` (обновление: `python tools/kb_index.py build`). После любых правок кода обязательно прогонять `pytest tests/` (включая архитектурные гейты `tests/test_10_architecture_gates.py`).
+
 ---
 
 # 🛑🛑🛑 ГЛАВНЫЕ ЖЕЛЕЗНЫЕ ПРАВИЛА ОБНОВЛЕНИЯ ДЛЯ АГЕНТА (ЧИТАТЬ В ПЕРВУЮ ОЧЕРЕДЬ!) 🛑🛑🛑
@@ -26,8 +28,8 @@
 
 ## 🚨 ПРАВИЛО №2: ВСЕГДА ПОДНИМАТЬ ВЕРСИЮ АДДОНА В CONFIG.YAML И ОБНОВЛЯТЬ НАПРЯМУЮ НА HA!
 **ПЕРЕД КАЖДЫМ `git push` С ЛЮБЫМИ ИЗМЕНЕНИЯМИ ДЛЯ ПОЛЬЗОВАТЕЛЯ:**
-1. **УВЕЛИЧИТЬ ВЕРСИЮ** в `config.yaml` (`version: "0.0.XX"`).
-2. **ОБНОВИТЬ CACHE-BUSTER И ПОДПИСЬ В `backend/static/index.html`**: `style.css?v=0.0.XX`, `app.js?v=0.0.XX` и `<span id="app-version">v0.0.XX</span>`, чтобы браузер пользователя не брал старые скрипты из кэша. *(Для чисто документационных правок в `AGENTS.md`/`CHANGELOG.md` без изменений кода аддона поднимать версию и пересобирать аддон не требуется.)*
+1. **УВЕЛИЧИТЬ ВЕРСИЮ** в `config.yaml` (`version: "1.0.0.XX"`).
+2. **ПЕРЕСОБРАТЬ FRONTEND (ЕСЛИ МЕНЯЛСЯ `frontend/`)**: `backend/static/` теперь является Vite+Preact сборкой из `frontend/` (`npm run build` генерирует content-hashed `./assets/app-<hash>.js` и `./assets/index-<hash>.css`), а `{{VERSION}}` в `backend/static/index.html` подставляется динамически из `config.yaml`. Ручные правки `?v=...` в `index.html` больше не требуются. *(Для чисто документационных правок в `AGENTS.md`/`CHANGELOG.md`/`docs/kb/` без изменений кода аддона поднимать версию и пересобирать аддон не требуется.)*
 > **ПОЧЕМУ ЭТО КРИТИЧНО:** Home Assistant проверяет обновления ТОЛЬКО по номеру `version` в `config.yaml`.
 
 ### Прямой доступ и обновление на Home Assistant (после одобрения пользователя!)
@@ -56,9 +58,26 @@
 
 ---
 
-## Архитектура проекта (актуально на v0.0.330)
-*   **Backend (`backend/main.py` + ядро)**: Home Assistant Add-on — WebSocket-сервер, OpenAI API Gateway, Telegram Bot Gateway и Ingress Web UI (`backend/web_server.py`, `backend/static/`).
-    *   Ключевые модули: `config.py`, `db.py` (SQLite: `kv`, `dialogue_messages`, `scheduled_jobs`, FTS5-память, кэш `rich_results` 72ч), `device_manager.py`, `gemini_client.py`, `big_models.py`, `tool_executor.py`, `plugin_registry.py`, `prompt_builder.py`, `serper_search.py`, `text_formatter.py` (гибридный русский ITN чисел для Telegram и часов), `scheduler.py` (`SchedulerEngine` + HA-триггеры), `quiet_mode.py` (умный ночной тихий режим), `telegram_gateway.py` (reply-треды, пересланные голосовухи, команды), `tg_approvals.py`, `mcp_client.py` (Streamable HTTP), `phrase_manager.py` (кеш фраз + 10 не повторяющихся фраз раздумья `thinking`), `audio_utils.py` (вкл. мягкие `eos`/`timeout` биперы).
+## Архитектура проекта (актуально на v1.0.0.12)
+*   **Единый 2-модельный пайплайн (`PorfiriyKernel` + `BigModelPool`)**:
+    *   `backend/kernel/porfiriy_kernel.py`: единая точка входа `PorfiriyKernel.run_turn(TurnRequest)` (строго Gemini Live API `bidiGenerateContent`), а также общие Live-примитивы `run_single_shot_live(...)` (используется в `PhraseManager.synthesize_text` и `IntercomWatcher._verify_with_gemini`) и `execute_live_tool_batch(...)` (общий диспетчер `tool_call` для `station_ws.py` и `watch_ws.py` с `chrome_semaphore` и мультимодальным `FunctionResponse.parts` + fallback).
+    *   `BigModelPool` (`backend/big_models.py`) остаётся исключительно вспомогательным слоем (`ask_big_model`, `Context Gate`, фактчекинг `web_search`, `homelab_investigate`, ITN-фолбэк, vision-фолбэк в Telegram).
+*   **Модульный Backend (`backend/main.py` + `backend/app_context.py`)**:
+    *   `backend/app_context.py` — единый контекст приложения и event-loop-safe keep-alive HTTP-пул `borrow_http_session()` (используется плагинами `yandex_maps`, `kinowatch`, `keenetic`, `homelab`).
+    *   `backend/storage/` — репозитории SQLite (`schema.py`, `scopes.py`, `memory_repo.py`, `users_repo.py`, `providers_repo.py`, `scheduler_repo.py`, `dialogues_cards_repo.py`, `cluster_sync_repo.py`); `backend/db.py` — тонкий фасад обратной совместимости.
+    *   `backend/capabilities/` — схемы нативных инструментов (`declarations.py`), обработчики (`ha_music_handlers.py`, `scheduler_handlers.py`, `search_bigmodel_handlers.py`, `vision_intercom_handlers.py`) и диспетчер `registry.py`; `backend/tool_executor.py` — тонкий фасад.
+    *   `backend/channels/` — тонкие транспортные адаптеры: `station_ws.py`, `watch_ws.py`, `ws_router.py` и `telegram/` (`gateway.py`, `menus_and_commands.py`, `content_hooks.py`, `video_downloader_hook.py` — скачивание Instagram Reels / TikTok / YouTube Shorts / VK Clips через `yt-dlp` без вызова LLM).
+    *   `backend/api/` — разделённые HTTP-роуты (`devices_station_routes.py`, `providers_plugins_routes.py`, `system_cluster_schedules_routes.py`, `users_biometrics_routes.py`, `debug_and_legacy_routes.py`).
+    *   `backend/watchers_base.py` — базовый класс персистентного вотчера `PersistentWatcherBase` (на него переведён `IntercomWatcher`).
+    *   **Удалённые рудименты:** `openai_service.py`, `fast_commands.py`, `dlna_player.py`, `client/*` (PC Streamer), legacy `backend/static/app.js` и `style.css`, а также устаревший `audioop` (заменён на векторизованный `numpy`).
+*   **Новый Web UI (`frontend/` → `backend/static/`, Vite + Preact)**:
+    *   HA-style боковая панель, светлая/тёмная тема, 1-колоночная мобильная адаптация, поиск `Ctrl+K`, пакетное сохранение (`DirtyBar`) и схема-ориентированные формы (`SchemaForm` со слайдерами `−`/`+`).
+    *   5 разделов: `DashboardPage` (Пульт, `/api/system/self_check`, песочница `/api/debug/turn`, лента `/api/activity/feed`), `DevicesPage`, `UsersPage`, `PluginsPage` (включая per-tool тумблеры `disabled_tools` и селектор `default_player` для MA MCP), `SystemPage` (статус/разбан `BigModelPool`, тихий режим, промпты, кластер, скачать/восстановить бэкап `/api/backup/restore`, логи).
+*   **Music Assistant MCP, `PlaybackStateWatcher` и звук на Станции (`v1.0.0.4–v1.0.0.13`)**:
+    *   Мультизонный `PlaybackStateWatcher` (`backend/playback_watcher.py`) + единый инструмент `media_control` управляют воспроизведением и громкостью во всех зонах/колонках (`MA` / `AirPlay` / `idle`), сохраняя `last_active_source`.
+    *   `porfiriy_stationd.py` читает `/tmp/shairport-sync-metadata` (`ShairportMetadataDacp`) и шлёт нативные DACP-команды (`pause`, `play`, `next`, `previous`, `volume_up/down`) прямо на iPhone, с авто-возвратом ALSA `Music=95%` по окончании AirPlay.
+    *   При активном MA MCP устаревшие `search_music_assistant`/`play_music_assistant` и дублирующие `control_player`/`set_volume` автоматически скрываются — MA MCP отвечает только за поиск и запуск (`search_music`, `play`).
+*   **Ключевые модули ядра**: `config.py`, `device_manager.py`, `gemini_client.py`, `big_models.py`, `plugin_registry.py`, `prompt_builder.py`, `serper_search.py`, `text_formatter.py` (гибридный русский ITN чисел), `scheduler.py` (`SchedulerEngine` + HA-триггеры), `quiet_mode.py`, `tg_approvals.py`, `mcp_client.py` (Streamable HTTP), `phrase_manager.py`, `audio_utils.py`.
 *   **Встроенные плагины (`backend/plugins/`)**:
     *   `telegram_bot.py` — отправка сообщений/HTML-карточек (с поддержкой авто-миграции супергрупп `migrate_to_chat_id`).
     *   `telegram_userbot.py` — чтение/поиск чатов Telegram на базе Telethon (семейные аккаунты).
@@ -130,6 +149,7 @@
 ---
 
 ## Последние ключевые релизы (полная история — в `CHANGELOG.md`)
+*   **`1.0.0.1–1.0.0.12`**: Большой архитектурный рефакторинг и Живая База Знаний (`docs/kb/` + `tools/kb_index.py` + `pytest tests/`): единый 2-модельный `PorfiriyKernel`, модульные `storage/`, `capabilities/`, `channels/`, `api/`, новый Vite+Preact Web UI (`frontend/` → `backend/static/`), `PersistentWatcherBase`, `yt-dlp` Telegram-хук, замена `audioop` на `numpy`, удаление `openai_service`/`fast_commands`/`dlna_player`/`client/*`, а также интеграция Music Assistant MCP (`disabled_tools`, `default_player`, ALSA `Music=95%`, фикс громкости fallback-фраз Станции).
 *   **`0.0.326–0.0.330`**: Двухдомный кластер (`Москва` + `Дача` по WireGuard): `builtin.multi_home`, дельта-синхронизация `shared`-данных (`sync_uuid` + LWW + tombstones), изоляция `local`-плейбуков и HA-задач, Active/Standby failover Telegram-бота, `delegate_to_home` через Gemini Live API, локация/координаты дома для промпта и Яндекс.Карт, мягкая блокировка Standby UI, `SYNC_PROTOCOL_VERSION` и горячие онлайн-бэкапы SQLite (`/api/backup/download`).
 *   **`0.0.283–0.0.303`**: Мультиязычная транскрипция (`ru-RU`/`en-US`), калибровка `ch2` Станции 2 (`pdm_gain=44`, `mic_gain=3.0`), нативное зрение Gemini Live (`FunctionResponse.parts`) + PTZ антигаллюцинации, `intercom_watch` (HLS + YuNet `640×640` + Gemini Live + отладка + HA-автоматизация по звонку), авто-синхронизация `set_config` при подключении Станции и реорганизация Web UI (аккордеоны, `−`/`+` степперы, пакетное сохранение, перенос домофона в Плагины).
 

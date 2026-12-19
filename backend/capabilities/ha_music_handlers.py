@@ -47,6 +47,22 @@ async def handle_ha_audio_music(call: ToolExecutionCall) -> Dict[str, Any]:
             return {"status": "ok", "domain": domain, "instructions": inst}
         return {"status": "error", "error": "Plugin registry unavailable"}
 
+    if name == "media_control":
+        from playback_watcher import playback_watcher_singleton
+        return await playback_watcher_singleton.execute_media_control(
+            action=str(args.get("action") or ""),
+            target=args.get("target"),
+            level=args.get("level"),
+            ha_api=self.ha_api,
+            device_manager=self.device_manager,
+            quasar_manager=self.quasar_manager,
+            ducking_manager=self.ducking_manager,
+            options=options,
+            dev=dev,
+            turn_state=turn_state,
+            on_feedback=on_feedback,
+        )
+
     if name == "call_ha_service":
         domain = args.get("domain")
         service = args.get("service")
@@ -83,57 +99,25 @@ async def handle_ha_audio_music(call: ToolExecutionCall) -> Dict[str, Any]:
                              f"If unsure which entity, look it up first (get_ha_state / entity list) instead of guessing.",
                 }
 
-        orig_vol_service = service
-        target_player_state = None
-        station_dev = None
-        if domain == "media_player" and self.device_manager:
-            if (
-                dev
-                and dev.get("device_type") == "yandex_station"
-                and dev.get("mac")
-                and (not target_default_player or service_data.get("entity_id") == target_default_player)
-            ):
-                station_dev = dev
-            elif service_data.get("entity_id"):
-                req_eid = str(service_data["entity_id"])
-                global_def_player = str((options or {}).get("default_media_player") or "").strip()
-                for d_item in self.device_manager.get_all_devices():
-                    if not isinstance(d_item, dict) or d_item.get("device_type") != "yandex_station" or not d_item.get("mac"):
-                        continue
-                    d_cfg = d_item.get("config") if isinstance(d_item.get("config"), dict) else {}
-                    d_player = str(d_cfg.get("music_player") or global_def_player or "").strip()
-                    if d_player and d_player == req_eid:
-                        station_dev = d_item
-                        break
-        _is_station_own_player = bool(station_dev)
-        if domain == "media_player" and service_data.get("entity_id") and (
-            service in ("volume_up", "volume_down", "volume_set", "media_pause", "media_stop", "media_play_pause")
+        if domain == "media_player" and service in (
+            "media_play", "media_pause", "media_stop", "media_play_pause",
+            "media_next_track", "media_previous_track",
+            "volume_up", "volume_down", "volume_set",
         ):
-            try:
-                st = await self.ha_api.get_entity_state(str(service_data["entity_id"]))
-                target_player_state = (st or {}).get("state") if isinstance(st, dict) else None
-                if service in ("volume_up", "volume_down"):
-                    cur_vol = (st or {}).get("attributes", {}).get("volume_level") if isinstance(st, dict) else None
-                    if cur_vol is not None:
-                        delta = 0.12 if service == "volume_up" else -0.12
-                        new_vol = round(min(1.0, max(0.05, float(cur_vol) + delta)), 2)
-                        tool_logger.info(
-                            f"[HA-VOL] Converted {service} -> volume_set on {service_data['entity_id']} ({float(cur_vol):.2f} -> {new_vol:.2f})"
-                        )
-                        service = "volume_set"
-                        service_data["volume_level"] = new_vol
-            except Exception as e_vol:
-                tool_logger.debug(f"[HA-VOL] State/step check skipped: {e_vol}")
-
-        if domain == "media_player" and service == "volume_set" and service_data.get("volume_level") is not None:
-            try:
-                v = float(service_data["volume_level"])
-                if v > 1.0:
-                    service_data["volume_level"] = round(min(100.0, max(0.0, v)) / 100.0, 2)
-                else:
-                    service_data["volume_level"] = round(min(1.0, max(0.0, v)), 2)
-            except (TypeError, ValueError):
-                pass
+            from playback_watcher import playback_watcher_singleton
+            return await playback_watcher_singleton.execute_media_control(
+                action=str(service),
+                target=service_data.get("entity_id") or args.get("entity_id"),
+                level=service_data.get("volume_level"),
+                ha_api=self.ha_api,
+                device_manager=self.device_manager,
+                quasar_manager=self.quasar_manager,
+                ducking_manager=self.ducking_manager,
+                options=options,
+                dev=dev,
+                turn_state=turn_state,
+                on_feedback=on_feedback,
+            )
 
         _eid_str = str(service_data.get("entity_id") or "")
         _eid_low = _eid_str.lower()
@@ -157,49 +141,6 @@ async def handle_ha_audio_music(call: ToolExecutionCall) -> Dict[str, Any]:
         if turn_state is not None:
             if domain in ("media_player", "music_assistant", "mass"):
                 turn_state["playback_changed"] = True
-            if domain == "media_player" and service == "volume_set" and self.ducking_manager and dev:
-                vol_lvl = service_data.get("volume_level")
-                if vol_lvl is not None:
-                    self.ducking_manager.set_explicit_volume(dev.get("mac", ""), float(vol_lvl))
-
-        # ALSA Master (62%) & ALSA Music (95%) on Yandex Station are fixed hardware levels — NEVER touch ALSA Music.
-        # Music volume goes straight to the media player (MA / HA); when idle on Station, volume_up/down adjusts assistant voice.
-        if (
-            _is_station_own_player
-            and orig_vol_service in ("volume_up", "volume_down")
-            and target_player_state != "playing"
-            and not bool((station_dev or {}).get("airplay_active", False))
-            and dev
-            and dev.get("device_type") == "yandex_station"
-        ):
-            dev_cfg = self.device_manager.get_device_config(station_dev["mac"])
-            cur_spk = float(dev_cfg.get("speaker_volume") if dev_cfg.get("speaker_volume") is not None else 0.15)
-            step = 0.04 if orig_vol_service == "volume_up" else -0.04
-            new_spk = round(max(0.04, min(1.0, cur_spk + step)), 2)
-            await self.device_manager.update_device_config(station_dev["mac"], {"speaker_volume": new_spk})
-            tool_logger.info(f"[ASSISTANT-VOL] No music playing -> speaker_volume {cur_spk:.2f} -> {new_spk:.2f}")
-            if on_feedback:
-                await on_feedback("success", False)
-            if turn_state is not None:
-                turn_state["tool_executed"] = True
-                turn_state["volume_changed"] = True
-            return {"status": "success", "target": "assistant_voice", "speaker_volume": new_spk}
-
-        if (
-            _is_station_own_player
-            and service in ("media_pause", "media_stop", "media_play_pause")
-            and target_player_state != "playing"
-            and self.quasar_manager
-        ):
-            speaker_ip = get_device_ip(dev)
-            if speaker_ip and await self.quasar_manager.stop_station_airplay_if_playing(speaker_ip):
-                tool_logger.info(f"[AIRPLAY] Stopped active AirPlay stream on {speaker_ip} via {service}; skipping HA media_player call.")
-                if on_feedback:
-                    await on_feedback("success", False)
-                if turn_state is not None:
-                    turn_state["tool_executed"] = True
-                    turn_state["simple_smarthome_executed"] = True
-                return {"status": "success", "stopped": "airplay"}
 
         action_res = await self.ha_api.call_ha_action(
             domain=domain,

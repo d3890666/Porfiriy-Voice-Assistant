@@ -16,14 +16,16 @@
   - Вся регулировка громкости музыки на Станции идёт **только через ALSA `Music`** (`_apply_music_volume` в `porfiriy_stationd.py`, состояние хранится в `/tmp/porfiriy_music_vol`).
   - Авто-дакинг (`duck_music`) при обращении к Порфирию приглушает `Music` до `min(25%, music_vol_pct)` и возвращает **обратно в `music_vol_pct`** (а не в `100%`).
 
-## 2. Правила маршрутизации команд (`backend/tool_executor.py`)
+## 2. Правила маршрутизации команд (`backend/playback_watcher.py` + `media_control`)
 
-- **Когда играет музыка** (`media_player.iandeks_stantsiia_2 == playing` или `airplay_active == true`):
-  - `volume_up / volume_down / volume_set` на Станции → **всегда** крутят ALSA `Music` на Станции (шаг `±15%`), не трогая `Master` и громкость MA.
-  - `media_pause / media_stop`: если MA `playing` → пауза в MA; иначе если активен AirPlay → стоп AirPlay на Станции.
-- **Когда музыка НЕ играет** (`idle` и `airplay_active == false`):
-  - Простая команда `volume_up / volume_down` на Станции → меняет **громкость голоса Порфирия (`speaker_volume`)** в конфиге устройства.
+- **Единый источник правды (`PlaybackStateWatcher`)**:
+  - Отслеживает все зоны/колонки дома (`zones[zone_id]`): `ma` (HA `media_player`), `airplay` (`shairport-sync` metadata `/tmp/shairport-sync-metadata` + DACP), или `none` (`idle`), сохраняя `last_active_source`.
+  - Приоритет на одной колонке: `MA playing` > `AirPlay (DACP)` > `MA paused` > `idle`.
+- **Разделение инструментов**:
+  - **MA MCP (`search_music`, `play`)** — только поиск и запуск новой музыки (транспортные `control_player` и `set_volume` скрыты).
+  - **`media_control(action, target?, level?)`** — единый роутер для `play`, `pause`, `stop`, `next`, `previous`, `volume_up/down/set`:
+    - При `MA` → команды и громкость идут в HA `media_player` (ALSA `Music=95%`).
+    - При `AirPlay` → `pause/play/next/previous/volume_up/volume_down` идут напрямую на iPhone по DACP; если DACP недоступен, `stop/pause` перезапускает `S98shairport-sync`, а громкость регулирует ALSA `Music` (с авто-возвратом в `95%` по окончании AirPlay).
+    - При `idle` → `volume_up/down` меняют громкость голоса Порфирия (`speaker_volume`), а `play` будит `last_active_source`.
 - **Явные команды про голос/шиммеры** («говори тише/громче», «шиммеры тише»):
   - Инструмент **`set_assistant_audio(target="voice"|"earcons", action="up"|"down"|"set")`** обновляет `speaker_volume` или `earcon_volume_scale` в `device_manager` (синхронизируется с Web UI).
-- **Запуск и переключение треков MA**:
-  - `search_music_assistant`, `play_music_assistant`, `media_next_track`, `media_previous_track` работают штатно через `media_player.iandeks_stantsiia_2`.

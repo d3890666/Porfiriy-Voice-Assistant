@@ -137,7 +137,7 @@
   },
   {
    "path": "backend/api/providers_plugins_routes.py",
-   "lines": 387,
+   "lines": 410,
    "doc": "Builtin Plugins, External MCP Servers, OAuth/QR Flows, BigModelPool & WebSearch Testing, and Tool Audit Routes.",
    "classes": [
     {
@@ -151,6 +151,7 @@
       "handle_delete_provider",
       "handle_save_provider_account",
       "handle_delete_provider_account",
+      "handle_provider_ma_players",
       "handle_get_tools_audit",
       "handle_test_telegram_bot",
       "handle_tg_userbot_auth_start",
@@ -446,7 +447,7 @@
   },
   {
    "path": "backend/capabilities/declarations.py",
-   "lines": 420,
+   "lines": 455,
    "doc": "Unified Gemini Live FunctionDeclarations builder for all native, plugin, and MCP capabilities.",
    "classes": [],
    "functions": [
@@ -458,7 +459,7 @@
   },
   {
    "path": "backend/capabilities/ha_music_handlers.py",
-   "lines": 388,
+   "lines": 321,
    "doc": "",
    "classes": [],
    "functions": [
@@ -470,12 +471,12 @@
   },
   {
    "path": "backend/capabilities/registry.py",
-   "lines": 195,
+   "lines": 196,
    "doc": "Unified CapabilityRegistry — single source of truth for all Native, Plugin, and MCP capabilities.",
    "classes": [
     {
      "name": "CapabilityRegistry",
-     "line": 57,
+     "line": 58,
      "methods": [
       "__init__",
       "build_declarations",
@@ -544,7 +545,7 @@
   },
   {
    "path": "backend/channels/station_ws.py",
-   "lines": 1573,
+   "lines": 1601,
    "doc": "Native Yandex Station 2 (`porfiriy_stationd`) WebSocket audio channel adapter.",
    "classes": [],
    "functions": [
@@ -1259,8 +1260,45 @@
    ]
   },
   {
+   "path": "backend/playback_watcher.py",
+   "lines": 614,
+   "doc": "Multi-zone PlaybackStateWatcher & unified media_control router.",
+   "classes": [
+    {
+     "name": "ZonePlaybackState",
+     "line": 26,
+     "methods": []
+    },
+    {
+     "name": "PlaybackStateWatcher",
+     "line": 48,
+     "methods": [
+      "__init__",
+      "_ensure_zone_for_device",
+      "_ensure_zone_for_entity",
+      "update_from_station_media_state",
+      "resolve_airplay_control_result",
+      "send_station_airplay_control",
+      "_recompute_zone_source",
+      "mark_source_started",
+      "refresh_zones",
+      "resolve_target_zones",
+      "execute_media_control",
+      "_execute_on_zone",
+      "format_prompt_summary"
+     ]
+    }
+   ],
+   "functions": [
+    {
+     "name": "_norm_text",
+     "line": 21
+    }
+   ]
+  },
+  {
    "path": "backend/plugin_registry.py",
-   "lines": 650,
+   "lines": 668,
    "doc": "",
    "classes": [
     {
@@ -1712,7 +1750,7 @@
   },
   {
    "path": "backend/prompt_builder.py",
-   "lines": 362,
+   "lines": 348,
    "doc": "",
    "classes": [],
    "functions": [
@@ -1736,7 +1774,7 @@
   },
   {
    "path": "backend/quasar_manager.py",
-   "lines": 1537,
+   "lines": 1538,
    "doc": "",
    "classes": [
     {
@@ -2384,12 +2422,12 @@
   },
   {
    "path": "backend/web_server.py",
-   "lines": 359,
+   "lines": 361,
    "doc": "HTTP API & Ingress Web Server (`WebServer`).",
    "classes": [
     {
      "name": "WebServer",
-     "line": 41,
+     "line": 42,
      "methods": [
       "__init__",
       "_setup_routes",
@@ -2985,6 +3023,12 @@
    "file": "backend/web_server.py"
   },
   {
+   "method": "GET",
+   "path": "/api/providers/{provider_id}/ma_players",
+   "handler": "handle_provider_ma_players",
+   "file": "backend/web_server.py"
+  },
+  {
    "method": "POST",
    "path": "/api/providers/builtin.telegram_bot/test",
    "handler": "handle_test_telegram_bot",
@@ -3208,8 +3252,8 @@
   }
  ],
  "stats": {
-  "modules": 81,
-  "routes": 129,
-  "lines": 34549
+  "modules": 82,
+  "routes": 130,
+  "lines": 35190
  }
 }
