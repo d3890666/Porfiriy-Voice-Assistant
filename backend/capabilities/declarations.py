@@ -18,6 +18,7 @@ def build_all_tool_declarations(
 ) -> List[types.FunctionDeclaration]:
     plugin_registry_singleton = plugin_registry
     m_low = (model_name or "").lower()
+    tool_extra: Dict[str, Any] = {}
     if manual_vad and "gemini-3.8" in m_low and "extended-thinking" not in m_low:
         if hasattr(types, "Behavior") and hasattr(types.Behavior, "BLOCKING"):
             tool_extra["behavior"] = types.Behavior.BLOCKING
