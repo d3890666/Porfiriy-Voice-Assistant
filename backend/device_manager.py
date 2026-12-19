@@ -53,10 +53,12 @@ DEFAULT_DEVICE_CONFIG = {
     "led_color_idle": "#000000",
     "led_color_listen": "#0000ff",
     "led_color_think": "#ffaa00",
+    "led_color_work": "#dc143c",
     "led_color_speak": "#00ff00",
     "led_mode_idle": 0,
     "led_mode_listen": 1,
     "led_mode_think": 2,
+    "led_mode_work": 2,
     "led_mode_speak": 1,
     "output_mode": "alice_tts",      # "alice_tts" (возврат текста) или "airplay" (звук в AirPlay)
     "airplay_player": "",            # entity_id плеера HA для AirPlay вывода

@@ -891,8 +891,8 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                                     _cancel_no_eos_watchdog()
                                     _flush_utterance()
                                     logger.info(f"[YANDEX-WS] Tool Call from Gemini: {response.tool_call}")
-                                    device_manager.set_device_state(client_mac, "thinking")
-                                    await _send_json({"type": "state", "state": "thinking"})
+                                    device_manager.set_device_state(client_mac, "working")
+                                    await _send_json({"type": "state", "state": "working"})
 
                                     async def _station_on_tool_call(t_name: str, _t_args: dict):
                                         if (
@@ -914,6 +914,8 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                                         on_tool_call=_station_on_tool_call,
                                         tag="YANDEX-WS",
                                     )
+                                    device_manager.set_device_state(client_mac, "thinking")
+                                    await _send_json({"type": "state", "state": "thinking"})
                                     waiting_for_tool_reply = True
 
                                     # Тихое подтверждение earcon для громкости и простого УД — сразу закрываем сессию (без follow-up)

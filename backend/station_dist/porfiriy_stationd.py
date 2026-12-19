@@ -78,6 +78,8 @@ PERSISTED_KEYS = (
     "led_color_listen",
     "led_mode_think",
     "led_color_think",
+    "led_mode_work",
+    "led_color_work",
     "led_mode_speak",
     "led_color_speak",
 )
@@ -255,6 +257,8 @@ class StationLEDController:
             "led_color_listen": "#0088ff",
             "led_mode_think": 2,
             "led_color_think": "#ffaa00",
+            "led_mode_work": 2,
+            "led_color_work": "#dc143c",
             "led_mode_speak": 1,
             "led_color_speak": "#00ff88",
         }
@@ -305,12 +309,14 @@ class StationLEDController:
                 "idle": "led_mode_idle",
                 "listening": "led_mode_listen",
                 "thinking": "led_mode_think",
+                "working": "led_mode_work",
                 "speaking": "led_mode_speak",
             }.get(st, "led_mode_idle")
             col_key = {
                 "idle": "led_color_idle",
                 "listening": "led_color_listen",
                 "thinking": "led_color_think",
+                "working": "led_color_work",
                 "speaking": "led_color_speak",
             }.get(st, "led_color_idle")
 
@@ -1485,7 +1491,7 @@ async def run_daemon():
                                 mtype = data.get("type")
                                 if mtype == "state":
                                     st = data.get("state", "idle")
-                                    if st in ("thinking", "speaking"):
+                                    if st in ("thinking", "working", "speaking"):
                                         if st == "speaking" and state["mode"] != "speaking":
                                             oww.reset()
                                             state["cooldown_until"] = time.monotonic() + 0.6
