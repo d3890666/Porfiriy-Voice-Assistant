@@ -169,6 +169,7 @@ class WebServer(
         self.app.router.add_post("/api/providers", self.handle_save_provider)
         self.app.router.add_post("/api/providers/{provider_id}/toggle", self.handle_toggle_provider)
         self.app.router.add_post("/api/providers/{provider_id}/sync_tools", self.handle_sync_provider_tools)
+        self.app.router.add_get("/api/providers/{provider_id}/ma_players", self.handle_provider_ma_players)
         self.app.router.add_post("/api/providers/builtin.telegram_bot/test", self.handle_test_telegram_bot)
         self.app.router.add_post("/api/providers/builtin.telegram_userbot/accounts/{account_id}/auth/start", self.handle_tg_userbot_auth_start)
         self.app.router.add_post("/api/providers/builtin.telegram_userbot/accounts/{account_id}/auth/verify", self.handle_tg_userbot_auth_verify)

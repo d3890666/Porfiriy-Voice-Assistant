@@ -415,6 +415,14 @@ class PluginRegistry:
                 api_token = str(cfg.get("api_token") or "").strip()
                 extra_headers = cfg.get("headers") if isinstance(cfg.get("headers"), dict) else None
                 timeout_s = float(cfg.get("timeout_s") or 45.0)
+                def_player = str(cfg.get("default_player") or "").strip()
+                if def_player and tool_name in (
+                    "play", "control_player", "set_volume", "set_playback_options", "get_queue", "ungroup_player"
+                ):
+                    cur_p = str(clean_args.get("player") or "").strip()
+                    if not cur_p or cur_p.startswith("media_player.") or cur_p.lower() in ("яндекс станция", "yandex station"):
+                        clean_args = dict(clean_args)
+                        clean_args["player"] = def_player
 
                 if ctx_dict.get("on_progress"):
                     try:

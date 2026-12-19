@@ -10,6 +10,7 @@ export function PluginsPage({ providers, options, initialProviderId, onSaveGloba
   const [selectedProv, setSelectedProv] = useState(null);
   const [provConfigJson, setProvConfigJson] = useState('{}');
   const [provTitle, setProvTitle] = useState('');
+  const [maPlayers, setMaPlayers] = useState([]);
   const [mcpAddOpen, setMcpAddOpen] = useState(false);
   const [newMcp, setNewMcp] = useState({ id: 'mcp.', title: '', url: '', prompt_hint: '' });
 
@@ -58,6 +59,10 @@ export function PluginsPage({ providers, options, initialProviderId, onSaveGloba
     setSelectedProv(p);
     setProvTitle(p.title || p.id);
     setProvConfigJson(JSON.stringify(p.config || {}, null, 2));
+    setMaPlayers([]);
+    if (p.kind === 'mcp_http' && (p.cached_tools || []).some((t) => t.name === 'get_players')) {
+      api.get(`api/providers/${encodeURIComponent(p.id)}/ma_players`).then((r) => setMaPlayers(r.players || [])).catch(() => {});
+    }
   };
 
   const toggleProvider = async (p, enabled) => {
@@ -277,6 +282,31 @@ export function PluginsPage({ providers, options, initialProviderId, onSaveGloba
               <label class="field-label">Название</label>
               <input class="input" value={provTitle} onInput={(e) => setProvTitle(e.currentTarget.value)} />
             </div>
+            {maPlayers.length > 0 && (() => {
+              let parsed = {};
+              try { parsed = JSON.parse(provConfigJson || '{}'); } catch {}
+              const curDef = parsed.default_player || '';
+              return (
+                <div class="field">
+                  <label class="field-label">🎵 Плеер по умолчанию (Music Assistant)</label>
+                  <select
+                    class="select"
+                    value={curDef}
+                    onChange={(e) => {
+                      const updated = { ...parsed, default_player: e.currentTarget.value };
+                      setProvConfigJson(JSON.stringify(updated, null, 2));
+                    }}
+                  >
+                    <option value="">— Не выбран —</option>
+                    {maPlayers.map((pl) => (
+                      <option key={pl.player_id} value={pl.player_id}>
+                        {pl.name} ({pl.player_id}){pl.available ? '' : ' [недоступен]'}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              );
+            })()}
             {(selectedProv.cached_tools || []).length > 0 && (() => {
               let parsed = {};
               try { parsed = JSON.parse(provConfigJson || '{}'); } catch {}

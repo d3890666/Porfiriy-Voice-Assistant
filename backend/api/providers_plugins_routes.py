@@ -187,6 +187,29 @@ class ProvidersAndPluginsRoutesMixin:
         except Exception as e:
             return web.json_response({"success": False, "error": str(e)}, status=500)
 
+    async def handle_provider_ma_players(self, request):
+        """GET /api/providers/{provider_id}/ma_players — список плееров Music Assistant MCP для выбора default_player."""
+        pid = request.match_info.get("provider_id", "").strip()
+        prov = get_db().get_provider(pid, mask_secrets=False)
+        if not prov or prov.get("kind") != "mcp_http":
+            return web.json_response({"success": False, "players": []}, status=404)
+        cfg = prov.get("config") or {}
+        url = str(cfg.get("url") or "").strip()
+        api_token = str(cfg.get("api_token") or "").strip()
+        extra_headers = cfg.get("headers") if isinstance(cfg.get("headers"), dict) else None
+        try:
+            res = await get_mcp_client().call_tool(
+                url, "get_players", {}, api_token=api_token, timeout_s=10.0, extra_headers=extra_headers
+            )
+            players = []
+            if isinstance(res, dict):
+                data = res.get("data") if isinstance(res.get("data"), dict) else res
+                if isinstance(data.get("players"), list):
+                    players = data["players"]
+            return web.json_response({"success": True, "players": players})
+        except Exception as e:
+            return web.json_response({"success": False, "error": str(e), "players": []}, status=502)
+
     async def handle_get_tools_audit(self, request):
         try:
             limit = int(request.query.get("limit", "50"))

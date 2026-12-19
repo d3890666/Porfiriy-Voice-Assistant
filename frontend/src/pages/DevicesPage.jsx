@@ -265,17 +265,6 @@ export function DevicesPage({ devices, options, onSaveGlobal, onRefreshDevices, 
                     })}
                   </select>
                 </div>
-                <div class="field">
-                  <label class="field-label">Медиаплеер (Music Assistant)</label>
-                  <select class="select" value={draftCfg.music_player || ''} onChange={(e) => setDraftCfg({ ...draftCfg, music_player: e.currentTarget.value })}>
-                    <option value="">— Глобальный по умолчанию —</option>
-                    {mediaPlayers.map((mp) => {
-                      const eid = typeof mp === 'string' ? mp : mp.entity_id;
-                      const lbl = typeof mp === 'string' ? mp : `${mp.name || eid} (${eid})`;
-                      return <option key={eid} value={eid}>{lbl}</option>;
-                    })}
-                  </select>
-                </div>
 
                 <SchemaForm fields={DEVICE_BASIC_SCHEMA} values={draftCfg} onChange={setDraftCfg} />
 
