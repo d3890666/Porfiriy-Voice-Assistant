@@ -1270,7 +1270,17 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                 pcm = phrase_manager.get_phrase(category)
                 if not pcm:
                     return
-                vol = turn_voice_gain if turn_voice_gain > 0.0 else 0.8
+                vol = (
+                    turn_voice_gain
+                    if turn_voice_gain > 0.0
+                    else compute_response_voice_gain(
+                        device_manager.get_device_config(client_mac),
+                        options,
+                        quiet_active=quiet_mode_singleton.is_active(options),
+                    )
+                )
+                if vol <= 0.0:
+                    return
                 await phrase_manager.play_phrase(websocket, pcm, volume=vol, send_speaking_event=True)
             except Exception as e_fb:
                 logger.debug(f"[YANDEX-WS] Fallback phrase play failed for {client_mac}: {e_fb}")
