@@ -121,6 +121,10 @@ class PluginRegistry:
             pid = prov["id"]
             kind = prov["kind"]
             cfg = prov.get("config") or {}
+            raw_disabled = cfg.get("disabled_tools") or []
+            if isinstance(raw_disabled, str):
+                raw_disabled = [x.strip() for x in raw_disabled.split(",") if x.strip()]
+            disabled_set = set(str(x).strip() for x in raw_disabled if str(x).strip())
 
             if kind == "builtin":
                 plugin = self._builtins.get(pid)
@@ -133,7 +137,7 @@ class PluginRegistry:
                     continue
                 for spec in p_specs:
                     name = (spec.get("name") or "").strip()
-                    if not name or name in new_map:
+                    if not name or name in new_map or name in disabled_set:
                         continue
                     new_map[name] = pid
                     specs.append(spec)
@@ -145,7 +149,7 @@ class PluginRegistry:
                 whitelist_set = set(whitelist) if whitelist else None
                 for spec in prov.get("cached_tools") or []:
                     name = (spec.get("name") or "").strip()
-                    if not name or name in new_map:
+                    if not name or name in new_map or name in disabled_set:
                         continue
                     if whitelist_set is not None and name not in whitelist_set:
                         continue

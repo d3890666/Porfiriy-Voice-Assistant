@@ -277,6 +277,43 @@ export function PluginsPage({ providers, options, initialProviderId, onSaveGloba
               <label class="field-label">Название</label>
               <input class="input" value={provTitle} onInput={(e) => setProvTitle(e.currentTarget.value)} />
             </div>
+            {(selectedProv.cached_tools || []).length > 0 && (() => {
+              let parsed = {};
+              try { parsed = JSON.parse(provConfigJson || '{}'); } catch {}
+              const disabledSet = new Set(Array.isArray(parsed.disabled_tools) ? parsed.disabled_tools : []);
+              const toggleTool = (tName, enabled) => {
+                const next = new Set(disabledSet);
+                if (enabled) next.delete(tName);
+                else next.add(tName);
+                const updated = { ...parsed, disabled_tools: Array.from(next) };
+                setProvConfigJson(JSON.stringify(updated, null, 2));
+              };
+              return (
+                <details class="accordion" open>
+                  <summary>
+                    <span>🔧 Инструменты ({(selectedProv.cached_tools || []).length - disabledSet.size} / {(selectedProv.cached_tools || []).length})</span>
+                    <span>▾</span>
+                  </summary>
+                  <div class="accordion-body">
+                    {(selectedProv.cached_tools || []).map((t) => {
+                      const isOn = !disabledSet.has(t.name);
+                      return (
+                        <div class="field-row" key={t.name}>
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div class="mono" style={{ fontWeight: 600 }}>{t.name}</div>
+                            {t.description && <div class="field-hint">{String(t.description).slice(0, 120)}</div>}
+                          </div>
+                          <label class="switch">
+                            <input type="checkbox" checked={isOn} onChange={(e) => toggleTool(t.name, e.currentTarget.checked)} />
+                            <span class="switch-track" />
+                          </label>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </details>
+              );
+            })()}
             <div class="field">
               <label class="field-label">Конфигурация (JSON)</label>
               <div class="field-hint">Секреты с маской "***" сохраняются без перезаписи на сервере.</div>
