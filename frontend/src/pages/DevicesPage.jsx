@@ -132,13 +132,14 @@ export function DevicesPage({ devices, options, onSaveGlobal, onRefreshDevices, 
         )}
         {devices.map((d) => {
           const cfg = d.config || {};
+          const isOnline = Boolean(d.is_online ?? d.online);
           const vol = Math.round(Number(cfg.speaker_volume ?? 0.25) * 100);
           return (
             <div class="card" key={d.mac}>
               <div class="card-head">
                 <div>
                   <div class="card-title">
-                    <span class={`dot ${d.online ? 'ok' : ''}`} />
+                    <span class={`dot ${isOnline ? 'ok' : ''}`} />
                     {d.name || d.mac}
                   </div>
                   <div class="muted">
@@ -146,7 +147,7 @@ export function DevicesPage({ devices, options, onSaveGlobal, onRefreshDevices, 
                     {d.area_name ? ` • ${d.area_name}` : ''} • <span class="mono">{d.ip || d.mac}</span>
                   </div>
                 </div>
-                <span class={`badge ${d.online ? 'ok' : ''}`}>{d.online ? (d.state || 'онлайн') : 'оффлайн'}</span>
+                <span class={`badge ${isOnline ? 'ok' : ''}`}>{isOnline ? (d.state || 'онлайн') : 'оффлайн'}</span>
               </div>
               <div class="row" style={{ justifyContent: 'space-between', marginBottom: 10 }}>
                 <span class="badge">🔊 Голос: {vol}%</span>

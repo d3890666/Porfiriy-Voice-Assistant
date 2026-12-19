@@ -79,8 +79,9 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
         _sync_cfg = dict(device_manager.get_device_config(client_mac) or {})
         if _sync_cfg:
             await websocket.send(json.dumps({"type": "set_config", "config": _sync_cfg}))
+            await websocket.send(json.dumps({"type": "set_volume", "level": 0.95}))
             logger.info(
-                f"[YANDEX-WS] Synced full server config to {client_mac} on connect "
+                f"[YANDEX-WS] Synced full server config + fixed ALSA Music=95% to {client_mac} on connect "
                 f"(thr={_sync_cfg.get('ww_threshold')}, pdm={_sync_cfg.get('pdm_gain')}, gain={_sync_cfg.get('mic_gain')})"
             )
     except Exception as e_sync:

@@ -777,7 +777,7 @@ class SystemClusterSchedulesRoutesMixin:
 
         # 3. Devices
         devs = self.device_manager.get_all_devices() if self.device_manager else []
-        online_devs = [d for d in devs if d.get("online")]
+        online_devs = [d for d in devs if d.get("is_online") or d.get("online")]
         checks.append({
             "id": "devices",
             "title": "Устройства",
