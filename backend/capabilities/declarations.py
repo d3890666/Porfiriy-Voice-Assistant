@@ -418,4 +418,11 @@ def build_all_tool_declarations(
         except Exception as e:
             logger.warning(f"Failed to attach plugin tool declarations: {e}")
 
+    # Automatically suppress legacy HA Music Assistant wrappers when native MA MCP tools are active
+    if "search_music" in declared_names and "play" in declared_names:
+        base_decls = [
+            d for d in base_decls
+            if getattr(d, "name", "") not in ("search_music_assistant", "play_music_assistant")
+        ]
+
     return base_decls
