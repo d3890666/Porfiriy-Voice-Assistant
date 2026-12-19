@@ -112,7 +112,7 @@ async def handle_ha_audio_music(call: ToolExecutionCall) -> Dict[str, Any]:
             try:
                 st = await self.ha_api.get_entity_state(str(service_data["entity_id"]))
                 target_player_state = (st or {}).get("state") if isinstance(st, dict) else None
-                if service in ("volume_up", "volume_down") and not _is_station_own_player:
+                if service in ("volume_up", "volume_down"):
                     cur_vol = (st or {}).get("attributes", {}).get("volume_level") if isinstance(st, dict) else None
                     if cur_vol is not None:
                         delta = 0.12 if service == "volume_up" else -0.12
@@ -162,36 +162,28 @@ async def handle_ha_audio_music(call: ToolExecutionCall) -> Dict[str, Any]:
                 if vol_lvl is not None:
                     self.ducking_manager.set_explicit_volume(dev.get("mac", ""), float(vol_lvl))
 
-        if _is_station_own_player and orig_vol_service in ("volume_up", "volume_down", "volume_set"):
-            ma_playing = (target_player_state == "playing")
-            airplay_playing = bool((station_dev or {}).get("airplay_active", False))
-            if ma_playing or airplay_playing or orig_vol_service == "volume_set" or not (dev and dev.get("device_type") == "yandex_station"):
-                cmd_payload: Dict[str, Any] = {"type": "set_volume"}
-                if orig_vol_service in ("volume_up", "volume_down"):
-                    cmd_payload["delta"] = 0.15 if orig_vol_service == "volume_up" else -0.15
-                elif service_data.get("volume_level") is not None:
-                    cmd_payload["level"] = float(service_data["volume_level"])
-                await self.device_manager.send_command(station_dev["mac"], cmd_payload)
-                tool_logger.info(f"[STATION-MUSIC-VOL] Routed {orig_vol_service} -> ALSA Music ({cmd_payload}, mac={station_dev['mac']})")
-                if on_feedback:
-                    await on_feedback("success", False)
-                if turn_state is not None:
-                    turn_state["tool_executed"] = True
-                    turn_state["volume_changed"] = True
-                return {"status": "success", "target": "station_music_alsa", "command": cmd_payload}
-            else:
-                dev_cfg = self.device_manager.get_device_config(station_dev["mac"])
-                cur_spk = float(dev_cfg.get("speaker_volume") if dev_cfg.get("speaker_volume") is not None else 0.15)
-                step = 0.04 if orig_vol_service == "volume_up" else -0.04
-                new_spk = round(max(0.04, min(1.0, cur_spk + step)), 2)
-                await self.device_manager.update_device_config(station_dev["mac"], {"speaker_volume": new_spk})
-                tool_logger.info(f"[ASSISTANT-VOL] No music playing -> speaker_volume {cur_spk:.2f} -> {new_spk:.2f}")
-                if on_feedback:
-                    await on_feedback("success", False)
-                if turn_state is not None:
-                    turn_state["tool_executed"] = True
-                    turn_state["volume_changed"] = True
-                return {"status": "success", "target": "assistant_voice", "speaker_volume": new_spk}
+        # ALSA Master (62%) & ALSA Music (95%) on Yandex Station are fixed hardware levels — NEVER touch ALSA Music.
+        # Music volume goes straight to the media player (MA / HA); when idle on Station, volume_up/down adjusts assistant voice.
+        if (
+            _is_station_own_player
+            and orig_vol_service in ("volume_up", "volume_down")
+            and target_player_state != "playing"
+            and not bool((station_dev or {}).get("airplay_active", False))
+            and dev
+            and dev.get("device_type") == "yandex_station"
+        ):
+            dev_cfg = self.device_manager.get_device_config(station_dev["mac"])
+            cur_spk = float(dev_cfg.get("speaker_volume") if dev_cfg.get("speaker_volume") is not None else 0.15)
+            step = 0.04 if orig_vol_service == "volume_up" else -0.04
+            new_spk = round(max(0.04, min(1.0, cur_spk + step)), 2)
+            await self.device_manager.update_device_config(station_dev["mac"], {"speaker_volume": new_spk})
+            tool_logger.info(f"[ASSISTANT-VOL] No music playing -> speaker_volume {cur_spk:.2f} -> {new_spk:.2f}")
+            if on_feedback:
+                await on_feedback("success", False)
+            if turn_state is not None:
+                turn_state["tool_executed"] = True
+                turn_state["volume_changed"] = True
+            return {"status": "success", "target": "assistant_voice", "speaker_volume": new_spk}
 
         if (
             _is_station_own_player
