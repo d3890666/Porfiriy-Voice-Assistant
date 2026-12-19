@@ -41,7 +41,7 @@ from google.genai import types
 # Dynamic runtime lookup via `main` / `AppContext` so both DI and test monkeypatches on `main.*` work transparently.
 def _main_mod():
     import sys
-    return sys.modules.get("main")
+    return sys.modules.get("main") or sys.modules.get("__main__")
 
 
 async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: dict):
