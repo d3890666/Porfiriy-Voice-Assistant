@@ -199,9 +199,9 @@ async def build_system_prompt(
             f"('Боба Марли' -> 'Bob Marley', 'Куин' -> 'Queen', 'Нирвану' -> 'Nirvana', 'Пинк Флойд' -> 'Pink Floyd'). "
             f"When user specifies both artist and album/track (e.g. 'альбом Сила ума группы Кирпичи'), put ONLY the title in name ('Сила ума') and put the band in artist ('Кирпичи'). "
             f"Pick accurate media_type: 'artist' for artist/band, 'album' for album, 'track' for specific song, 'playlist'/'radio' for mood/genre/radio (or omit if unsure). "
-            f"Always call search_music_assistant first. If empty, retry once with a simpler query or without media_type.\n"
+            f"Always call search_music first. If empty, retry once with a simpler query or without media_type.\n"
             f"- Step 2 (Pick & Play): Inspect returned name, artists, album, type, and uri (avoid karaoke/covers/tributes unless asked). "
-            f"Call play_music_assistant with the exact uri, media_type, player='{target_player}', and radio_mode=true for artist/genre/mood requests.\n"
+            f"Call play with the exact uri (player defaults automatically if omitted), and radio_mode=true for artist/genre/mood requests.\n"
             f"- Speech Output: Reply strictly 'Включаю [Artist - Title].' on success, or 'Акустический паттерн не найден.' if nothing matched."
         )
     else:
@@ -256,9 +256,9 @@ async def build_system_prompt(
             v_str = f"{int(round(float(v_raw if v_raw is not None else 0.15) * 100))}%"
             e_str = f"{int(round(float(e_raw if e_raw is not None else 0.70) * 100))}%"
             parts.append(
-                f"STATION AUDIO STATE: AirPlay={'active' if ap_act else 'idle'} (music={m_str}) | "
+                f"STATION AUDIO STATE: AirPlay={'active' if ap_act else 'idle'} | "
                 f"Porfiriy voice={v_str}, earcons={e_str}. "
-                "For music volume/pause use `media_player` (`volume_up`/`volume_down`/`volume_set`/`media_pause` — backend routes music volume to ALSA Music). "
+                "For Music Assistant playback/volume/pause use Music Assistant MCP (`play`, `control_player`, `set_volume`); for stopping active AirPlay use `call_ha_service(media_player.media_pause)`. "
                 "If user explicitly asks to change YOUR voice or shimmers ('говори тише/громче', 'шиммеры тише'), call `set_assistant_audio`."
             )
 
