@@ -522,7 +522,36 @@ class PluginRegistry:
                             f"6. В конце добавь 1–2 предложения: 💡 <b>Рекомендация:</b> что лучше взять и почему.\n\n"
                             f"ДАННЫЕ:\n{raw_json[:150000]}"
                         )
-                    big_res = await big_model_pool_singleton.run_text_task(card_prompt, opts)
+                    big_res = None
+                    if pid == "mcp.travel" and tool_name == "search_tours":
+                        try:
+                            try:
+                                from .travel_pipeline import run_expert_tour_pipeline
+                            except ImportError:
+                                from travel_pipeline import run_expert_tour_pipeline
+                            pipe_res = await run_expert_tour_pipeline(
+                                mcp_client=mcp_http_client_singleton,
+                                url=url,
+                                api_token=api_token,
+                                extra_headers=extra_headers,
+                                timeout_s=timeout_s,
+                                clean_args=clean_args,
+                                initial_res=res,
+                                user_query=user_q,
+                                options=opts,
+                                big_model_pool=big_model_pool_singleton,
+                                on_progress=ctx_dict.get("on_progress"),
+                            )
+                            if pipe_res and pipe_res.get("card_html"):
+                                big_res = {
+                                    "success": True,
+                                    "text": pipe_res["card_html"],
+                                    "model": pipe_res.get("model", "expert_pipeline"),
+                                }
+                        except Exception as tp_ex:
+                            logger.warning(f"Expert tour pipeline failed, falling back to standard card: {tp_ex}")
+                    if big_res is None:
+                        big_res = await big_model_pool_singleton.run_text_task(card_prompt, opts)
                     if big_res.get("success") and (big_res.get("text") or "").strip():
                         card_html = big_res["text"].strip()
                         if card_html.startswith("```"):
