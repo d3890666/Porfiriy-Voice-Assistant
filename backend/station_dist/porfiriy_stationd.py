@@ -1577,11 +1577,30 @@ async def run_daemon():
                 async def media_state_loop():
                     last_state = None
                     prev_airplay = False
+                    tick = 0
                     while True:
                         try:
+                            tick += 1
                             ap_now = _is_airplay_playing(player)
-                            if prev_airplay and not ap_now and _music_vol_state["pct"] != 95:
+                            if (
+                                state["mode"] == "idle"
+                                and not _music_vol_state.get("ducked")
+                                and _music_vol_state["pct"] != 95
+                            ):
                                 await asyncio.to_thread(_apply_music_volume, 0.95, None)
+                            elif (
+                                tick % 15 == 0
+                                and state["mode"] == "idle"
+                                and not _music_vol_state.get("ducked")
+                            ):
+                                def _check_hw_music():
+                                    try:
+                                        out = subprocess.check_output(["amixer", "sget", "Music"], stderr=subprocess.DEVNULL, text=True)
+                                        if "[95%]" not in out:
+                                            _apply_music_volume(0.95, None)
+                                    except Exception:
+                                        pass
+                                await asyncio.to_thread(_check_hw_music)
                             prev_airplay = ap_now
                             meta_snap = shairport_meta.snapshot()
                             cur = (ap_now, round(_music_vol_state["pct"] / 100.0, 2), tuple(sorted(meta_snap.items())))
