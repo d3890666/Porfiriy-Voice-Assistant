@@ -382,6 +382,25 @@ class PlaybackStateWatcher:
         opts = options or {}
 
         await self.refresh_zones(ha_api, device_manager, opts, force=True)
+        if act == "status":
+            if turn_state is not None:
+                turn_state["tool_executed"] = True
+            return {
+                "status": "ok",
+                "zones": [
+                    {
+                        "zone": z.name,
+                        "area": z.area,
+                        "source": z.source,
+                        "state": z.state,
+                        "artist": z.artist,
+                        "title": z.title,
+                        "volume": z.volume,
+                        "dacp_ready": z.dacp_ready,
+                    }
+                    for z in self.zones.values()
+                ],
+            }
         target_zones, err_msg = self.resolve_target_zones(target, dev, act)
         if err_msg:
             if on_feedback:
@@ -605,7 +624,7 @@ class PlaybackStateWatcher:
 
         lines.append(
             "MEDIA ROUTING: For searching/starting NEW music use Music Assistant MCP (`search_music`, `play`). "
-            "For pause, stop, resume, next/previous track, or music volume ALWAYS use `media_control` (supports `target` room/speaker or `'all'`). "
+            "For pause, stop, resume, next/previous track, music volume, or checking what is currently playing (`action='status'`) ALWAYS use `media_control` (supports `target` room/speaker or `'all'`). "
             "If user explicitly asks to change YOUR voice or shimmers ('говори тише/громче', 'шиммеры тише'), use `set_assistant_audio`."
         )
         return " ".join(lines)

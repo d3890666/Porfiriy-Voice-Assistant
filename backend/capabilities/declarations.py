@@ -113,15 +113,15 @@ def build_all_tool_declarations(
         name="media_control",
         description=(
             "Unified playback & music volume controller across all rooms/speakers (Music Assistant, AirPlay, HA players). "
-            "ALWAYS use this for pause, stop, resume/play, next/previous track, and music volume_up/volume_down/volume_set."
+            "ALWAYS use this for pause, stop, resume/play, next/previous track, music volume_up/volume_down/volume_set, or checking what is currently playing (status)."
         ),
         parameters=types.Schema(
             type=types.Type.OBJECT,
             properties={
                 "action": types.Schema(
                     type=types.Type.STRING,
-                    enum=["play", "pause", "stop", "next", "previous", "volume_up", "volume_down", "volume_set"],
-                    description="Playback or volume action to perform.",
+                    enum=["play", "pause", "stop", "next", "previous", "volume_up", "volume_down", "volume_set", "status"],
+                    description="Playback, volume, or status action to perform.",
                 ),
                 "target": types.Schema(
                     type=types.Type.STRING,

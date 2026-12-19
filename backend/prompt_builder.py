@@ -246,7 +246,12 @@ async def build_system_prompt(
             )
         if isinstance(dev, dict) and dev.get("device_type") == "yandex_station":
             from playback_watcher import playback_watcher_singleton
-            parts.append(playback_watcher_singleton.format_prompt_summary(dev, device_manager, options))
+            try:
+                from app_context import get_app_context
+                _dm = get_app_context().device_manager
+            except Exception:
+                _dm = None
+            parts.append(playback_watcher_singleton.format_prompt_summary(dev, _dm, options))
 
     if plugin_registry_singleton:
         try:
