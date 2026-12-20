@@ -6,12 +6,13 @@ downloads and returns the MP4 directly without invoking the LLM.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
 import shutil
 import tempfile
-from typing import Any, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import aiohttp
 
@@ -73,6 +74,7 @@ async def _send_tg_video(
     chat_id: str,
     video_path: str,
     caption: str = "",
+    reply_markup: Optional[Dict[str, Any]] = None,
 ) -> Optional[int]:
     url = f"https://api.telegram.org/bot{bot_token}/sendVideo"
     form = aiohttp.FormData()
@@ -80,6 +82,8 @@ async def _send_tg_video(
     form.add_field("supports_streaming", "true")
     if caption:
         form.add_field("caption", caption[:1000])
+    if reply_markup:
+        form.add_field("reply_markup", json.dumps(reply_markup, ensure_ascii=False))
     with open(video_path, "rb") as f:
         form.add_field("video", f.read(), filename=os.path.basename(video_path), content_type="video/mp4")
     async with session.post(url, data=form, timeout=aiohttp.ClientTimeout(total=120)) as resp:
@@ -90,10 +94,14 @@ async def _send_tg_video(
         return None
 
 
-async def download_video_via_ytdlp(video_url: str, out_dir: str, timeout_s: float = 90.0) -> tuple[Optional[str], str]:
-    """Downloads video into `out_dir` via `yt-dlp`. Returns `(file_path, error_text)`."""
+async def download_video_via_ytdlp(
+    video_url: str,
+    out_dir: str,
+    timeout_s: float = 90.0,
+) -> Tuple[Optional[str], Dict[str, Any], str]:
+    """Downloads video + info JSON into `out_dir` via `yt-dlp`. Returns `(file_path, meta, error_text)`."""
     if not shutil.which("yt-dlp"):
-        return None, "yt-dlp не установлен в окружении аддона."
+        return None, {}, "yt-dlp не установлен в окружении аддона."
 
     video_url = await _resolve_share_redirect(video_url)
     out_tpl = os.path.join(out_dir, "video.%(ext)s")
@@ -107,6 +115,7 @@ async def download_video_via_ytdlp(video_url: str, out_dir: str, timeout_s: floa
             "yt-dlp",
             "--no-playlist",
             "--no-warnings",
+            "--write-info-json",
             "--max-filesize",
             "49M",
             "-f",
@@ -129,19 +138,161 @@ async def download_video_via_ytdlp(video_url: str, out_dir: str, timeout_s: floa
             err = (stderr or b"").decode("utf-8", errors="replace").strip().splitlines()
             last_err = err[-1][:220] if err else f"exit code {proc.returncode}"
         except asyncio.TimeoutError:
-            return None, "Превышено время скачивания видео (90с)."
+            return None, {}, "Превышено время скачивания видео (90с)."
         except Exception as exc:
-            return None, f"Ошибка запуска yt-dlp: {exc}"
+            return None, {}, f"Ошибка запуска yt-dlp: {exc}"
     else:
-        return None, f"Не удалось скачать видео: {last_err}"
+        return None, {}, f"Не удалось скачать видео: {last_err}"
 
+    meta: Dict[str, Any] = {}
+    video_fp: Optional[str] = None
     for fn in sorted(os.listdir(out_dir)):
         fp = os.path.join(out_dir, fn)
-        if os.path.isfile(fp) and os.path.getsize(fp) > 0:
-            if os.path.getsize(fp) > MAX_TG_VIDEO_BYTES:
-                return None, "Видео больше лимита Telegram (50 МБ)."
-            return fp, ""
-    return None, "Файл видео не найден после скачивания."
+        if not os.path.isfile(fp) or os.path.getsize(fp) <= 0:
+            continue
+        if fn.endswith(".info.json"):
+            try:
+                with open(fp, "r", encoding="utf-8") as jf:
+                    info = json.load(jf)
+                if isinstance(info, dict):
+                    meta = {
+                        "title": str(info.get("title") or "").strip(),
+                        "description": str(info.get("description") or "").strip(),
+                        "uploader": str(info.get("uploader") or info.get("channel") or "").strip(),
+                        "duration": float(info.get("duration") or 0.0),
+                    }
+            except Exception:
+                pass
+            continue
+        if video_fp is None and fn.lower().endswith((".mp4", ".mkv", ".webm", ".mov")):
+            video_fp = fp
+
+    if not video_fp:
+        return None, meta, "Файл видео не найден после скачивания."
+    if os.path.getsize(video_fp) > MAX_TG_VIDEO_BYTES:
+        return None, meta, "Видео больше лимита Telegram (50 МБ)."
+    return video_fp, meta, ""
+
+
+async def extract_recipe_from_video(
+    *,
+    video_url: str,
+    title: str = "",
+    description: str = "",
+    duration_s: float = 0.0,
+    video_path: Optional[str] = None,
+    options: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Extracts a culinary recipe from video description first (~500 tokens), falling back to ffmpeg audio + 6 keyframes (~3500 tokens)."""
+    try:
+        from big_models import big_model_pool_singleton
+    except ImportError:
+        return {"status": "error", "error": "BigModelPool недоступен."}
+
+    def _clean_html(txt: str) -> str:
+        t = (txt or "").strip()
+        if t.startswith("```"):
+            t = t.split("\n", 1)[-1]
+            if t.endswith("```"):
+                t = t[:-3].strip()
+        return t
+
+    # Step 1: Description text (~500 tokens)
+    desc = (description or "").strip()
+    if len(desc) >= 40:
+        desc_prompt = (
+            f"Ниже название и описание кулинарного видео/поста.\n"
+            f"Название: {title or 'без названия'}\n"
+            f"Описание:\n{desc[:4000]}\n\n"
+            f"Если в тексте ЕСТЬ рецепт (ингредиенты и/или шаги приготовления), оформи его красиво строго в **Telegram HTML**:\n"
+            f"- Разрешены ТОЛЬКО теги: <b>, <i>, <code>. НЕ используй Markdown (**, ##, []()), <ul>/<li>, <br>. Символ & экранируй как &amp;.\n"
+            f"- Заголовок: 🍳 <b>Рецепт: ...</b>\n"
+            f"- Раздел <b>Ингредиенты:</b> (список с точными граммовками, каждая строка через обычный перенос).\n"
+            f"- Раздел <b>Приготовление:</b> (короткие пронумерованные шаги).\n"
+            f"Если рецепта в тексте НЕТ (только хэштеги/ссылки/общие слова) — верни СТРОГО одну строку: NO_RECIPE_IN_DESC"
+        )
+        t_res = await big_model_pool_singleton.run_text_task(desc_prompt, options)
+        if t_res.get("success") and (t_res.get("text") or "").strip():
+            out_t = _clean_html(t_res["text"])
+            if "NO_RECIPE_IN_DESC" not in out_t:
+                return {"status": "ok", "html": out_t, "source": "description", "title": title}
+
+    # Step 2: Multimodal fallback via ffmpeg audio + up to 6 keyframes (~3500 tokens)
+    tmp_dir = tempfile.mkdtemp(prefix="porfiriy_recipe_")
+    try:
+        src_video = video_path
+        if not src_video or not os.path.exists(src_video):
+            src_video, meta, err = await download_video_via_ytdlp(video_url, tmp_dir)
+            if not src_video:
+                return {"status": "error", "error": err or "Не удалось скачать видео для разбора рецепта."}
+            if not title and meta.get("title"):
+                title = meta["title"]
+            if not duration_s and meta.get("duration"):
+                duration_s = float(meta["duration"])
+
+        if not shutil.which("ffmpeg"):
+            return {"status": "error", "error": "ffmpeg не установлен в окружении аддона."}
+
+        media_parts: List[tuple] = []
+        audio_path = os.path.join(tmp_dir, "audio.mp3")
+        p_aud = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-y", "-i", src_video,
+            "-vn", "-t", "180", "-ac", "1", "-ar", "16000", "-b:a", "32k",
+            audio_path,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        try:
+            await asyncio.wait_for(p_aud.communicate(), timeout=30.0)
+        except asyncio.TimeoutError:
+            p_aud.kill()
+        if os.path.exists(audio_path) and os.path.getsize(audio_path) > 0:
+            with open(audio_path, "rb") as af:
+                media_parts.append(("Аудиодорожка ролика:", "audio/mpeg", af.read()))
+
+        eff_dur = max(6.0, float(duration_s or 60.0))
+        fps_expr = f"6/{min(180.0, eff_dur):.2f}"
+        frames_tpl = os.path.join(tmp_dir, "frame_%02d.jpg")
+        p_fr = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-y", "-i", src_video,
+            "-t", "180", "-vf", f"fps={fps_expr},scale=512:-1",
+            "-frames:v", "6", "-q:v", "6",
+            frames_tpl,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        try:
+            await asyncio.wait_for(p_fr.communicate(), timeout=30.0)
+        except asyncio.TimeoutError:
+            p_fr.kill()
+        idx_f = 0
+        for fn in sorted(os.listdir(tmp_dir)):
+            if fn.startswith("frame_") and fn.endswith(".jpg"):
+                idx_f += 1
+                with open(os.path.join(tmp_dir, fn), "rb") as jf:
+                    media_parts.append((f"Кадр {idx_f}:", "image/jpeg", jf.read()))
+
+        if not media_parts:
+            return {"status": "error", "error": "Не удалось извлечь аудио или кадры из видео."}
+
+        media_prompt = (
+            f"Это аудиодорожка и ключевые кадры (с титрами) из видео «{title or 'ролик'}».\n"
+            f"Вытащи кулинарный рецепт (ингредиенты с граммовками и шаги приготовления) из речи и текста на экране.\n"
+            f"Оформи красиво строго в **Telegram HTML**:\n"
+            f"- Разрешены ТОЛЬКО теги: <b>, <i>, <code>. НЕ используй Markdown (**, ##, []()), <ul>/<li>, <br>. Символ & экранируй как &amp;.\n"
+            f"- Заголовок: 🍳 <b>Рецепт: ...</b>\n"
+            f"- Разделы <b>Ингредиенты:</b> и <b>Приготовление:</b>.\n"
+            f"Если в видео вообще НЕТ рецепта — верни СТРОГО одну строку: NO_RECIPE"
+        )
+        v_res = await big_model_pool_singleton.run_vision_task(media_prompt, media_parts, options)
+        if not v_res.get("success") or not (v_res.get("text") or "").strip():
+            return {"status": "error", "error": f"Не удалось разобрать рецепт из видео: {v_res.get('error', '')}"}
+        out_v = _clean_html(v_res["text"])
+        if "NO_RECIPE" in out_v:
+            return {"status": "no_recipe", "error": "Похоже, в этом видео нет кулинарного рецепта."}
+        return {"status": "ok", "html": out_v, "source": "video", "title": title}
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 async def handle_video_download_hook(ctx: TelegramHookContext) -> bool:
@@ -149,18 +300,95 @@ async def handle_video_download_hook(ctx: TelegramHookContext) -> bool:
     if not video_url:
         return False
 
+    want_recipe_now = "рецепт" in (ctx.text_in or "").lower()
     await ctx.gateway._send_chat_action(ctx.http_sess, ctx.bot_token, ctx.chat_id, "upload_video")
     status_id = await ctx.gateway._send_tg_text(ctx.http_sess, ctx.bot_token, ctx.chat_id, "⬇️ Скачиваю видео...")
     tmp_dir = tempfile.mkdtemp(prefix="porfiriy_vid_")
     try:
-        video_path, err = await download_video_via_ytdlp(video_url, tmp_dir)
+        video_path, meta, err = await download_video_via_ytdlp(video_url, tmp_dir)
         await ctx.gateway._delete_tg_msg(ctx.http_sess, ctx.bot_token, ctx.chat_id, status_id)
         if not video_path:
             await ctx.gateway._send_tg_text(ctx.http_sess, ctx.bot_token, ctx.chat_id, err)
             return True
-        sent_id = await _send_tg_video(ctx.http_sess, ctx.bot_token, ctx.chat_id, video_path)
+
+        btn_kb = None
+        if not want_recipe_now:
+            try:
+                from tg_actions import action_manager
+                btn_kb = action_manager.build_keyboard(
+                    [[{
+                        "text": "🍳 Вытащить рецепт",
+                        "action_type": "extract_recipe",
+                        "payload": {
+                            "video_url": video_url,
+                            "title": meta.get("title", "")[:120],
+                            "description": meta.get("description", "")[:2500],
+                            "duration": meta.get("duration", 0.0),
+                        },
+                    }]],
+                    owner_user_id=str(getattr(ctx, "speaker_user_id", "") or "family"),
+                    chat_id=str(ctx.chat_id),
+                )
+            except Exception as kb_ex:
+                logger.debug(f"[TG-VIDEO] Failed to build recipe button: {kb_ex}")
+
+        sent_id = await _send_tg_video(
+            ctx.http_sess, ctx.bot_token, ctx.chat_id, video_path,
+            reply_markup=btn_kb,
+        )
         if sent_id is None:
             await ctx.gateway._send_tg_text(ctx.http_sess, ctx.bot_token, ctx.chat_id, "Видео скачано, но Telegram отклонил отправку.")
+            return True
+
+        if want_recipe_now:
+            r_status_id = await ctx.gateway._send_tg_text(ctx.http_sess, ctx.bot_token, ctx.chat_id, "🍳 Извлекаю рецепт...")
+            r_res = await extract_recipe_from_video(
+                video_url=video_url,
+                title=meta.get("title", ""),
+                description=meta.get("description", ""),
+                duration_s=float(meta.get("duration") or 0.0),
+                video_path=video_path,
+                options=ctx.options or {},
+            )
+            await ctx.gateway._delete_tg_msg(ctx.http_sess, ctx.bot_token, ctx.chat_id, r_status_id)
+            if r_res.get("status") == "ok" and r_res.get("html"):
+                mem_kb = None
+                try:
+                    from tg_actions import action_manager
+                    plain = re.sub(r"<[^>]+>", "", r_res["html"])
+                    mem_kb = action_manager.build_keyboard(
+                        [[{
+                            "text": "📌 В память",
+                            "action_type": "save_memory",
+                            "payload": {
+                                "title": (r_res.get("title") or "Рецепт из видео")[:100],
+                                "content": plain[:800],
+                            },
+                        }]],
+                        owner_user_id=str(getattr(ctx, "speaker_user_id", "") or "family"),
+                        chat_id=str(ctx.chat_id),
+                    )
+                except Exception:
+                    pass
+                try:
+                    from plugins.telegram_bot import TelegramBotPlugin
+                    from db import db_singleton
+                    tg_prov = db_singleton.get_provider("builtin.telegram_bot", mask_secrets=False)
+                    if tg_prov and tg_prov.get("enabled"):
+                        await TelegramBotPlugin.send_message(
+                            db=db_singleton,
+                            provider=tg_prov,
+                            ha_api=None,
+                            target=str(ctx.chat_id),
+                            text=r_res["html"],
+                            parse_mode="HTML",
+                            disable_web_page_preview=True,
+                            reply_markup=mem_kb,
+                        )
+                except Exception as send_ex:
+                    logger.warning(f"[TG-VIDEO] Failed to send recipe HTML: {send_ex}")
+            else:
+                await ctx.gateway._send_tg_text(ctx.http_sess, ctx.bot_token, ctx.chat_id, r_res.get("error") or "Не удалось извлечь рецепт.")
         return True
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)

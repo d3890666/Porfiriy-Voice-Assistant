@@ -483,7 +483,13 @@ class BigModelPool:
 
         parts: List[Any] = []
         for item_img in images:
-            if isinstance(item_img, tuple) and len(item_img) == 2:
+            if isinstance(item_img, tuple) and len(item_img) == 3:
+                label, mime_t, raw_bytes = item_img
+                if label:
+                    parts.append(types.Part.from_text(text=str(label)))
+                if raw_bytes:
+                    parts.append(types.Part.from_bytes(data=raw_bytes, mime_type=str(mime_t or "image/jpeg")))
+            elif isinstance(item_img, tuple) and len(item_img) == 2:
                 label, img_bytes = item_img
                 if label:
                     parts.append(types.Part.from_text(text=str(label)))

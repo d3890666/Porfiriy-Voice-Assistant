@@ -29,6 +29,7 @@ class TelegramActionManager:
         self.register_handler("save_memory", self._handle_save_memory)
         self.register_handler("add_todo", self._handle_add_todo)
         self.register_handler("remind_later", self._handle_remind_later)
+        self.register_handler("extract_recipe", self._handle_extract_recipe)
 
     def register_handler(self, action_type: str, handler: ActionHandler) -> None:
         key = (action_type or "").strip()
@@ -116,6 +117,69 @@ class TelegramActionManager:
             one_shot=False,
         )
         return "Радар цены создан (проверка раз в 6 ч)"
+
+    async def _handle_extract_recipe(self, payload: Dict[str, Any], ctx: Dict[str, Any]) -> str:
+        import re as _re
+        video_url = str(payload.get("video_url") or "").strip()
+        if not video_url:
+            return "Не найдена ссылка на видео."
+        try:
+            from .config import get_options
+        except ImportError:
+            from config import get_options
+        try:
+            from .channels.telegram.video_downloader_hook import extract_recipe_from_video
+        except ImportError:
+            from channels.telegram.video_downloader_hook import extract_recipe_from_video
+
+        res = await extract_recipe_from_video(
+            video_url=video_url,
+            title=str(payload.get("title") or ""),
+            description=str(payload.get("description") or ""),
+            duration_s=float(payload.get("duration") or 0.0),
+            options=get_options(),
+        )
+        if res.get("status") != "ok" or not res.get("html"):
+            return str(res.get("error") or "Не удалось извлечь рецепт.")
+
+        item = ctx.get("item") or {}
+        chat_id = str(item.get("chat_id") or "").strip()
+        owner = str(item.get("owner_user_id") or "family").strip() or "family"
+        plain = _re.sub(r"<[^>]+>", "", res["html"])
+        mem_kb = self.build_keyboard(
+            [[{
+                "text": "📌 В память",
+                "action_type": "save_memory",
+                "payload": {
+                    "title": (res.get("title") or "Рецепт из видео")[:100],
+                    "content": plain[:800],
+                },
+            }]],
+            owner_user_id=owner,
+            chat_id=chat_id,
+        )
+        try:
+            try:
+                from .plugins.telegram_bot import TelegramBotPlugin
+            except ImportError:
+                from plugins.telegram_bot import TelegramBotPlugin
+            tg_prov = db_singleton.get_provider("builtin.telegram_bot", mask_secrets=False)
+            if tg_prov and tg_prov.get("enabled") and chat_id:
+                await TelegramBotPlugin.send_message(
+                    db=db_singleton,
+                    provider=tg_prov,
+                    ha_api=None,
+                    target=chat_id,
+                    text=res["html"],
+                    parse_mode="HTML",
+                    disable_web_page_preview=True,
+                    reply_markup=mem_kb,
+                )
+        except Exception as send_ex:
+            logger.warning(f"[TG-ACTION] extract_recipe send failed: {send_ex}")
+            return "Рецепт готов, но не удалось отправить в чат."
+        src_note = "из описания" if res.get("source") == "description" else "из видео"
+        return f"Рецепт отправлен ({src_note})!"
 
     async def _handle_save_memory(self, payload: Dict[str, Any], ctx: Dict[str, Any]) -> str:
         db = ctx.get("db") or db_singleton
