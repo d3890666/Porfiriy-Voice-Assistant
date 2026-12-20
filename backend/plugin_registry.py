@@ -602,7 +602,7 @@ class PluginRegistry:
                             except ImportError:
                                 from plugins.telegram_bot import TelegramBotPlugin
                             tg_prov = self.db.get_provider("builtin.telegram_bot", mask_secrets=False)
-                            if tg_prov and tg_prov.get("enabled"):
+                            if tg_prov and tg_prov.get("enabled") and not mac.startswith("sched_"):
                                 tg_res = await TelegramBotPlugin.send_message(
                                     db=self.db,
                                     provider=tg_prov,

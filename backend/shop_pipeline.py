@@ -296,26 +296,28 @@ async def run_shop_agent(
     except Exception:
         pass
 
-    try:
+    is_scheduled = mac.startswith("sched_")
+    if not is_scheduled:
         try:
-            from .plugins.telegram_bot import TelegramBotPlugin
-        except ImportError:
-            from plugins.telegram_bot import TelegramBotPlugin
-        tg_prov = db.get_provider("builtin.telegram_bot", mask_secrets=False)
-        if tg_prov and tg_prov.get("enabled"):
-            tg_res = await TelegramBotPlugin.send_message(
-                db=db,
-                provider=tg_prov,
-                ha_api=ha_api,
-                target=tg_target,
-                text=card_html,
-                parse_mode="HTML",
-                disable_web_page_preview=True,
-                reply_markup=card_kb,
-            )
-            tg_sent = tg_res.get("status") == "ok"
-    except Exception as tg_ex:
-        logger.warning(f"[SHOP-AGENT] Telegram send failed: {tg_ex}")
+            try:
+                from .plugins.telegram_bot import TelegramBotPlugin
+            except ImportError:
+                from plugins.telegram_bot import TelegramBotPlugin
+            tg_prov = db.get_provider("builtin.telegram_bot", mask_secrets=False)
+            if tg_prov and tg_prov.get("enabled"):
+                tg_res = await TelegramBotPlugin.send_message(
+                    db=db,
+                    provider=tg_prov,
+                    ha_api=ha_api,
+                    target=tg_target,
+                    text=card_html,
+                    parse_mode="HTML",
+                    disable_web_page_preview=True,
+                    reply_markup=card_kb,
+                )
+                tg_sent = tg_res.get("status") == "ok"
+        except Exception as tg_ex:
+            logger.warning(f"[SHOP-AGENT] Telegram send failed: {tg_ex}")
 
     try:
         db.save_rich_result(
