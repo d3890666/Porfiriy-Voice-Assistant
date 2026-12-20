@@ -80,15 +80,34 @@ class TelegramActionManager:
 
         query = str(payload.get("query") or "товар").strip()
         is_cian = bool(payload.get("is_cian"))
+        is_travel = bool(payload.get("is_travel"))
+        strict_direct = bool(payload.get("strict_direct"))
+        travel_criteria = str(payload.get("travel_criteria") or "").strip()
         owner = str((ctx.get("item") or {}).get("owner_user_id") or "family").strip() or "family"
-        allowed_tools = ["cian_search", "cian_card"] if is_cian else ["compare_prices"]
+        if is_travel:
+            allowed_tools = ["travel_search"]
+            direct_note = (
+                " Строгое условие: ТОЛЬКО прямой перелёт, включённый в цену (или конструктор: прямой рейс + отель отдельно). "
+                "НЕ уведомляй о пересадочных турах с доплатой за прямой рейс."
+                if strict_direct
+                else ""
+            )
+            crit_note = f" Критерии: {travel_criteria}." if travel_criteria else ""
+            prompt = (
+                f"Проверь актуальную цену через `travel_search` по запросу '{query}'.{crit_note}{direct_note} "
+                f"Сравни с прошлым состоянием (state_json) и уведоми в Telegram ТОЛЬКО если цена заметно снизилась или появился выгодный вариант."
+            )
+            title = f"Тур: {query[:60]}"
+        else:
+            allowed_tools = ["cian_search", "cian_card"] if is_cian else ["compare_prices"]
+            prompt = (
+                f"Проверь актуальную цену по запросу '{query}'. "
+                f"Сравни с прошлым состоянием (state_json) и уведоми в Telegram ТОЛЬКО если цена заметно снизилась или появился выгодный вариант."
+            )
+            title = f"Цена: {query[:60]}"
         notify_ch = f"tg_{owner}" if owner != "family" else "tg_family"
-        prompt = (
-            f"Проверь актуальную цену по запросу '{query}'. "
-            f"Сравни с прошлым состоянием (state_json) и уведоми в Telegram ТОЛЬКО если цена заметно снизилась или появился выгодный вариант."
-        )
         await scheduler_singleton.create_job(
-            title=f"Цена: {query[:60]}",
+            title=title,
             trigger={"type": "interval", "every_minutes": 360, "jitter_minutes": 30},
             action={"type": "ai_prompt", "prompt": prompt, "allowed_tools": allowed_tools},
             owner_user_id=owner,

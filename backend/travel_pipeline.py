@@ -200,6 +200,7 @@ async def run_expert_tour_pipeline(
     user_query: str,
     options: Dict[str, Any],
     big_model_pool: Any,
+    strict_direct: bool = False,
     on_progress: Optional[Callable[[str], Awaitable[None]]] = None,
 ) -> Optional[Dict[str, Any]]:
     data = _extract_mcp_json(initial_res)
@@ -266,6 +267,7 @@ async def run_expert_tour_pipeline(
 
     async def _fetch_one(off: Dict[str, Any]) -> Dict[str, Any]:
         oid = str(off.get("offer_id") or "")
+        primary_src = str(off.get("source") or "").strip().lower()
         async with sem:
             try:
                 det_res = await asyncio.wait_for(
@@ -283,7 +285,45 @@ async def run_expert_tour_pipeline(
             except Exception as e_det:
                 logger.debug(f"[TRAVEL-PIPELINE] get_tour_details failed for {oid[:24]}: {e_det}")
                 det = {}
-        return _summarize_tour_details(off, det)
+        summary = _summarize_tour_details(off, det)
+
+        # If strict_direct is requested and primary provider offer has a connecting route,
+        # probe 1 alternative provider_offer (e.g. level.travel vs travelata) for the same hotel.
+        if strict_direct and not summary.get("default_route_is_direct"):
+            prov_offers = off.get("provider_offers") if isinstance(off.get("provider_offers"), list) else []
+            alt_offer = next(
+                (
+                    po for po in prov_offers
+                    if isinstance(po, dict)
+                    and po.get("offer_id")
+                    and str(po.get("offer_id")) != oid
+                    and str(po.get("source") or "").strip().lower() != primary_src
+                ),
+                None,
+            )
+            if alt_offer:
+                alt_oid = str(alt_offer["offer_id"])
+                async with sem:
+                    try:
+                        alt_res = await asyncio.wait_for(
+                            mcp_client.call_tool(
+                                url,
+                                "get_tour_details",
+                                {"offer_id": alt_oid},
+                                api_token=api_token,
+                                timeout_s=min(15.0, timeout_s),
+                                extra_headers=extra_headers,
+                            ),
+                            timeout=16.0,
+                        )
+                        alt_det = _extract_mcp_json(alt_res)
+                        alt_summary = _summarize_tour_details(alt_offer, alt_det)
+                        if alt_summary.get("default_route_is_direct"):
+                            summary = alt_summary
+                    except Exception as e_alt:
+                        logger.debug(f"[TRAVEL-PIPELINE] alt provider probe failed: {e_alt}")
+
+        return summary
 
     enriched = await asyncio.gather(*[_fetch_one(o) for o in primary_batch])
 
@@ -294,6 +334,7 @@ async def run_expert_tour_pipeline(
         enriched.extend(extra_enriched)
 
     any_direct_included = any(e.get("default_route_is_direct") for e in enriched)
+    direct_included_count = sum(1 for e in enriched if e.get("default_route_is_direct"))
     any_direct = any(e.get("has_direct_route") for e in enriched)
     enriched.sort(
         key=lambda e: (
@@ -305,17 +346,94 @@ async def run_expert_tour_pipeline(
         reverse=True,
     )
 
+    # DIY Constructor: if strict_direct is requested and <2 package tours have direct flight included,
+    # fetch direct flights + hotels-only in parallel (0 extra LLM calls).
+    diy_section = ""
+    if strict_direct and direct_included_count < 2:
+        import datetime as _dt
+        dep_city = str(clean_args.get("departure_city") or "Москва").strip()
+        dest = str(clean_args.get("resort") or clean_args.get("country") or "").strip()
+        d_from = str(clean_args.get("date_from") or "").strip()
+        nights_min = int(clean_args.get("nights_min") or 6)
+        adults = int(clean_args.get("adults") or 2)
+        ret_date = ""
+        if len(d_from) >= 10:
+            try:
+                ret_date = (_dt.date.fromisoformat(d_from[:10]) + _dt.timedelta(days=nights_min)).isoformat()
+            except ValueError:
+                ret_date = ""
+
+        async def _diy_flights():
+            if not (dep_city and dest and d_from):
+                return {}
+            f_args: Dict[str, Any] = {
+                "origin": dep_city,
+                "destination": dest,
+                "depart_date": d_from,
+                "adults": adults,
+                "direct": True,
+                "limit": 5,
+            }
+            if ret_date:
+                f_args["return_date"] = ret_date
+            try:
+                r = await asyncio.wait_for(
+                    mcp_client.call_tool(
+                        url, "search_flights", f_args,
+                        api_token=api_token, timeout_s=min(20.0, timeout_s), extra_headers=extra_headers,
+                    ),
+                    timeout=21.0,
+                )
+                return _extract_mcp_json(r)
+            except Exception as ef:
+                logger.debug(f"[TRAVEL-PIPELINE] DIY flights failed: {ef}")
+                return {}
+
+        async def _diy_hotels():
+            h_args = {k: v for k, v in clean_args.items() if k != "price_max"}
+            h_args["limit"] = 10
+            try:
+                r = await asyncio.wait_for(
+                    mcp_client.call_tool(
+                        url, "search_hotels", h_args,
+                        api_token=api_token, timeout_s=min(20.0, timeout_s), extra_headers=extra_headers,
+                    ),
+                    timeout=21.0,
+                )
+                return _extract_mcp_json(r)
+            except Exception as eh:
+                logger.debug(f"[TRAVEL-PIPELINE] DIY hotels failed: {eh}")
+                return {}
+
+        diy_f, diy_h = await asyncio.gather(_diy_flights(), _diy_hotels())
+        f_list = (diy_f.get("flights") or diy_f.get("results") or diy_f.get("offers") or [])[:4] if isinstance(diy_f, dict) else []
+        h_list = (diy_h.get("offers") or diy_h.get("hotels") or diy_h.get("results") or [])[:5] if isinstance(diy_h, dict) else []
+        if f_list or h_list:
+            diy_section = (
+                "\n\nКОНСТРУКТОР (отдельно прямой авиабилет + отель без перелёта):\n"
+                f"Прямые авиабилеты: {json.dumps(f_list, ensure_ascii=False)[:18000]}\n"
+                f"Отели отдельно: {json.dumps(h_list, ensure_ascii=False)[:18000]}\n"
+            )
+
     enriched_json = json.dumps(enriched, ensure_ascii=False, indent=2)
-    direct_rule = (
-        "В выдаче есть туры, где ПРЯМОЙ рейс УЖЕ ВКЛЮЧЁН в цену (`default_route_is_direct: true`) — ставь их строго первыми!"
-        if any_direct_included
-        else (
-            "ВАЖНО: среди проверенных вариантов базовая цена идёт С ПЕРЕСАДКОЙ (`default_route_is_direct: false`), "
-            "но у части туров прямой рейс (`has_direct_route: true`) доступен ЗА ДОПЛАТУ на сайте — ОБЯЗАТЕЛЬНО честно предупреждай об этом!"
-            if any_direct
-            else "Прямых рейсов среди проверенных вариантов не найдено — честно укажи это и отбери лучшие по стыковкам/рейтингу."
+    if strict_direct:
+        direct_rule = (
+            "СТРОГИЙ РЕЖИМ «ПРЯМОЙ РЕЙС» (`strict_direct: true`): пользователь явно требует ПРЯМОЙ перелёт! "
+            "В разделе пакетных туров показывай ТОЛЬКО варианты с `default_route_is_direct: true` (прямой рейс уже включён в цену). "
+            "Если таких нет или мало — ЧЕСТНО напиши, что пакетных туров с прямым рейсом в указанной цене не нашлось, "
+            "а ниже обязательно собери раздел <b>🧩 Конструктор (прямой рейс + отель отдельно)</b> с прозрачной суммой и ссылками (НЕ выдавай пересадочный тур за прямой!)."
         )
-    )
+    else:
+        direct_rule = (
+            "В выдаче есть туры, где ПРЯМОЙ рейс УЖЕ ВКЛЮЧЁН в цену (`default_route_is_direct: true`) — ставь их строго первыми!"
+            if any_direct_included
+            else (
+                "ВАЖНО: среди проверенных вариантов базовая цена идёт С ПЕРЕСАДКОЙ (`default_route_is_direct: false`), "
+                "но у части туров прямой рейс (`has_direct_route: true`) доступен ЗА ДОПЛАТУ на сайте — ОБЯЗАТЕЛЬНО честно предупреждай об этом!"
+                if any_direct
+                else "Прямых рейсов среди проверенных вариантов не найдено — честно укажи это и отбери лучшие по стыковкам/рейтингу."
+            )
+        )
 
     expert_prompt = (
         f"Ты опытный персональный турагент. Исходный запрос пользователя: {user_query or 'Подбери лучшие туры.'}\n\n"
@@ -330,7 +448,7 @@ async def run_expert_tour_pipeline(
         f"   Если URL пуст — пиши название без тега <a>.\n"
         f"4. Заголовок в начале: ✈️ <b>Экспертная подборка туров: {user_query or 'путешествия'}</b>\n"
         f"5. В конце: 💡 <b>Вердикт турагента:</b> 1–2 предложения — какой вариант лучший и какие есть подвохи (пересадки, ночной вылет, далёкий пляж, сборы).\n\n"
-        f"ДАННЫЕ:\n{enriched_json[:120000]}"
+        f"ДАННЫЕ:\n{enriched_json[:100000]}{diy_section}"
     )
 
     big_res = await big_model_pool.run_text_task(expert_prompt, options)
@@ -496,7 +614,7 @@ async def run_travel_agent(
         f"4. Для «лучший/хороший отель» или бюджета >=120000₽ ставь stars_min=5 и для пляжных стран (Египет/Турция/ОАЭ) meal=\"AI\".\n"
         f"5. Заполни `fallback_args` (чуть шире даты или без price_max/stars_min=4), если основной запрос может вернуть пусто.\n\n"
         f"Верни СТРОГО валидный JSON без markdown:\n"
-        f"{{\"tool\": \"search_tours\", \"args\": {{...}}, \"fallback_args\": {{...}}}}"
+        f"{{\"tool\": \"search_tours\", \"strict_direct\": false, \"args\": {{...}}, \"fallback_args\": {{...}}}}"
     )
 
     plan_res = await big_model_pool_singleton.run_text_task(
@@ -521,6 +639,8 @@ async def run_travel_agent(
         plan = json.loads(m.group(0))
 
     tool_name = str(plan.get("tool") or "search_tours").strip()
+    q_low_agent = (query or "").lower()
+    strict_direct = bool(plan.get("strict_direct")) or any(w in q_low_agent for w in ("прям", "без пересад"))
     args = _sanitize_travel_dates(tool_name, plan.get("args") or {})
     fallback_args = _sanitize_travel_dates(tool_name, plan.get("fallback_args") or {}) if isinstance(plan.get("fallback_args"), dict) and plan.get("fallback_args") else None
 
@@ -567,6 +687,7 @@ async def run_travel_agent(
             user_query=query,
             options=options,
             big_model_pool=big_model_pool_singleton,
+            strict_direct=strict_direct,
             on_progress=on_progress,
         )
         if pipe_res and pipe_res.get("card_html"):
@@ -612,7 +733,15 @@ async def run_travel_agent(
                 {
                     "text": "🔔 Следить за ценой",
                     "action_type": "watch_price",
-                    "payload": {"query": query, "is_cian": False, "summary": plain_summary[:500]},
+                    "payload": {
+                        "query": query,
+                        "is_cian": False,
+                        "is_travel": True,
+                        "strict_direct": strict_direct,
+                        "price_max": args.get("price_max"),
+                        "travel_criteria": json.dumps(args, ensure_ascii=False)[:400],
+                        "summary": plain_summary[:500],
+                    },
                 },
                 {
                     "text": "📌 В память",
