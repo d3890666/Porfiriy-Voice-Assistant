@@ -100,7 +100,18 @@ def _summarize_tour_details(offer: Dict[str, Any], details: Dict[str, Any]) -> D
     total_price = price + oil_tax
 
     routes = details.get("routes") if isinstance(details.get("routes"), list) else []
-    flights = details.get("flights") if isinstance(details.get("flights"), list) else []
+    flights = (
+        details.get("flight_segments")
+        if isinstance(details.get("flight_segments"), list)
+        else (details.get("flights") if isinstance(details.get("flights"), list) else [])
+    )
+
+    default_route = routes[0] if (routes and isinstance(routes[0], dict)) else None
+    default_route_is_direct = bool(
+        default_route
+        and isinstance(default_route.get("outbound"), list) and len(default_route["outbound"]) == 1
+        and isinstance(default_route.get("return"), list) and len(default_route["return"]) == 1
+    )
 
     direct_routes = [
         r for r in routes
@@ -109,9 +120,22 @@ def _summarize_tour_details(offer: Dict[str, Any], details: Dict[str, Any]) -> D
         and isinstance(r.get("return"), list) and len(r["return"]) == 1
     ]
     has_direct = bool(direct_routes)
-    chosen_route: Optional[Dict[str, Any]] = None
-    if direct_routes:
-        chosen_route = direct_routes[0]
+    flight_summary = "данные о рейсе не указаны"
+    if default_route_is_direct:
+        out_txt = _fmt_leg(default_route.get("outbound") or [], flights)
+        ret_txt = _fmt_leg(default_route.get("return") or [], flights)
+        extra = "; ".join(x for x in (f"туда: {out_txt}" if out_txt else "", f"обратно: {ret_txt}" if ret_txt else "") if x)
+        flight_summary = f"ПРЯМОЙ рейс (включён в цену) — {extra}" if extra else "ПРЯМОЙ рейс (включён в цену)"
+    elif has_direct:
+        dr = direct_routes[0]
+        out_txt = _fmt_leg(dr.get("outbound") or [], flights)
+        ret_txt = _fmt_leg(dr.get("return") or [], flights)
+        extra = "; ".join(x for x in (f"туда: {out_txt}" if out_txt else "", f"обратно: {ret_txt}" if ret_txt else "") if x)
+        flight_summary = (
+            f"⚠️ базовая цена с пересадкой; прямой рейс ({extra}) доступен за доплату на сайте"
+            if extra
+            else "⚠️ базовая цена с пересадкой; прямой рейс доступен за доплату на сайте"
+        )
     elif routes:
         valid_routes = [
             r for r in routes
@@ -119,21 +143,15 @@ def _summarize_tour_details(offer: Dict[str, Any], details: Dict[str, Any]) -> D
         ]
         if valid_routes:
             chosen_route = min(valid_routes, key=lambda r: len(r["outbound"]) + len(r["return"]))
-
-    flight_summary = "данные о рейсе не указаны"
-    if chosen_route:
-        out_n = len(chosen_route.get("outbound") or [])
-        ret_n = len(chosen_route.get("return") or [])
-        if out_n == 1 and ret_n == 1:
-            tag = "ПРЯМОЙ рейс"
-        else:
+            out_n = len(chosen_route.get("outbound") or [])
+            ret_n = len(chosen_route.get("return") or [])
             stops_out = max(0, out_n - 1)
             stops_ret = max(0, ret_n - 1)
             tag = f"с пересадкой ({stops_out} туда / {stops_ret} обратно)"
-        out_txt = _fmt_leg(chosen_route.get("outbound") or [], flights)
-        ret_txt = _fmt_leg(chosen_route.get("return") or [], flights)
-        extra = "; ".join(x for x in (f"туда: {out_txt}" if out_txt else "", f"обратно: {ret_txt}" if ret_txt else "") if x)
-        flight_summary = f"{tag} — {extra}" if extra else tag
+            out_txt = _fmt_leg(chosen_route.get("outbound") or [], flights)
+            ret_txt = _fmt_leg(chosen_route.get("return") or [], flights)
+            extra = "; ".join(x for x in (f"туда: {out_txt}" if out_txt else "", f"обратно: {ret_txt}" if ret_txt else "") if x)
+            flight_summary = f"{tag} — {extra}" if extra else tag
 
     return {
         "hotel": details.get("hotel") or offer.get("hotel") or "",
@@ -151,6 +169,7 @@ def _summarize_tour_details(offer: Dict[str, Any], details: Dict[str, Any]) -> D
         "price": price,
         "oil_tax": oil_tax,
         "total_price": total_price,
+        "default_route_is_direct": default_route_is_direct,
         "has_direct_route": has_direct,
         "routes_count": len(routes),
         "flight_summary": flight_summary,
@@ -274,11 +293,11 @@ async def run_expert_tour_pipeline(
         extra_enriched = await asyncio.gather(*[_fetch_one(o) for o in higher_priced])
         enriched.extend(extra_enriched)
 
+    any_direct_included = any(e.get("default_route_is_direct") for e in enriched)
     any_direct = any(e.get("has_direct_route") for e in enriched)
-    # Put direct-flight options first if any exist
     enriched.sort(
         key=lambda e: (
-            1 if (any_direct and e.get("has_direct_route")) else 0,
+            2 if e.get("default_route_is_direct") else (1 if e.get("has_direct_route") else 0),
             float(e.get("stars") or 0),
             float(e.get("rating") or 0),
             -float(e.get("total_price") or 0) if not prefer_quality else float(e.get("total_price") or 0),
@@ -288,9 +307,14 @@ async def run_expert_tour_pipeline(
 
     enriched_json = json.dumps(enriched, ensure_ascii=False, indent=2)
     direct_rule = (
-        "В выдаче ЕСТЬ ПРЯМЫЕ рейсы — отдай строгий приоритет вариантам с `has_direct_route: true`!"
-        if any_direct
-        else "Прямых рейсов среди проверенных вариантов не найдено — честно укажи это и отбери лучшие по стыковкам/рейтингу."
+        "В выдаче есть туры, где ПРЯМОЙ рейс УЖЕ ВКЛЮЧЁН в цену (`default_route_is_direct: true`) — ставь их строго первыми!"
+        if any_direct_included
+        else (
+            "ВАЖНО: среди проверенных вариантов базовая цена идёт С ПЕРЕСАДКОЙ (`default_route_is_direct: false`), "
+            "но у части туров прямой рейс (`has_direct_route: true`) доступен ЗА ДОПЛАТУ на сайте — ОБЯЗАТЕЛЬНО честно предупреждай об этом!"
+            if any_direct
+            else "Прямых рейсов среди проверенных вариантов не найдено — честно укажи это и отбери лучшие по стыковкам/рейтингу."
+        )
     )
 
     expert_prompt = (
