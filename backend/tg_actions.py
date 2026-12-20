@@ -99,7 +99,7 @@ class TelegramActionManager:
             )
             title = f"Тур: {query[:60]}"
         else:
-            allowed_tools = ["cian_search", "cian_card"] if is_cian else ["shop_search"]
+            allowed_tools = ["realty_search"] if is_cian else ["shop_search"]
             prompt = (
                 f"Проверь актуальную цену по запросу '{query}'. "
                 f"Сравни с прошлым состоянием (state_json) и уведоми в Telegram ТОЛЬКО если цена заметно снизилась или появился выгодный вариант."

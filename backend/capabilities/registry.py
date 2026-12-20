@@ -25,7 +25,7 @@ tool_logger = logging.getLogger("tools")
 
 def is_sensitive_capability(t_name: str, t_args: Dict[str, Any]) -> bool:
     """Centralized security policy for speaker voiceprint / Telegram approval guard."""
-    if t_name.startswith(("keenetic_", "mail_", "tg_userbot_")):
+    if t_name.startswith(("keenetic_", "mail_", "tg_userbot_")) or t_name == "personal_search":
         return True
     if t_name == "schedule_manage" and str(t_args.get("operation") or "").lower() == "delete":
         return True
@@ -52,6 +52,8 @@ NATIVE_CAPABILITY_DISPATCH: Dict[str, Callable[[ToolExecutionCall], Awaitable[Di
     "set_dialogue_mode": handle_search_bigmodel_dialogue,
     "travel_search": handle_search_bigmodel_dialogue,
     "shop_search": handle_search_bigmodel_dialogue,
+    "realty_search": handle_search_bigmodel_dialogue,
+    "personal_search": handle_search_bigmodel_dialogue,
     "inspect_camera": handle_vision_and_intercom,
     "intercom_watch": handle_vision_and_intercom,
 }

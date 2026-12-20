@@ -517,4 +517,54 @@ def build_all_tool_declarations(
             )
         )
 
+    # Wrap low-level Cian tools behind the 3-stage realty_search agent
+    if "cian_search" in declared_names:
+        base_decls = [d for d in base_decls if getattr(d, "name", "") not in ("cian_search", "cian_card")]
+        base_decls.append(
+            _make_decl(
+                name="realty_search",
+                description=(
+                    "Expert Cian real estate search (uses chat history, inspects top listing cards, filters fakes, "
+                    "and sends a formatted HTML card with links to Telegram). ALWAYS use this for buying/renting flats/houses."
+                ),
+                parameters=types.Schema(
+                    type=types.Type.OBJECT,
+                    properties={
+                        "query": types.Schema(
+                            type=types.Type.STRING,
+                            description="User's real estate request in plain Russian.",
+                        ),
+                    },
+                    required=["query"],
+                ),
+            )
+        )
+
+    # Add cross-source deep search across Mail IMAP, Telegram, and MAX (keep quick list/read tools intact)
+    if any(t in declared_names for t in ("mail_search", "tg_search_messages", "max_search_messages")):
+        base_decls.append(
+            _make_decl(
+                name="personal_search",
+                description=(
+                    "Deep cross-search across Mail IMAP, Telegram, and MAX with synonyms and expert summary "
+                    "(use for thematic/multi-source searches or verifying sums/bookings/receipts/codes across accounts). "
+                    "Keep direct list/read tools for simple recent-message checks."
+                ),
+                parameters=types.Schema(
+                    type=types.Type.OBJECT,
+                    properties={
+                        "query": types.Schema(
+                            type=types.Type.STRING,
+                            description="What to search for across mail, Telegram, and MAX in plain Russian.",
+                        ),
+                        "owner": types.Schema(
+                            type=types.Type.STRING,
+                            description="Optional mailbox/account owner ('denis', 'sveta').",
+                        ),
+                    },
+                    required=["query"],
+                ),
+            )
+        )
+
     return base_decls
