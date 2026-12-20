@@ -50,6 +50,7 @@ NATIVE_CAPABILITY_DISPATCH: Dict[str, Callable[[ToolExecutionCall], Awaitable[Di
     "web_search": handle_search_bigmodel_dialogue,
     "ask_big_model": handle_search_bigmodel_dialogue,
     "set_dialogue_mode": handle_search_bigmodel_dialogue,
+    "travel_search": handle_search_bigmodel_dialogue,
     "inspect_camera": handle_vision_and_intercom,
     "intercom_watch": handle_vision_and_intercom,
 }

@@ -325,3 +325,327 @@ async def run_expert_tour_pipeline(
         "checked_count": len(enriched),
         "direct_found": any_direct,
     }
+
+
+def _sanitize_travel_dates(tool_name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+    """Ensure travel dates are never in the past and limits are sensible."""
+    import datetime
+
+    clean = dict(args or {})
+    today = datetime.date.today()
+
+    def _fix_iso(val: Any) -> Optional[datetime.date]:
+        s = str(val or "").strip()
+        if len(s) < 10:
+            return None
+        try:
+            d = datetime.date.fromisoformat(s[:10])
+        except ValueError:
+            return None
+        while d < today:
+            try:
+                d = d.replace(year=d.year + 1)
+            except ValueError:
+                d = d + datetime.timedelta(days=365)
+        return d
+
+    for key in ("date_from", "date_to", "depart_date", "return_date"):
+        if key in clean and clean[key]:
+            fixed = _fix_iso(clean[key])
+            if fixed is not None:
+                clean[key] = fixed.isoformat()
+
+    if clean.get("date_from") and clean.get("date_to"):
+        d1 = _fix_iso(clean["date_from"])
+        d2 = _fix_iso(clean["date_to"])
+        if d1 and d2 and d2 < d1:
+            clean["date_to"] = (d1 + datetime.timedelta(days=5)).isoformat()
+
+    if tool_name in ("search_tours", "search_hotels"):
+        try:
+            lim = int(clean.get("limit") or 0)
+        except (TypeError, ValueError):
+            lim = 0
+        if lim < 20:
+            clean["limit"] = 20
+    elif tool_name == "search_flights":
+        try:
+            lim = int(clean.get("limit") or 0)
+        except (TypeError, ValueError):
+            lim = 0
+        if lim < 10:
+            clean["limit"] = 10
+
+    return clean
+
+
+def _pick_light_model(options: Dict[str, Any]) -> str:
+    models = options.get("big_models") if isinstance(options.get("big_models"), list) else []
+    for m in models:
+        if isinstance(m, dict) and m.get("enabled", True):
+            mid = str(m.get("id") or m.get("model") or "").strip()
+            if "flash-lite" in mid.lower():
+                return mid
+    for m in models:
+        if isinstance(m, dict) and m.get("enabled", True):
+            mid = str(m.get("id") or m.get("model") or "").strip()
+            if "flash" in mid.lower():
+                return mid
+    return ""
+
+
+async def run_travel_agent(
+    *,
+    query: str,
+    db: Any,
+    ha_api: Any,
+    options: Dict[str, Any],
+    dev: Optional[Dict[str, Any]] = None,
+    speaker: str = "",
+    on_progress: Optional[Callable[[str], Awaitable[None]]] = None,
+) -> Dict[str, Any]:
+    """3-stage travel agent: Lightweight JSON Planner -> Python MCP Workers -> Expert Aggregator."""
+    import datetime
+    import re as _re
+
+    try:
+        from .mcp_client import mcp_http_client_singleton
+        from .big_models import big_model_pool_singleton
+    except ImportError:
+        from mcp_client import mcp_http_client_singleton
+        from big_models import big_model_pool_singleton
+
+    prov = db.get_provider("mcp.travel", mask_secrets=False) if db else None
+    if not prov or not prov.get("enabled"):
+        return {"status": "error", "error": "Провайдер mcp.travel не подключён или выключен."}
+    cfg = prov.get("config") or {}
+    url = str(cfg.get("url") or "").strip()
+    api_token = str(cfg.get("api_token") or "").strip()
+    extra_headers = cfg.get("headers") if isinstance(cfg.get("headers"), dict) else None
+    timeout_s = float(cfg.get("timeout_s") or 45.0)
+    if not url:
+        return {"status": "error", "error": "Не указан URL для mcp.travel."}
+
+    mac = str((dev or {}).get("mac") or "").strip()
+    channel = "telegram" if mac.startswith("tg_") else "station"
+    scope_id = mac[3:] if mac.startswith("tg_") and len(mac) > 3 else mac
+    hist_lines: List[str] = []
+    if db and scope_id:
+        try:
+            hist = db.get_recent_dialogue(channel=channel, scope_id=scope_id, limit=8, ttl_seconds=7200)
+            for h in hist:
+                role = "Пользователь" if h.get("role") == "user" else "Ассистент"
+                txt = str(h.get("text") or "").strip()
+                if txt:
+                    hist_lines.append(f"{role}: {txt[:800]}")
+        except Exception:
+            pass
+    hist_text = "\n".join(hist_lines) if hist_lines else "(история пуста)"
+
+    today = datetime.date.today()
+    weekdays_ru = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")
+    today_str = f"{today.isoformat()} ({weekdays_ru[today.weekday()]})"
+
+    if on_progress:
+        try:
+            await on_progress("🧭 Анализирую запрос, даты и параметры поиска...")
+        except Exception:
+            pass
+
+    # Stage 1: Lightweight Planner (1 fast LLM call)
+    planner_prompt = (
+        f"Ты планировщик запросов для Travel Search RU MCP.\n"
+        f"Сегодня: {today_str}.\n\n"
+        f"История диалога (ОБЯЗАТЕЛЬНО учитывай списки отелей, даты, состав и бюджет из неё!):\n{hist_text}\n\n"
+        f"Текущий запрос пользователя: {query}\n\n"
+        f"Доступные инструменты и их основные аргументы:\n"
+        f"- search_tours: departure_city, country, resort, date_from (YYYY-MM-DD), date_to (YYYY-MM-DD, окно <=31 дня), "
+        f"nights_min, nights_max, adults, kids_ages (list int), meal (RO/BB/HB/FB/AI/UAI), stars_min, stars_max, price_max, limit (20), hotels (list латиницей), beach_line_max.\n"
+        f"- search_hotels: те же аргументы, без перелёта.\n"
+        f"- search_flights: origin, destination, depart_date (YYYY-MM-DD), return_date (YYYY-MM-DD), adults, children, infants, direct (bool), limit (10).\n"
+        f"- search_train_tickets: origin, destination, depart_date (YYYY-MM-DD), limit (10).\n"
+        f"- search_activities: city, query, date_from, date_to, persons, limit (10).\n\n"
+        f"ПРАВИЛА:\n"
+        f"1. Если нужный месяц уже прошёл в текущем году — ставь следующий год.\n"
+        f"2. Для search_tours/search_hotels ВСЕГДА задавай окно дат (минимум 3–5 дней в date_from..date_to, не схлопывай до 1 дня!) и limit=20.\n"
+        f"3. Если в истории или запросе перечислены конкретные отели — перенеси ВСЕ их названия латиницей в `hotels`.\n"
+        f"4. Для «лучший/хороший отель» или бюджета >=120000₽ ставь stars_min=5 и для пляжных стран (Египет/Турция/ОАЭ) meal=\"AI\".\n"
+        f"5. Заполни `fallback_args` (чуть шире даты или без price_max/stars_min=4), если основной запрос может вернуть пусто.\n\n"
+        f"Верни СТРОГО валидный JSON без markdown:\n"
+        f"{{\"tool\": \"search_tours\", \"args\": {{...}}, \"fallback_args\": {{...}}}}"
+    )
+
+    plan_res = await big_model_pool_singleton.run_text_task(
+        planner_prompt,
+        options,
+        preferred_model=_pick_light_model(options),
+    )
+    if not plan_res.get("success") or not (plan_res.get("text") or "").strip():
+        return {"status": "error", "error": "Не удалось составить план поиска путешествия."}
+
+    plan_raw = plan_res["text"].strip()
+    if plan_raw.startswith("```"):
+        plan_raw = plan_raw.split("\n", 1)[-1]
+        if plan_raw.endswith("```"):
+            plan_raw = plan_raw[:-3].strip()
+    try:
+        plan = json.loads(plan_raw)
+    except Exception:
+        m = _re.search(r"\{.*\}", plan_raw, _re.S)
+        if not m:
+            return {"status": "error", "error": "Планировщик вернул некорректный JSON."}
+        plan = json.loads(m.group(0))
+
+    tool_name = str(plan.get("tool") or "search_tours").strip()
+    args = _sanitize_travel_dates(tool_name, plan.get("args") or {})
+    fallback_args = _sanitize_travel_dates(tool_name, plan.get("fallback_args") or {}) if isinstance(plan.get("fallback_args"), dict) and plan.get("fallback_args") else None
+
+    logger.info(f"[TRAVEL-AGENT] Planned tool={tool_name} args={json.dumps(args, ensure_ascii=False)}")
+
+    # Stage 2: Python Workers (0 LLM calls)
+    initial_res = await mcp_http_client_singleton.call_tool(
+        url,
+        tool_name,
+        args,
+        api_token=api_token,
+        timeout_s=timeout_s,
+        extra_headers=extra_headers,
+    )
+    parsed_init = _extract_mcp_json(initial_res)
+    has_items = bool(parsed_init.get("offers") or parsed_init.get("flights") or parsed_init.get("tickets") or parsed_init.get("activities") or parsed_init.get("results"))
+
+    if not has_items and fallback_args:
+        logger.info(f"[TRAVEL-AGENT] Primary returned empty, retrying fallback_args={json.dumps(fallback_args, ensure_ascii=False)}")
+        fb_res = await mcp_http_client_singleton.call_tool(
+            url,
+            tool_name,
+            fallback_args,
+            api_token=api_token,
+            timeout_s=timeout_s,
+            extra_headers=extra_headers,
+        )
+        fb_parsed = _extract_mcp_json(fb_res)
+        if fb_parsed.get("offers") or fb_parsed.get("flights") or fb_parsed.get("tickets") or fb_parsed.get("activities") or fb_parsed.get("results"):
+            initial_res = fb_res
+            args = fallback_args
+
+    # Stage 3: Expert Aggregation & Telegram HTML card (1 big LLM call)
+    card_html = ""
+    if tool_name == "search_tours" and isinstance(initial_res, dict) and initial_res.get("status") == "ok":
+        pipe_res = await run_expert_tour_pipeline(
+            mcp_client=mcp_http_client_singleton,
+            url=url,
+            api_token=api_token,
+            extra_headers=extra_headers,
+            timeout_s=timeout_s,
+            clean_args=args,
+            initial_res=initial_res,
+            user_query=query,
+            options=options,
+            big_model_pool=big_model_pool_singleton,
+            on_progress=on_progress,
+        )
+        if pipe_res and pipe_res.get("card_html"):
+            card_html = pipe_res["card_html"]
+
+    if not card_html:
+        raw_json = json.dumps(_extract_mcp_json(initial_res), ensure_ascii=False)
+        card_prompt = (
+            f"Ты опытный персональный турагент. Запрос пользователя: {query}\n"
+            f"Инструмент: `{tool_name}`, параметры: {json.dumps(args, ensure_ascii=False)}\n\n"
+            f"Сформируй компактную, красивую карточку строго в формате **Telegram HTML**:\n"
+            f"1. Разрешены ТОЛЬКО теги: <b>, <i>, <a href=\"URL\">, <code>. НЕ используй Markdown. Символ & экранируй как &amp;.\n"
+            f"2. Все цены пиши СТРОГО ЦИФРАМИ (например: <b>61 215 ₽</b>).\n"
+            f"3. Выбери 4–6 лучших вариантов со ссылками (если URL есть в данных).\n"
+            f"4. Заголовок: ✈️ <b>Подборка: {query}</b>\n"
+            f"5. В конце: 💡 <b>Сводка:</b> 1–2 предложения.\n\n"
+            f"ДАННЫЕ:\n{raw_json[:120000]}"
+        )
+        big_res = await big_model_pool_singleton.run_text_task(card_prompt, options)
+        if big_res.get("success") and (big_res.get("text") or "").strip():
+            card_html = big_res["text"].strip()
+            if card_html.startswith("```"):
+                card_html = card_html.split("\n", 1)[-1]
+                if card_html.endswith("```"):
+                    card_html = card_html[:-3].strip()
+
+    if not card_html:
+        return {"status": "error", "error": "Не удалось сформировать подборку путешествий."}
+
+    plain_summary = _re.sub(r"<[^>]+>", "", card_html)
+    tg_target = mac[3:] if mac.startswith("tg_") and len(mac) > 3 else "family"
+    tg_sent = False
+    tg_dest_label = "этот Telegram-чат" if mac.startswith("tg_") else "общий семейный Telegram-чат"
+
+    card_kb = None
+    try:
+        try:
+            from .tg_actions import action_manager
+        except ImportError:
+            from tg_actions import action_manager
+        card_kb = action_manager.build_keyboard(
+            [[
+                {
+                    "text": "🔔 Следить за ценой",
+                    "action_type": "watch_price",
+                    "payload": {"query": query, "is_cian": False, "summary": plain_summary[:500]},
+                },
+                {
+                    "text": "📌 В память",
+                    "action_type": "save_memory",
+                    "payload": {"title": query[:100], "content": plain_summary[:600]},
+                },
+            ]],
+            owner_user_id=speaker or "family",
+            chat_id=tg_target,
+            db=db,
+        )
+    except Exception:
+        pass
+
+    try:
+        try:
+            from .plugins.telegram_bot import TelegramBotPlugin
+        except ImportError:
+            from plugins.telegram_bot import TelegramBotPlugin
+        tg_prov = db.get_provider("builtin.telegram_bot", mask_secrets=False)
+        if tg_prov and tg_prov.get("enabled"):
+            tg_res = await TelegramBotPlugin.send_message(
+                db=db,
+                provider=tg_prov,
+                ha_api=ha_api,
+                target=tg_target,
+                text=card_html,
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+                reply_markup=card_kb,
+            )
+            tg_sent = tg_res.get("status") == "ok"
+    except Exception as tg_ex:
+        logger.warning(f"[TRAVEL-AGENT] Telegram send failed: {tg_ex}")
+
+    try:
+        db.save_rich_result(
+            kind="travel",
+            topic=query[:120],
+            query=query,
+            html_text=card_html,
+            plain_text=plain_summary,
+            device_mac=mac,
+        )
+    except Exception:
+        pass
+
+    return {
+        "status": "ok",
+        "sent_to_telegram": tg_sent,
+        "card_sent_in_same_chat": bool(tg_sent and mac.startswith("tg_")),
+        "telegram_target": tg_dest_label,
+        "summary": plain_summary[:1000],
+        "instruction": (
+            f"Подробная карточка с проверенными рейсами, ценами цифрами и кликабельными ссылками УЖЕ отправлена в {tg_dest_label}. "
+            "НЕ перечисляй весь список и НЕ читай ссылки. Кратко (1–2 предложения) назови лучший вариант и главную цену."
+            if tg_sent
+            else "Кратко озвучь лучшие варианты и цены из summary."
+        ),
+    }

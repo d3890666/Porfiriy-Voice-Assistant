@@ -454,4 +454,33 @@ def build_all_tool_declarations(
             if getattr(d, "name", "") not in ("search_music_assistant", "play_music_assistant", "control_player", "set_volume")
         ]
 
+    # Wrap low-level mcp.travel tools behind the single 3-stage travel_search agent
+    _travel_raw = {
+        "search_tours", "get_cheapest_travelata_tours", "get_tour_details",
+        "search_hotels", "search_flights", "get_flight_price_calendar",
+        "search_train_tickets", "search_activities", "list_destinations",
+    }
+    if "search_tours" in declared_names:
+        base_decls = [d for d in base_decls if getattr(d, "name", "") not in _travel_raw]
+        base_decls.append(
+            _make_decl(
+                name="travel_search",
+                description=(
+                    "Expert travel planner & search for package tours, hotels, flights, trains, and excursions "
+                    "(uses history, exact dates, direct-flight priority, and sends a full card to Telegram). "
+                    "ALWAYS call this for ANY travel/tour/hotel/flight request or follow-up refinement — NEVER invent hotels or prices!"
+                ),
+                parameters=types.Schema(
+                    type=types.Type.OBJECT,
+                    properties={
+                        "query": types.Schema(
+                            type=types.Type.STRING,
+                            description="User's travel request in plain Russian (e.g. 'найди лучший 5* тур в Хургаду из Москвы на 6 ночей до 170000 руб').",
+                        ),
+                    },
+                    required=["query"],
+                ),
+            )
+        )
+
     return base_decls
