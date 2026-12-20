@@ -38,14 +38,14 @@ class ScenariosManager:
 
     def list_scenarios(self) -> List[Dict[str, Any]]:
         try:
-            data = self._get_db().kv_get(self.KV_KEY, [])
+            data = self._get_db().get_kv(self.KV_KEY, [])
             return [x for x in data if isinstance(x, dict)] if isinstance(data, list) else []
         except Exception as exc:
             logger.debug(f"[SCENARIOS] list failed: {exc}")
             return []
 
     def _save_all(self, items: List[Dict[str, Any]]) -> None:
-        self._get_db().kv_set(self.KV_KEY, items, sync_scope="local")
+        self._get_db().set_kv(self.KV_KEY, items, sync_scope="local")
 
     def save_scenario(
         self,
