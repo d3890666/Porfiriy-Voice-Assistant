@@ -946,3 +946,31 @@ class SystemClusterSchedulesRoutesMixin:
         if not snap:
             return web.json_response({"success": False, "error": f"Failed to capture {eid}"}, status=502)
         return web.Response(body=snap, headers={"Content-Type": "image/jpeg", "Cache-Control": "no-store"})
+
+    async def handle_get_scenarios(self, request):
+        from scenarios_manager import scenarios_manager_singleton
+        return web.json_response({"success": True, "scenarios": scenarios_manager_singleton.list_scenarios()})
+
+    async def handle_save_scenario(self, request):
+        from scenarios_manager import scenarios_manager_singleton
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"success": False, "error": "Invalid JSON"}, status=400)
+        try:
+            rec = scenarios_manager_singleton.save_scenario(
+                name=str(body.get("name") or ""),
+                triggers=body.get("triggers") if isinstance(body.get("triggers"), list) else [],
+                steps=body.get("steps") if isinstance(body.get("steps"), list) else [],
+                description=str(body.get("description") or ""),
+                scenario_id=str(body.get("id") or ""),
+            )
+            return web.json_response({"success": True, "scenario": rec})
+        except ValueError as ve:
+            return web.json_response({"success": False, "error": str(ve)}, status=400)
+
+    async def handle_delete_scenario(self, request):
+        from scenarios_manager import scenarios_manager_singleton
+        sid = request.match_info.get("scenario_id", "").strip()
+        ok = scenarios_manager_singleton.delete_scenario(sid)
+        return web.json_response({"success": ok, "deleted": ok}, status=200 if ok else 404)

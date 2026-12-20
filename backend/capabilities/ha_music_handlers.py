@@ -47,6 +47,34 @@ async def handle_ha_audio_music(call: ToolExecutionCall) -> Dict[str, Any]:
             return {"status": "ok", "domain": domain, "instructions": inst}
         return {"status": "error", "error": "Plugin registry unavailable"}
 
+    if name == "run_scenario":
+        from scenarios_manager import scenarios_manager_singleton
+        return await scenarios_manager_singleton.execute_scenario(
+            str(args.get("name") or ""),
+            self.ha_api,
+            turn_state=turn_state,
+            on_feedback=on_feedback,
+        )
+
+    if name == "manage_scenario":
+        from scenarios_manager import scenarios_manager_singleton
+        op = str(args.get("operation") or "list").strip().lower()
+        if op == "list":
+            return {"status": "ok", "scenarios": scenarios_manager_singleton.list_scenarios()}
+        if op == "delete":
+            ok = scenarios_manager_singleton.delete_scenario(str(args.get("name") or ""))
+            return {"status": "ok" if ok else "error", "deleted": ok}
+        try:
+            rec = scenarios_manager_singleton.save_scenario(
+                name=str(args.get("name") or ""),
+                triggers=list(args.get("triggers") or []),
+                steps=list(args.get("steps") or []),
+                description=str(args.get("description") or ""),
+            )
+            return {"status": "ok", "scenario": rec}
+        except ValueError as ve:
+            return {"status": "error", "error": str(ve)}
+
     if name == "media_control":
         from playback_watcher import playback_watcher_singleton
         return await playback_watcher_singleton.execute_media_control(

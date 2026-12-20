@@ -30,6 +30,7 @@ KV_SCOPE_REGISTRY: Dict[str, str] = {
     "homelab_watchdog_state": "local",
     "cluster_sync_cursors": "local",
     "intercom_active_watch": "local",
+    "scenarios_v1": "local",
 }
 
 KV_SCOPE_PREFIXES: Tuple[tuple, ...] = (

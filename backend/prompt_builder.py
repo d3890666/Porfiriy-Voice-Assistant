@@ -234,6 +234,13 @@ async def build_system_prompt(
                 logger.warning(f"Failed to fetch HA entities/actions for prompt: {e}")
 
         parts = [p for p in (prompt_base, anti_hallucination) if p]
+        try:
+            from scenarios_manager import scenarios_manager_singleton
+            sc_block = scenarios_manager_singleton.format_prompt_block()
+            if sc_block:
+                parts.append(sc_block)
+        except Exception:
+            pass
         if devices_text:
             parts.append(f"Available Home Assistant devices:\n{devices_text}")
         if data_actions_text:

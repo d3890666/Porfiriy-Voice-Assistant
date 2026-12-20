@@ -134,16 +134,24 @@ class MemoryPlugin(PorfiriyPlugin):
             "- Use `forget_memory` when asked to delete/forget stored information.",
         ]
         if playbooks:
-            pb_parts = []
+            inline_pbs = []
+            topic_pbs = []
             for p in playbooks:
                 pb_title = p.get("title") or f"#{p.get('id')}"
-                pb_tags = f": {p['tags']}" if p.get("tags") else ""
-                pb_parts.append(f"[{pb_title}{pb_tags}]")
-            pb_topics = "; ".join(pb_parts)
-            lines.append(
-                "- Playbooks / Device Instructions (IMPORTANT: call `recall_memory(query=..., kind='playbook')` BEFORE acting whenever the request matches a topic below):"
-            )
-            lines.append(f"  Topics: {pb_topics}")
+                pb_content = str(p.get("content") or "").strip().replace("\n", " ")
+                if pb_content and len(pb_content) <= 250:
+                    inline_pbs.append(f"  * {pb_title}: {pb_content}")
+                else:
+                    pb_tags = f": {p['tags']}" if p.get("tags") else ""
+                    topic_pbs.append(f"[{pb_title}{pb_tags}]")
+            if inline_pbs:
+                lines.append("- Active Short Playbooks / Rules (follow immediately when relevant):")
+                lines.extend(inline_pbs)
+            if topic_pbs:
+                lines.append(
+                    "- Detailed Playbooks / Device Instructions (IMPORTANT: call `recall_memory(query=..., kind='playbook')` BEFORE acting whenever the request matches a topic below):"
+                )
+                lines.append(f"  Topics: {'; '.join(topic_pbs)}")
         if active_lists:
             lines.append(f"- Active household lists: {', '.join(active_lists)}.")
         if pinned_only:

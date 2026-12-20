@@ -268,8 +268,61 @@ def build_all_tool_declarations(
         ),
     )
 
+    run_scenario_tool = _make_decl(
+        name="run_scenario",
+        description=(
+            "Execute a saved multi-step home scenario in 1 fast call (all turn_off steps first, then turn_on). "
+            "ALWAYS call this whenever the user's phrase matches any scenario in ACTIVE HOME SCENARIOS."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "name": types.Schema(
+                    type=types.Type.STRING,
+                    description="Scenario name or trigger phrase (e.g. 'Смотреть телевизор').",
+                ),
+            },
+            required=["name"],
+        ),
+    )
+
+    manage_scenario_tool = _make_decl(
+        name="manage_scenario",
+        description=(
+            "Create, update, list, or delete fast structured home scenarios (multi-step HA actions triggered by a phrase)."
+        ),
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "operation": types.Schema(type=types.Type.STRING, enum=["save", "delete", "list"]),
+                "name": types.Schema(type=types.Type.STRING, description="Scenario name (required for save/delete)."),
+                "triggers": types.Schema(
+                    type=types.Type.ARRAY,
+                    items=types.Schema(type=types.Type.STRING),
+                    description="Trigger phrases in Russian (for save).",
+                ),
+                "description": types.Schema(type=types.Type.STRING, description="Short Russian summary of what the scenario does."),
+                "steps": types.Schema(
+                    type=types.Type.ARRAY,
+                    items=types.Schema(
+                        type=types.Type.OBJECT,
+                        properties={
+                            "domain": types.Schema(type=types.Type.STRING),
+                            "service": types.Schema(type=types.Type.STRING),
+                            "entity_id": types.Schema(type=types.Type.STRING),
+                        },
+                        required=["domain", "service"],
+                    ),
+                    description="Ordered HA service steps (for save).",
+                ),
+            },
+            required=["operation"],
+        ),
+    )
+
     base_decls = [
         ha_tool, get_state_tool, search_music_tool, play_music_tool, media_control_tool,
+        run_scenario_tool, manage_scenario_tool,
         schedule_create_tool, schedule_list_tool, schedule_manage_tool, bus_watch_tool,
         set_assistant_audio_tool,
     ]
