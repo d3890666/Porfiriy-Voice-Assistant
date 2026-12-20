@@ -329,10 +329,17 @@ async def handle_search_bigmodel_dialogue(call: ToolExecutionCall) -> Dict[str, 
             except Exception:
                 pass
         from travel_pipeline import run_travel_agent
+        _db = getattr(self, "db", None)
+        if _db is None:
+            try:
+                from db import db_singleton
+                _db = db_singleton
+            except Exception:
+                _db = None
         speaker = str(((turn_state or {}).get("speaker") or {}).get("user_id") or "")
         res = await run_travel_agent(
             query=q,
-            db=self.db,
+            db=_db,
             ha_api=self.ha_api,
             options=options,
             dev=dev,
