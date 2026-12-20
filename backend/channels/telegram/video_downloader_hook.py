@@ -21,10 +21,12 @@ logger = logging.getLogger("tg_gateway.video_hook")
 
 VIDEO_URL_RE = re.compile(
     r"https?://(?:www\.|m\.)?"
-    r"(?:instagram\.com/(?:reel|reels|p|tv)/[^\s]+|"
+    r"(?:instagram\.com/(?:reel|reels|p|tv|share)/[^\s]+|"
+    r"instagr\.am/[^\s]+|"
     r"(?:vm\.|vt\.)?tiktok\.com/[^\s]+|"
-    r"youtube\.com/shorts/[^\s]+|"
-    r"vk\.com/clip[^\s]+)",
+    r"youtube\.com/(?:shorts/|live/|embed/|watch\?)[^\s]+|"
+    r"youtu\.be/[^\s]+|"
+    r"vk\.(?:com|ru)/(?:clip|video)[^\s]+)",
     re.IGNORECASE,
 )
 
@@ -32,10 +34,29 @@ MAX_TG_VIDEO_BYTES = 49 * 1024 * 1024  # Telegram Bot API limit is 50 MB
 
 
 def extract_supported_video_url(text: str) -> Optional[str]:
-    if not text or len(text) > 300:
+    if not text or len(text) > 500:
         return None
     m = VIDEO_URL_RE.search(text.strip())
     return m.group(0).rstrip(".,);!?>") if m else None
+
+
+async def _resolve_share_redirect(video_url: str) -> str:
+    low = (video_url or "").lower()
+    if "instagram.com/share/" not in low and "instagr.am/" not in low:
+        return video_url
+    try:
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+        }
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8)) as sess:
+            async with sess.get(video_url, allow_redirects=True, headers=headers) as resp:
+                final_url = str(resp.url)
+                if "instagram.com/" in final_url.lower() and "/share/" not in final_url.lower():
+                    logger.info(f"[TG-VIDEO] Resolved share link -> {final_url}")
+                    return final_url
+    except Exception as exc:
+        logger.debug(f"[TG-VIDEO] Share redirect resolve skipped: {exc}")
+    return video_url
 
 
 def is_video_download_request(ctx: TelegramHookContext) -> bool:
@@ -74,36 +95,45 @@ async def download_video_via_ytdlp(video_url: str, out_dir: str, timeout_s: floa
     if not shutil.which("yt-dlp"):
         return None, "yt-dlp не установлен в окружении аддона."
 
+    video_url = await _resolve_share_redirect(video_url)
     out_tpl = os.path.join(out_dir, "video.%(ext)s")
-    cmd = [
-        "yt-dlp",
-        "--no-playlist",
-        "--no-warnings",
-        "--max-filesize",
-        "49M",
-        "-f",
-        "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b",
-        "--merge-output-format",
-        "mp4",
-        "-o",
-        out_tpl,
-        video_url,
+    formats = [
+        "bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/bv*[height<=480][ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b",
+        "b[height<=480][ext=mp4]/b[ext=mp4]/b",
     ]
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        _, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
-        if proc.returncode != 0:
+    last_err = ""
+    for fmt in formats:
+        cmd = [
+            "yt-dlp",
+            "--no-playlist",
+            "--no-warnings",
+            "--max-filesize",
+            "49M",
+            "-f",
+            fmt,
+            "--merge-output-format",
+            "mp4",
+            "-o",
+            out_tpl,
+            video_url,
+        ]
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            _, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
+            if proc.returncode == 0:
+                break
             err = (stderr or b"").decode("utf-8", errors="replace").strip().splitlines()
-            short_err = err[-1][:220] if err else f"exit code {proc.returncode}"
-            return None, f"Не удалось скачать видео: {short_err}"
-    except asyncio.TimeoutError:
-        return None, "Превышено время скачивания видео (90с)."
-    except Exception as exc:
-        return None, f"Ошибка запуска yt-dlp: {exc}"
+            last_err = err[-1][:220] if err else f"exit code {proc.returncode}"
+        except asyncio.TimeoutError:
+            return None, "Превышено время скачивания видео (90с)."
+        except Exception as exc:
+            return None, f"Ошибка запуска yt-dlp: {exc}"
+    else:
+        return None, f"Не удалось скачать видео: {last_err}"
 
     for fn in sorted(os.listdir(out_dir)):
         fp = os.path.join(out_dir, fn)
