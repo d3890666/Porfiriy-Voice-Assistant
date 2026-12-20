@@ -354,6 +354,41 @@ async def handle_search_bigmodel_dialogue(call: ToolExecutionCall) -> Dict[str, 
             await on_feedback("success" if (isinstance(res, dict) and res.get("status") == "ok") else "error", True)
         return res
 
+    if name == "shop_search":
+        q = str(args.get("query") or user_query or "").strip()
+        if not q:
+            return {"status": "error", "error": "Пустой запрос для поиска товара."}
+        if on_progress:
+            try:
+                await on_progress("🛒 Запускаю умный поиск по маркетплейсам...")
+            except Exception:
+                pass
+        from shop_pipeline import run_shop_agent
+        _db = getattr(self, "db", None)
+        if _db is None:
+            try:
+                from db import db_singleton
+                _db = db_singleton
+            except Exception:
+                _db = None
+        speaker = str(((turn_state or {}).get("speaker") or {}).get("user_id") or "")
+        res = await run_shop_agent(
+            query=q,
+            db=_db,
+            ha_api=self.ha_api,
+            options=options,
+            dev=dev,
+            speaker=speaker,
+            on_progress=on_progress,
+        )
+        if turn_state is not None:
+            turn_state["tool_executed"] = True
+            if isinstance(res, dict) and res.get("card_sent_in_same_chat"):
+                turn_state["card_sent_in_same_chat"] = True
+        if on_feedback:
+            await on_feedback("success" if (isinstance(res, dict) and res.get("status") == "ok") else "error", True)
+        return res
+
     if name == "ask_big_model":
         try:
             from big_models import big_model_pool_singleton

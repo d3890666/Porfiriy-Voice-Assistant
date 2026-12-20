@@ -483,4 +483,38 @@ def build_all_tool_declarations(
             )
         )
 
+    # Wrap low-level mcp.marketplaces product tools behind the single 3-stage shop_search agent (keep cian_search/cian_card)
+    if "compare_prices" in declared_names:
+        _shop_keep = {"cian_search", "cian_card"}
+        _shop_raw_prefixes = (
+            "wb_", "ozon_", "yandex_search", "yandex_card", "detmir_",
+            "avito_", "taobao_", "megamarket_", "lamoda_", "dns_",
+            "citilink_", "aliexpress_", "marketplace_", "compare_",
+        )
+        base_decls = [
+            d for d in base_decls
+            if getattr(d, "name", "") in _shop_keep
+            or not str(getattr(d, "name", "")).startswith(_shop_raw_prefixes)
+        ]
+        base_decls.append(
+            _make_decl(
+                name="shop_search",
+                description=(
+                    "Smart marketplace search & price comparison across Ozon, Wildberries, Yandex Market, DNS, Citilink, Lamoda, Avito "
+                    "(uses history, Ozon priority when <10% diff, card/wallet prices, optional reviews check, sends up to 5 best items to Telegram). "
+                    "ALWAYS call this for ANY product/price/shopping request or follow-up ('покажи ещё варианты')."
+                ),
+                parameters=types.Schema(
+                    type=types.Type.OBJECT,
+                    properties={
+                        "query": types.Schema(
+                            type=types.Type.STRING,
+                            description="User's product search request in plain Russian (e.g. 'найди хорошие наушники Sony WH-1000XM5').",
+                        ),
+                    },
+                    required=["query"],
+                ),
+            )
+        )
+
     return base_decls

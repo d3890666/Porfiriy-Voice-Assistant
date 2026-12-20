@@ -1,0 +1,344 @@
+"""3-stage smart marketplace search pipeline (`shop_search`) on top of `mcp.marketplaces`.
+
+Flow:
+1. Stage 1 — Lightweight JSON Planner (1 fast flash-lite call): cleans query, selects
+   relevant sources (never taobao/megamarket/aliexpress), chooses `quick` vs `deep` mode,
+   and sets `max_items` (default 5; higher only when user explicitly asks for more).
+2. Stage 2 — Python Worker (0 LLM calls, gentle on home IP): executes 1 `compare_prices`
+   call (`in_stock_only=True`, `per_source_limit=8`). In `deep` mode, gently pulls reviews
+   for at most 2 top candidates (`Semaphore(2)`).
+3. Stage 3 — Expert Aggregator (1 BigModelPool call): filters junk/accessories, applies
+   **Ozon priority (<10% price difference)**, prefers card/wallet prices (Ozon Карта,
+   WB Кошелёк, Яндекс Пэй), sends a crisp Telegram HTML card with `🔔 Следить за ценой`
+   & `📌 В память` buttons, and returns a concise summary for voice reply.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re as _re
+from typing import Any, Awaitable, Callable, Dict, List, Optional
+
+from travel_pipeline import _extract_mcp_json, _pick_light_model
+
+logger = logging.getLogger("shop_pipeline")
+
+_BANNED_SOURCES = {"taobao", "megamarket", "aliexpress"}
+_DEFAULT_SOURCES = ["ozon", "wildberries", "yandex_market"]
+
+
+def _sanitize_sources(raw_sources: Any) -> List[str]:
+    if not isinstance(raw_sources, list):
+        return list(_DEFAULT_SOURCES)
+    cleaned: List[str] = []
+    for s in raw_sources:
+        name = str(s or "").strip().lower()
+        if not name or name in _BANNED_SOURCES or name in cleaned:
+            continue
+        cleaned.append(name)
+    return cleaned or list(_DEFAULT_SOURCES)
+
+
+def _extract_candidate_review_calls(parsed: Dict[str, Any]) -> List[tuple]:
+    """Extract up to 2 gentle review/card lookup tuples (tool_name, args, label) from compare_prices."""
+    calls: List[tuple] = []
+    candidates: List[Dict[str, Any]] = []
+    for key in ("items", "offers", "results", "products"):
+        val = parsed.get(key)
+        if isinstance(val, list):
+            candidates.extend([x for x in val if isinstance(x, dict)])
+    if not candidates and isinstance(parsed.get("sources"), dict):
+        for src_items in parsed["sources"].values():
+            if isinstance(src_items, list):
+                candidates.extend([x for x in src_items if isinstance(x, dict)])
+
+    seen = set()
+    for item in candidates:
+        if len(calls) >= 2:
+            break
+        src = str(item.get("source") or item.get("marketplace") or "").strip().lower()
+        title = str(item.get("title") or item.get("name") or "").strip()[:60]
+        if "ozon" in src:
+            sku = str(item.get("sku") or item.get("url") or item.get("product_id") or "").strip()
+            if sku and ("ozon", sku) not in seen:
+                seen.add(("ozon", sku))
+                calls.append(("ozon_reviews", {"sku_or_path": sku, "limit": 5}, f"Ozon: {title}"))
+        elif "wb" in src or "wildberries" in src:
+            imt = item.get("imt_id") or item.get("root")
+            if imt and ("wb", str(imt)) not in seen:
+                seen.add(("wb", str(imt)))
+                calls.append(("wb_reviews", {"imt_id": imt, "limit": 5}, f"WB: {title}"))
+        elif "yandex" in src:
+            pid = str(item.get("product_id") or item.get("id") or "").strip()
+            if pid and ("yandex", pid) not in seen:
+                seen.add(("yandex", pid))
+                calls.append(("yandex_card", {"product_id": pid, "include_reviews": True}, f"Я.Маркет: {title}"))
+    return calls
+
+
+async def run_shop_agent(
+    *,
+    query: str,
+    db: Any,
+    ha_api: Any,
+    options: Dict[str, Any],
+    dev: Optional[Dict[str, Any]] = None,
+    speaker: str = "",
+    on_progress: Optional[Callable[[str], Awaitable[None]]] = None,
+) -> Dict[str, Any]:
+    """3-stage marketplace search agent."""
+    try:
+        from .mcp_client import mcp_http_client_singleton
+        from .big_models import big_model_pool_singleton
+    except ImportError:
+        from mcp_client import mcp_http_client_singleton
+        from big_models import big_model_pool_singleton
+
+    prov = db.get_provider("mcp.marketplaces", mask_secrets=False) if db else None
+    if not prov or not prov.get("enabled"):
+        return {"status": "error", "error": "Провайдер mcp.marketplaces не подключён или выключен."}
+    cfg = prov.get("config") or {}
+    url = str(cfg.get("url") or "").strip()
+    api_token = str(cfg.get("api_token") or "").strip()
+    extra_headers = cfg.get("headers") if isinstance(cfg.get("headers"), dict) else None
+    timeout_s = float(cfg.get("timeout_s") or 45.0)
+    if not url:
+        return {"status": "error", "error": "Не указан URL для mcp.marketplaces."}
+
+    mac = str((dev or {}).get("mac") or "").strip()
+    channel = "telegram" if mac.startswith("tg_") else "station"
+    scope_id = mac[3:] if mac.startswith("tg_") and len(mac) > 3 else mac
+    hist_lines: List[str] = []
+    if db and scope_id:
+        try:
+            hist = db.get_recent_dialogue(channel=channel, scope_id=scope_id, limit=6, ttl_seconds=3600)
+            for h in hist:
+                role = "Пользователь" if h.get("role") == "user" else "Ассистент"
+                txt = str(h.get("text") or "").strip()
+                if txt:
+                    hist_lines.append(f"{role}: {txt[:600]}")
+        except Exception:
+            pass
+    hist_text = "\n".join(hist_lines) if hist_lines else "(история пуста)"
+
+    if on_progress:
+        try:
+            await on_progress("🛒 Подбираю площадки и ищу лучшие цены...")
+        except Exception:
+            pass
+
+    # Stage 1: Lightweight JSON Planner (1 fast flash-lite call)
+    planner_prompt = (
+        f"Ты планировщик поиска товаров на российских маркетплейсах.\n"
+        f"История диалога:\n{hist_text}\n\n"
+        f"Текущий запрос пользователя: {query}\n\n"
+        f"ПРАВИЛА:\n"
+        f"1. `query`: очищенное название товара без разговорного мусора (для техники/брендов — латиницей, например 'Sony WH-1000XM5').\n"
+        f"2. `sources`:\n"
+        f"   - По умолчанию (еда, быт, повседневное): [\"ozon\", \"wildberries\", \"yandex_market\"]\n"
+        f"   - Техника/электроника: добавь \"dns\", \"citilink\"\n"
+        f"   - Одежда/обувь: добавь \"lamoda\"\n"
+        f"   - Б/у, редкое или явно Авито: добавь \"avito\"\n"
+        f"   - Детские товары/игрушки: добавь \"detmir\"\n"
+        f"   - НИКОГДА не добавляй taobao, megamarket, aliexpress.\n"
+        f"3. `mode`: \"deep\" ТОЛЬКО для дорогой/сложной техники или если пользователь явно просил отзывы/проверку; иначе \"quick\".\n"
+        f"4. `max_items`: 5 (увеличивай до 8–10 только если пользователь сам попросил «покажи больше вариантов»).\n\n"
+        f"Верни СТРОГО валидный JSON без markdown:\n"
+        f"{{\"query\": \"...\", \"sources\": [\"ozon\", \"wildberries\", \"yandex_market\"], \"mode\": \"quick\", \"max_items\": 5}}"
+    )
+
+    plan_res = await big_model_pool_singleton.run_text_task(
+        planner_prompt,
+        options,
+        preferred_model=_pick_light_model(options),
+    )
+    clean_query = query
+    sources = list(_DEFAULT_SOURCES)
+    mode = "quick"
+    max_items = 5
+
+    if plan_res.get("success") and (plan_res.get("text") or "").strip():
+        raw_p = plan_res["text"].strip()
+        if raw_p.startswith("```"):
+            raw_p = raw_p.split("\n", 1)[-1]
+            if raw_p.endswith("```"):
+                raw_p = raw_p[:-3].strip()
+        try:
+            plan = json.loads(raw_p)
+        except Exception:
+            m = _re.search(r"\{.*\}", raw_p, _re.S)
+            plan = json.loads(m.group(0)) if m else {}
+        if isinstance(plan, dict):
+            clean_query = str(plan.get("query") or query).strip() or query
+            sources = _sanitize_sources(plan.get("sources"))
+            mode = "deep" if str(plan.get("mode") or "").lower() == "deep" else "quick"
+            try:
+                max_items = max(1, min(12, int(plan.get("max_items") or 5)))
+            except (TypeError, ValueError):
+                max_items = 5
+
+    logger.info(f"[SHOP-AGENT] Planned query='{clean_query}' sources={sources} mode={mode} max_items={max_items}")
+
+    # Stage 2: Python Worker (1 compare_prices call; gentle reviews in deep mode)
+    cmp_res = await mcp_http_client_singleton.call_tool(
+        url,
+        "compare_prices",
+        {
+            "query": clean_query,
+            "sources": sources,
+            "per_source_limit": 8,
+            "in_stock_only": True,
+        },
+        api_token=api_token,
+        timeout_s=timeout_s,
+        extra_headers=extra_headers,
+    )
+    parsed = _extract_mcp_json(cmp_res)
+    raw_json = json.dumps(parsed, ensure_ascii=False)
+
+    reviews_section = ""
+    if mode == "deep" and isinstance(cmp_res, dict) and cmp_res.get("status") == "ok":
+        rev_calls = _extract_candidate_review_calls(parsed)
+        if rev_calls:
+            if on_progress:
+                try:
+                    await on_progress("🔎 Проверяю отзывы по лидерам подборки...")
+                except Exception:
+                    pass
+            sem = asyncio.Semaphore(2)
+
+            async def _run_rev(t_name: str, t_args: Dict[str, Any], label: str) -> str:
+                async with sem:
+                    try:
+                        r = await asyncio.wait_for(
+                            mcp_http_client_singleton.call_tool(
+                                url, t_name, t_args,
+                                api_token=api_token, timeout_s=12.0, extra_headers=extra_headers,
+                            ),
+                            timeout=13.0,
+                        )
+                        txt = json.dumps(_extract_mcp_json(r), ensure_ascii=False)
+                        return f"### {label}\n{txt[:4000]}"
+                    except Exception:
+                        return ""
+
+            rev_parts = await asyncio.gather(*[_run_rev(tn, ta, lb) for tn, ta, lb in rev_calls])
+            joined = "\n\n".join(p for p in rev_parts if p)
+            if joined:
+                reviews_section = f"\n\nОТЗЫВЫ ПО ЛИДЕРАМ:\n{joined}\n"
+
+    # Stage 3: Expert Aggregator (1 BigModelPool call)
+    card_prompt = (
+        f"Исходный запрос пользователя: {query}\n"
+        f"Поисковый запрос: {clean_query} | Площадки: {', '.join(sources)}\n\n"
+        f"Сформируй компактную, красивую карточку для Telegram строго в формате **Telegram HTML**.\n"
+        f"ПРАВИЛА:\n"
+        f"1. Разрешены ТОЛЬКО теги: <b>, <i>, <a href=\"URL\">, <code>. НЕ используй Markdown (**, ##, []()), <ul>/<li>, <br>. Символ & экранируй как &amp;.\n"
+        f"2. Все цены пиши СТРОГО ЦИФРАМИ (например: <b>1 490 ₽</b>), никогда прописью.\n"
+        f"3. У пользователя есть <b>Ozon Карта</b>, <b>WB Кошелёк</b> и <b>Яндекс Пэй</b> — приоритетно указывай цену по карте/кошельку (подписывай в скобках).\n"
+        f"4. <b>ПРИОРИТЕТ OZON (&lt;10%):</b> если сопоставимый товар на Ozon стоит <b>меньше чем на 10% дороже</b> самого дешёвого варианта (например, WB 1 000 ₽, Ozon 1 080 ₽) — СТАВЬ OZON НА 1-е МЕСТО и добавь пометку <i>(🏆 приоритет Ozon)</i>. Если разница <b>10% и больше</b> — побеждает более выгодная цена.\n"
+        f"5. Выбери до <b>{max_items} лучших</b> релевантных предложений (строго отсеивай чехлы/кабели/расходники/мусор). Формат каждой строки:\n"
+        f"   1. <a href=\"URL\">Короткое название</a> — <b>ЦЕНА ₽</b> (площадка, карта/кошелёк, рейтинг/доставка если есть)\n"
+        f"   Если URL нет — пиши название без тега <a>.\n"
+        f"6. Если ниже есть блок отзывов — добавь 1 короткую строку плюсов/подвохов для лидера.\n"
+        f"7. В начале заголовок: 🛒 <b>Подборка: {query}</b>\n"
+        f"8. В конце: 💡 <b>Рекомендация:</b> 1–2 предложения, что лучше взять и почему.\n\n"
+        f"ДАННЫЕ:\n{raw_json[:120000]}{reviews_section}"
+    )
+
+    big_res = await big_model_pool_singleton.run_text_task(card_prompt, options)
+    if not (big_res.get("success") and (big_res.get("text") or "").strip()):
+        return {"status": "error", "error": "Не удалось сформировать подборку товаров."}
+
+    card_html = big_res["text"].strip()
+    if card_html.startswith("```"):
+        card_html = card_html.split("\n", 1)[-1]
+        if card_html.endswith("```"):
+            card_html = card_html[:-3].strip()
+
+    plain_summary = _re.sub(r"<[^>]+>", "", card_html)
+    tg_target = mac[3:] if mac.startswith("tg_") and len(mac) > 3 else "family"
+    tg_sent = False
+    tg_dest_label = "этот Telegram-чат" if mac.startswith("tg_") else "общий семейный Telegram-чат"
+
+    card_kb = None
+    try:
+        try:
+            from .tg_actions import action_manager
+        except ImportError:
+            from tg_actions import action_manager
+        card_kb = action_manager.build_keyboard(
+            [[
+                {
+                    "text": "🔔 Следить за ценой",
+                    "action_type": "watch_price",
+                    "payload": {
+                        "query": clean_query,
+                        "is_cian": False,
+                        "is_shop": True,
+                        "summary": plain_summary[:500],
+                    },
+                },
+                {
+                    "text": "📌 В память",
+                    "action_type": "save_memory",
+                    "payload": {
+                        "title": clean_query[:100],
+                        "content": plain_summary[:600],
+                    },
+                },
+            ]],
+            owner_user_id=speaker or "family",
+            chat_id=tg_target,
+            db=db,
+        )
+    except Exception:
+        pass
+
+    try:
+        try:
+            from .plugins.telegram_bot import TelegramBotPlugin
+        except ImportError:
+            from plugins.telegram_bot import TelegramBotPlugin
+        tg_prov = db.get_provider("builtin.telegram_bot", mask_secrets=False)
+        if tg_prov and tg_prov.get("enabled"):
+            tg_res = await TelegramBotPlugin.send_message(
+                db=db,
+                provider=tg_prov,
+                ha_api=ha_api,
+                target=tg_target,
+                text=card_html,
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+                reply_markup=card_kb,
+            )
+            tg_sent = tg_res.get("status") == "ok"
+    except Exception as tg_ex:
+        logger.warning(f"[SHOP-AGENT] Telegram send failed: {tg_ex}")
+
+    try:
+        db.save_rich_result(
+            kind="marketplace",
+            topic=clean_query[:120],
+            query=query,
+            html_text=card_html,
+            plain_text=plain_summary,
+            device_mac=mac,
+        )
+    except Exception:
+        pass
+
+    return {
+        "status": "ok",
+        "sent_to_telegram": tg_sent,
+        "card_sent_in_same_chat": bool(tg_sent and mac.startswith("tg_")),
+        "telegram_target": tg_dest_label,
+        "summary": plain_summary[:1000],
+        "instruction": (
+            f"Подробная карточка с ценами цифрами и кликабельными ссылками УЖЕ отправлена в {tg_dest_label}. "
+            "НЕ перечисляй весь список и НЕ читай ссылки. Кратко (1–2 предложения) назови лучший вариант и главную цену."
+            if tg_sent
+            else "Кратко озвучь лучшие варианты и цены из summary."
+        ),
+    }
