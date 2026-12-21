@@ -2,7 +2,8 @@
 
 Flow:
 1. Stage 1 — Lightweight JSON Planner (1 fast flash-lite call): cleans query, selects
-   relevant sources (never taobao/megamarket/aliexpress), chooses `quick` vs `deep` mode,
+   relevant sources (`aliexpress`/`taobao`/`megamarket` excluded by default, allowed when
+   explicitly requested), chooses `quick` vs `deep` mode,
    and sets `max_items` (default 5; higher only when user explicitly asks for more).
 2. Stage 2 — Python Worker (0 LLM calls, gentle on home IP): executes 1 `compare_prices`
    call (`in_stock_only=True`, `per_source_limit=8`). In `deep` mode, gently pulls reviews
@@ -24,7 +25,10 @@ from travel_pipeline import _extract_mcp_json, _pick_light_model
 
 logger = logging.getLogger("shop_pipeline")
 
-_BANNED_SOURCES = {"taobao", "megamarket", "aliexpress"}
+_ALLOWED_SOURCES = {
+    "ozon", "wildberries", "yandex_market", "dns", "citilink",
+    "lamoda", "avito", "detmir", "aliexpress", "taobao", "megamarket",
+}
 _DEFAULT_SOURCES = ["ozon", "wildberries", "yandex_market"]
 
 
@@ -34,7 +38,7 @@ def _sanitize_sources(raw_sources: Any) -> List[str]:
     cleaned: List[str] = []
     for s in raw_sources:
         name = str(s or "").strip().lower()
-        if not name or name in _BANNED_SOURCES or name in cleaned:
+        if not name or name not in _ALLOWED_SOURCES or name in cleaned:
             continue
         cleaned.append(name)
     return cleaned or list(_DEFAULT_SOURCES)
@@ -141,7 +145,7 @@ async def run_shop_agent(
         f"   - Одежда/обувь: добавь \"lamoda\"\n"
         f"   - Б/у, редкое или явно Авито: добавь \"avito\"\n"
         f"   - Детские товары/игрушки: добавь \"detmir\"\n"
-        f"   - НИКОГДА не добавляй taobao, megamarket, aliexpress.\n"
+        f"   - \"aliexpress\", \"taobao\", \"megamarket\": НЕ добавляй по умолчанию, но ОБЯЗАТЕЛЬНО используй, если пользователь явно попросил (например «на алике / AliExpress», «на Таобао», «на Мегамаркете»). Если пользователь сказал «только на <площадке>» — верни в sources ТОЛЬКО эту площадку (например [\"aliexpress\"]).\n"
         f"3. `mode`: \"deep\" ТОЛЬКО для дорогой/сложной техники или если пользователь явно просил отзывы/проверку; иначе \"quick\".\n"
         f"4. `max_items`: 5 (увеличивай до 8–10 только если пользователь сам попросил «покажи больше вариантов»).\n\n"
         f"Верни СТРОГО валидный JSON без markdown:\n"
