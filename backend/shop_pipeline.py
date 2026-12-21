@@ -31,6 +31,59 @@ _ALLOWED_SOURCES = {
 }
 _DEFAULT_SOURCES = ["ozon", "wildberries", "yandex_market"]
 
+_SOURCE_ALIASES: Dict[str, tuple] = {
+    "aliexpress": ("aliexpress", "алиэкспресс", "алиекспресс", "алик", "алике", "алика", "ali"),
+    "ozon": ("ozon", "озон", "озоне", "озона"),
+    "wildberries": ("wildberries", "вайлдберриз", "валберис", "вб", "wb"),
+    "yandex_market": ("yandex_market", "яндекс маркет", "яндексмаркет", "ямаркет", "я.маркет", "я маркет"),
+    "avito": ("avito", "авито"),
+    "dns": ("dns", "днс"),
+    "citilink": ("citilink", "ситилинк"),
+    "lamoda": ("lamoda", "ламода", "ламоде"),
+    "detmir": ("detmir", "детский мир", "детмир"),
+    "taobao": ("taobao", "таобао"),
+    "megamarket": ("megamarket", "мегамаркет", "мегамаркете"),
+}
+
+
+def _match_sources_in_text(text: str) -> List[str]:
+    low = (text or "").lower()
+    matched: List[str] = []
+    for src, aliases in _SOURCE_ALIASES.items():
+        for al in aliases:
+            if _re.search(rf"(?<![a-zа-яё0-9]){_re.escape(al)}(?![a-zа-яё0-9])", low):
+                if src not in matched:
+                    matched.append(src)
+                break
+    return matched
+
+
+def _detect_explicit_only_sources(query: str) -> Optional[List[str]]:
+    low = (query or "").lower()
+    if not _re.search(r"(?<![a-zа-яё])(только|чисто|лишь|исключительно|only)(?![a-zа-яё])", low):
+        return None
+    matched = _match_sources_in_text(low)
+    return matched if matched else None
+
+
+def _detect_mentioned_extra_sources(query: str) -> List[str]:
+    matched = _match_sources_in_text(query)
+    return [s for s in matched if s in ("aliexpress", "taobao", "megamarket")]
+
+
+def _has_offers(parsed: Any) -> bool:
+    if not isinstance(parsed, dict):
+        return False
+    for key in ("items", "offers", "results", "products"):
+        val = parsed.get(key)
+        if isinstance(val, list) and len(val) > 0:
+            return True
+    if isinstance(parsed.get("sources"), dict):
+        for src_items in parsed["sources"].values():
+            if isinstance(src_items, list) and len(src_items) > 0:
+                return True
+    return False
+
 
 def _sanitize_sources(raw_sources: Any) -> List[str]:
     if not isinstance(raw_sources, list):
@@ -138,7 +191,7 @@ async def run_shop_agent(
         f"История диалога:\n{hist_text}\n\n"
         f"Текущий запрос пользователя: {query}\n\n"
         f"ПРАВИЛА:\n"
-        f"1. `query`: очищенное название товара без разговорного мусора (для техники/брендов — латиницей, например 'Sony WH-1000XM5').\n"
+        f"1. `query`: КОРОТКИЙ поисковый запрос из 3–5 ключевых слов без разговорного мусора и длинных характеристик (например 'Makita 18v циркулярная пила' или 'Sony WH-1000XM5'). НЕ включай в `query` пожелания вроде «бюджетное», «тормоз диска», «двигатель справа» — эти детали отбираются на этапе фильтрации карточек.\n"
         f"2. `sources`:\n"
         f"   - По умолчанию (еда, быт, повседневное): [\"ozon\", \"wildberries\", \"yandex_market\"]\n"
         f"   - Техника/электроника: добавь \"dns\", \"citilink\"\n"
@@ -182,7 +235,19 @@ async def run_shop_agent(
             except (TypeError, ValueError):
                 max_items = 5
 
-    logger.info(f"[SHOP-AGENT] Planned query='{clean_query}' sources={sources} mode={mode} max_items={max_items}")
+    only_sources = _detect_explicit_only_sources(query)
+    if only_sources:
+        sources = only_sources
+    else:
+        for extra_src in _detect_mentioned_extra_sources(query):
+            if extra_src not in sources:
+                sources.append(extra_src)
+
+    per_source_limit = 15 if len(sources) == 1 else 8
+    logger.info(
+        f"[SHOP-AGENT] Planned query='{clean_query}' sources={sources} "
+        f"per_source_limit={per_source_limit} mode={mode} max_items={max_items}"
+    )
 
     # Stage 2: Python Worker (1 compare_prices call; gentle reviews in deep mode)
     cmp_res = await mcp_http_client_singleton.call_tool(
@@ -191,7 +256,7 @@ async def run_shop_agent(
         {
             "query": clean_query,
             "sources": sources,
-            "per_source_limit": 8,
+            "per_source_limit": per_source_limit,
             "in_stock_only": True,
         },
         api_token=api_token,
@@ -199,6 +264,25 @@ async def run_shop_agent(
         extra_headers=extra_headers,
     )
     parsed = _extract_mcp_json(cmp_res)
+    if len(sources) == 1 and "aliexpress" in sources and not _has_offers(parsed):
+        words = clean_query.split()
+        if len(words) > 4:
+            short_q = " ".join(words[:4])
+            logger.info(f"[SHOP-AGENT] AliExpress returned empty for '{clean_query}', retrying with '{short_q}'")
+            cmp_res = await mcp_http_client_singleton.call_tool(
+                url,
+                "compare_prices",
+                {
+                    "query": short_q,
+                    "sources": sources,
+                    "per_source_limit": per_source_limit,
+                    "in_stock_only": True,
+                },
+                api_token=api_token,
+                timeout_s=timeout_s,
+                extra_headers=extra_headers,
+            )
+            parsed = _extract_mcp_json(cmp_res)
     raw_json = json.dumps(parsed, ensure_ascii=False)
 
     reviews_section = ""
@@ -233,6 +317,11 @@ async def run_shop_agent(
                 reviews_section = f"\n\nОТЗЫВЫ ПО ЛИДЕРАМ:\n{joined}\n"
 
     # Stage 3: Expert Aggregator (1 BigModelPool call)
+    ozon_rule = (
+        f"4. <b>ПРИОРИТЕТ OZON (&lt;10%):</b> если сопоставимый товар на Ozon стоит <b>меньше чем на 10% дороже</b> самого дешёвого варианта (например, WB 1 000 ₽, Ozon 1 080 ₽) — СТАВЬ OZON НА 1-е МЕСТО и добавь пометку <i>(🏆 приоритет Ozon)</i>. Если разница <b>10% и больше</b> — побеждает более выгодная цена.\n"
+        if "ozon" in sources
+        else "4. Оценивай найденные предложения строго по всем требованиям из исходного запроса (размер, особенности, бюджет). Если конкретный параметр не подтверждён в названии карточки — честно пометь это.\n"
+    )
     card_prompt = (
         f"Исходный запрос пользователя: {query}\n"
         f"Поисковый запрос: {clean_query} | Площадки: {', '.join(sources)}\n\n"
@@ -241,7 +330,7 @@ async def run_shop_agent(
         f"1. Разрешены ТОЛЬКО теги: <b>, <i>, <a href=\"URL\">, <code>. НЕ используй Markdown (**, ##, []()), <ul>/<li>, <br>. Символ & экранируй как &amp;.\n"
         f"2. Все цены пиши СТРОГО ЦИФРАМИ (например: <b>1 490 ₽</b>), никогда прописью.\n"
         f"3. У пользователя есть <b>Ozon Карта</b>, <b>WB Кошелёк</b> и <b>Яндекс Пэй</b> — приоритетно указывай цену по карте/кошельку (подписывай в скобках).\n"
-        f"4. <b>ПРИОРИТЕТ OZON (&lt;10%):</b> если сопоставимый товар на Ozon стоит <b>меньше чем на 10% дороже</b> самого дешёвого варианта (например, WB 1 000 ₽, Ozon 1 080 ₽) — СТАВЬ OZON НА 1-е МЕСТО и добавь пометку <i>(🏆 приоритет Ozon)</i>. Если разница <b>10% и больше</b> — побеждает более выгодная цена.\n"
+        f"{ozon_rule}"
         f"5. Выбери до <b>{max_items} лучших</b> релевантных предложений (строго отсеивай чехлы/кабели/расходники/мусор). Формат каждой строки:\n"
         f"   1. <a href=\"URL\">Короткое название</a> — <b>ЦЕНА ₽</b> (площадка, карта/кошелёк, рейтинг/доставка если есть)\n"
         f"   Если URL нет — пиши название без тега <a>.\n"
