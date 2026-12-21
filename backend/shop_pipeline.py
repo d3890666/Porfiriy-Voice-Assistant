@@ -66,6 +66,30 @@ def _detect_explicit_only_sources(query: str) -> Optional[List[str]]:
     return matched if matched else None
 
 
+def _strip_marketplace_mentions(text: str) -> str:
+    cleaned = str(text or "")
+    all_aliases = sorted(
+        (al for aliases in _SOURCE_ALIASES.values() for al in aliases),
+        key=len,
+        reverse=True,
+    )
+    for al in all_aliases:
+        cleaned = _re.sub(
+            rf"(?:\b(?:только|чисто|лишь|исключительно|на|в|с|from|on|only)\s+)*"
+            rf"(?<![a-zа-яё0-9]){_re.escape(al)}(?![a-zа-яё0-9])",
+            " ",
+            cleaned,
+            flags=_re.IGNORECASE,
+        )
+    return _re.sub(r"\s+", " ", cleaned).strip(" ,.;:-")
+
+
+def _fallback_clean_query(raw_query: str) -> str:
+    cleaned = _strip_marketplace_mentions(raw_query)
+    words = [w for w in cleaned.split() if w]
+    return " ".join(words[:6]) if words else str(raw_query or "").strip()
+
+
 def _detect_mentioned_extra_sources(query: str) -> List[str]:
     matched = _match_sources_in_text(query)
     return [s for s in matched if s in ("aliexpress", "taobao", "megamarket")]
@@ -167,6 +191,7 @@ async def run_shop_agent(
     channel = "telegram" if mac.startswith("tg_") else "station"
     scope_id = mac[3:] if mac.startswith("tg_") and len(mac) > 3 else mac
     hist_lines: List[str] = []
+    last_user_msg = ""
     if db and scope_id:
         try:
             hist = db.get_recent_dialogue(channel=channel, scope_id=scope_id, limit=6, ttl_seconds=3600)
@@ -175,6 +200,8 @@ async def run_shop_agent(
                 txt = str(h.get("text") or "").strip()
                 if txt:
                     hist_lines.append(f"{role}: {txt[:600]}")
+                    if h.get("role") == "user":
+                        last_user_msg = txt
         except Exception:
             pass
     hist_text = "\n".join(hist_lines) if hist_lines else "(история пуста)"
@@ -210,7 +237,7 @@ async def run_shop_agent(
         options,
         preferred_model=_pick_light_model(options),
     )
-    clean_query = query
+    clean_query = _fallback_clean_query(query)
     sources = list(_DEFAULT_SOURCES)
     mode = "quick"
     max_items = 5
@@ -227,7 +254,7 @@ async def run_shop_agent(
             m = _re.search(r"\{.*\}", raw_p, _re.S)
             plan = json.loads(m.group(0)) if m else {}
         if isinstance(plan, dict):
-            clean_query = str(plan.get("query") or query).strip() or query
+            clean_query = _strip_marketplace_mentions(str(plan.get("query") or "")) or _fallback_clean_query(query)
             sources = _sanitize_sources(plan.get("sources"))
             mode = "deep" if str(plan.get("mode") or "").lower() == "deep" else "quick"
             try:
@@ -235,11 +262,11 @@ async def run_shop_agent(
             except (TypeError, ValueError):
                 max_items = 5
 
-    only_sources = _detect_explicit_only_sources(query)
+    only_sources = _detect_explicit_only_sources(query) or _detect_explicit_only_sources(last_user_msg)
     if only_sources:
         sources = only_sources
     else:
-        for extra_src in _detect_mentioned_extra_sources(query):
+        for extra_src in _detect_mentioned_extra_sources(query) + _detect_mentioned_extra_sources(last_user_msg):
             if extra_src not in sources:
                 sources.append(extra_src)
 

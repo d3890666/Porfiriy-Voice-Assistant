@@ -135,6 +135,18 @@ class BigModelPool:
         self._persist_state()
         return {"removed": removed, "health": self.get_health_map()}
 
+    def _compute_ban_duration_s(self, error: str) -> float:
+        low = (error or "").lower()
+        if any(tok in low for tok in ("503", "unavailable", "high demand", "overloaded", "timeout", "timed out")):
+            return 120.0
+        if any(tok in low for tok in ("429", "resource_exhausted", "rate limit")):
+            if any(tok in low for tok in ("daily", "per day", "rpd")):
+                return float(self.BAN_DURATION_S)
+            return 75.0
+        if "empty response" in low:
+            return 300.0
+        return float(self.BAN_DURATION_S)
+
     def _record_health(
         self,
         model_id: str,
@@ -143,12 +155,14 @@ class BigModelPool:
         error: str = "",
         *,
         ban_on_error: bool = True,
-    ) -> None:
+    ) -> float:
         ban_until_iso = None
+        ban_sec = 0.0
         if ok:
             self._banned_until.pop(model_id, None)
         elif ban_on_error:
-            ban_ts = time.time() + self.BAN_DURATION_S
+            ban_sec = self._compute_ban_duration_s(error)
+            ban_ts = time.time() + ban_sec
             self._banned_until[model_id] = ban_ts
             ban_until_iso = datetime.datetime.fromtimestamp(
                 ban_ts, tz=datetime.timezone.utc
@@ -163,6 +177,7 @@ class BigModelPool:
             entry["banned_until"] = ban_until_iso
         self._health[model_id] = entry
         self._persist_state()
+        return ban_sec
 
     def get_api_keys(self, api_key_str: str) -> List[str]:
         keys = [k.strip() for k in (api_key_str or "").split(",") if k.strip()]
@@ -443,8 +458,9 @@ class BigModelPool:
                     # При фатальной ошибке модели или отказе на последнем ключе переходим к следующей модели
                     break
             dur = int((time.monotonic() - t0) * 1000)
-            self._record_health(mid, False, dur, model_err or last_err)
-            logger.warning(f"[BIG-POOL] Model '{mid}' banned for 4h due to failure: {model_err[:120]}")
+            ban_sec = self._record_health(mid, False, dur, model_err or last_err)
+            ban_lbl = f"{int(ban_sec)}s" if ban_sec < 3600 else f"{int(round(ban_sec / 3600))}h"
+            logger.warning(f"[BIG-POOL] Model '{mid}' banned for {ban_lbl} due to failure: {model_err[:120]}")
 
         return {
             "success": False,
