@@ -62,7 +62,7 @@ class MemoryRepoMixin:
         sync_scope: Optional[str] = None,
     ) -> Dict[str, Any]:
         clean_kind = (kind or "fact").strip().lower()
-        if clean_kind not in ("fact", "note", "list_item", "preference", "playbook"):
+        if clean_kind not in ("fact", "note", "list_item", "preference", "playbook", "recipe"):
             raise ValueError(f"Unsupported memory kind: {clean_kind}")
         resolved_scope = resolve_memory_sync_scope(clean_kind, sync_scope)
         clean_content = (content or "").strip()
@@ -122,7 +122,7 @@ class MemoryRepoMixin:
                         return res
 
                 # Обновление или дополнение записи с тем же title у того же владельца
-                if clean_kind in ("fact", "preference", "playbook", "note") and clean_title:
+                if clean_kind in ("fact", "preference", "playbook", "note", "recipe") and clean_title:
                     scope_filter = "AND COALESCE(origin_site, ?) = ?" if resolved_scope == "local" else ""
                     scope_params: Tuple[Any, ...] = (self.site_id, self.site_id) if resolved_scope == "local" else ()
                     existing = conn.execute(
@@ -149,7 +149,7 @@ class MemoryRepoMixin:
                             final_tags = ", ".join(merged_tags)
                         else:
                             final_tags = clean_tags if clean_tags else (existing["tags"] or "")
-                        final_pinned = int(bool(is_pinned)) if clean_kind != "playbook" else 0
+                        final_pinned = int(bool(is_pinned)) if clean_kind not in ("playbook", "recipe") else 0
                         conn.execute(
                             """
                             UPDATE memory_items
@@ -181,7 +181,7 @@ class MemoryRepoMixin:
                             res["appended"] = True
                         return res
 
-                final_insert_pinned = int(bool(is_pinned)) if clean_kind != "playbook" else 0
+                final_insert_pinned = int(bool(is_pinned)) if clean_kind not in ("playbook", "recipe") else 0
                 cur = conn.execute(
                     """
                     INSERT INTO memory_items(
@@ -397,15 +397,23 @@ class MemoryRepoMixin:
                 conn.close()
 
     def update_memory_item(self, item_id: int, **fields: Any) -> Optional[Dict[str, Any]]:
-        allowed = {"kind", "status", "is_pinned", "content", "title", "list_name", "owner_user_id", "priority", "tags", "expires_at"}
+        allowed = {"kind", "status", "is_pinned", "content", "title", "list_name", "owner_user_id", "priority", "tags", "expires_at", "sync_scope"}
         updates: List[str] = []
         params: List[Any] = []
+        has_explicit_scope = "sync_scope" in fields
         for k, v in fields.items():
             if k not in allowed:
                 continue
             if k == "kind":
                 v = str(v or "").strip().lower()
-                if v not in ("fact", "note", "list_item", "preference", "playbook"):
+                if v not in ("fact", "note", "list_item", "preference", "playbook", "recipe"):
+                    continue
+                if not has_explicit_scope:
+                    updates.append("sync_scope = ?")
+                    params.append(resolve_memory_sync_scope(v))
+            elif k == "sync_scope":
+                v = str(v or "").strip().lower()
+                if v not in ("shared", "local"):
                     continue
             elif k == "is_pinned":
                 v = int(bool(v))
@@ -565,7 +573,7 @@ class MemoryRepoMixin:
                 over_rows = conn.execute(
                     """
                     SELECT id FROM memory_items
-                    WHERE status = 'active' AND is_pinned = 0 AND kind != 'playbook'
+                    WHERE status = 'active' AND is_pinned = 0 AND kind NOT IN ('playbook', 'recipe')
                     ORDER BY priority DESC, COALESCE(last_accessed_at, updated_at) DESC
                     LIMIT -1 OFFSET ?
                     """,

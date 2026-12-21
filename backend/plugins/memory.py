@@ -36,8 +36,9 @@ class MemoryPlugin(PorfiriyPlugin):
             {
                 "name": "remember_info",
                 "description": (
-                    "Save or update a persistent playbook (device/scenario instruction), user note/idea, fact, or preference in unified memory "
+                    "Save or update a persistent playbook (device/scenario instruction), recipe (shared culinary recipe), user note/idea, fact, or preference in unified memory "
                     "(e.g. playbook: 'запомни инструкцию для домашней камеры...', 'дополни инструкцию...', "
+                    "recipe: 'сохрани рецепт...', "
                     "note: 'добавь в заметки доработку Порфирия...', "
                     "fact: 'запомни код от домофона 1234')."
                 ),
@@ -47,13 +48,13 @@ class MemoryPlugin(PorfiriyPlugin):
                         "content": {"type": "STRING", "description": "What to remember in clear Russian (step-by-step rule for playbooks, or text for notes/facts)."},
                         "kind": {
                             "type": "STRING",
-                            "description": "Type: 'playbook' (reusable device/scenario instructions & rules, e.g. camera presets, complex workflows), 'note' (permanent user notes/ideas), 'fact' (permanent facts/codes), or 'preference' (taste/habit).",
+                            "description": "Type: 'playbook' (reusable device/scenario instructions & rules, e.g. camera presets, complex workflows), 'recipe' (shared culinary recipes with ingredients & cooking times/temperatures; synced with Dacha), 'note' (permanent user notes/ideas), 'fact' (permanent facts/codes), or 'preference' (taste/habit).",
                         },
                         "title": {"type": "STRING", "description": "Short key/title for updating, appending, or indexing (REQUIRED for playbooks, e.g. 'Домашняя камера'; helpful for notes/facts)."},
                         "owner": {"type": "STRING", "description": "Owner user_id/name (e.g. 'denis', 'sveta') or 'family' for shared household info."},
                         "tags": {"type": "STRING", "description": "Comma-separated keywords/triggers (e.g. 'камера, гостиная, спальня, кормушка, tapo, пресет')."},
                         "append": {"type": "BOOLEAN", "description": "Set true to append new lines to an existing playbook/note with the same title instead of overwriting it."},
-                        "is_pinned": {"type": "BOOLEAN", "description": "Set true for critical permanent facts (codes, allergies, Wi-Fi, addresses) that should stay in system prompt. Keep false for playbooks."},
+                        "is_pinned": {"type": "BOOLEAN", "description": "Set true for critical permanent facts (codes, allergies, Wi-Fi, addresses) that should stay in system prompt. Keep false for playbooks and recipes."},
                         "ttl_days": {"type": "INTEGER", "description": "Optional auto-expiration in days for temporary reminders only (0 = permanent)."},
                     },
                     "required": ["content"],
@@ -62,15 +63,15 @@ class MemoryPlugin(PorfiriyPlugin):
             {
                 "name": "recall_memory",
                 "description": (
-                    "Search and retrieve saved playbooks/instructions, notes, facts, preferences, or list items from unified memory. "
+                    "Search and retrieve saved playbooks/instructions, recipes, notes, facts, preferences, or list items from unified memory. "
                     "IMPORTANT: call BEFORE acting if the user's request matches any Playbook topic in the prompt, "
-                    "or when asked about notes ('было ли что-то в заметках про...'), codes, or saved facts."
+                    "or when asked about recipes ('какие у нас есть рецепты?', 'как приготовить...'), notes ('было ли что-то в заметках про...'), codes, or saved facts."
                 ),
                 "parameters": {
                     "type": "OBJECT",
                     "properties": {
                         "query": {"type": "STRING", "description": "Search keywords (Russian or Latin). Leave empty to list recent active memories of the given kind."},
-                        "kind": {"type": "STRING", "description": "Optional filter: 'playbook', 'note', 'fact', 'preference', 'list_item'."},
+                        "kind": {"type": "STRING", "description": "Optional filter: 'playbook', 'recipe', 'note', 'fact', 'preference', 'list_item'."},
                         "list_name": {"type": "STRING", "description": "Optional list name filter."},
                         "owner": {"type": "STRING", "description": "Optional user_id/name filter."},
                         "limit": {"type": "INTEGER", "description": "Max results (default 15)."},
@@ -120,17 +121,19 @@ class MemoryPlugin(PorfiriyPlugin):
         lists = db.list_memory_lists()
         active_lists = [f"'{l['list_name']}' ({l['active_count']})" for l in lists if l.get("active_count", 0) > 0]
         playbooks = db.search_memory(query="", kind="playbook", status="active", limit=30, touch_access=False)
+        recipes = db.search_memory(query="", kind="recipe", status="active", limit=40, touch_access=False)
         pinned_items = db.search_memory(query="", status="active", limit=16, touch_access=False)
-        pinned_only = [m for m in pinned_items if m.get("is_pinned") and m.get("kind") != "playbook"][:8]
+        pinned_only = [m for m in pinned_items if m.get("is_pinned") and m.get("kind") not in ("playbook", "recipe")][:8]
 
         lines = [
-            "### PLUGIN: LONG-TERM MEMORY, NOTES, PLAYBOOKS & LISTS (builtin.memory)",
+            "### PLUGIN: LONG-TERM MEMORY, NOTES, PLAYBOOKS, RECIPES & LISTS (builtin.memory)",
             "- Use `manage_list` for shopping/to-do/packing lists ('добавь молоко в покупки', 'что купить?', 'мы купили молоко').",
             "- Use `remember_info` to save or update:",
             "  * `kind='playbook'` (with `title`, `tags`, `append=true` if extending) for reusable device instructions, camera presets, and workflows ('запомни инструкцию...', 'дополни инструкцию...');",
+            "  * `kind='recipe'` (with `title` and `tags`, shared with Dacha) for culinary recipes, ingredients, and cooking times/temperatures;",
             "  * `kind='note'` for permanent notes & ideas ('добавь в заметки...');",
             "  * `kind='fact'` / `'preference'` (`is_pinned=true` for codes/allergies/addresses).",
-            "- Use `recall_memory` BEFORE answering/acting when asked about saved notes ('было ли что-то в заметках про...'), codes, or when a request matches a Playbook topic.",
+            "- Use `recall_memory` BEFORE answering/acting when asked about saved recipes ('какие у нас есть рецепты?', 'как приготовить...'), saved notes ('было ли что-то в заметках про...'), codes, or when a request matches a Playbook topic.",
             "- Use `forget_memory` when asked to delete/forget stored information.",
         ]
         if playbooks:
@@ -152,6 +155,11 @@ class MemoryPlugin(PorfiriyPlugin):
                     "- Detailed Playbooks / Device Instructions (IMPORTANT: call `recall_memory(query=..., kind='playbook')` BEFORE acting whenever the request matches a topic below):"
                 )
                 lines.append(f"  Topics: {'; '.join(topic_pbs)}")
+        if recipes:
+            recipe_titles = "; ".join(f"[{r.get('title') or '#' + str(r.get('id'))}]" for r in recipes)
+            lines.append(
+                f"- Saved Recipes (shared with Dacha — call `recall_memory(query=..., kind='recipe')` for full ingredients/steps): {recipe_titles}"
+            )
         if active_lists:
             lines.append(f"- Active household lists: {', '.join(active_lists)}.")
         if pinned_only:
@@ -174,7 +182,7 @@ class MemoryPlugin(PorfiriyPlugin):
                 kind = "note"
             ttl = args.get("ttl_days")
             default_pin = (kind in ("fact", "preference") and bool(args.get("title")))
-            pin_flag = False if kind == "playbook" else bool(args.get("is_pinned", default_pin))
+            pin_flag = False if kind in ("playbook", "recipe") else bool(args.get("is_pinned", default_pin))
             item = db.add_memory_item(
                 kind=kind,
                 content=str(args.get("content") or ""),

@@ -148,11 +148,12 @@ class TelegramActionManager:
         plain = _re.sub(r"<[^>]+>", "", res["html"])
         mem_kb = self.build_keyboard(
             [[{
-                "text": "📌 В память",
+                "text": "🍳 В рецепты",
                 "action_type": "save_memory",
                 "payload": {
+                    "kind": "recipe",
                     "title": (res.get("title") or "Рецепт из видео")[:100],
-                    "content": plain[:800],
+                    "content": plain[:4000],
                 },
             }]],
             owner_user_id=owner,
@@ -184,17 +185,22 @@ class TelegramActionManager:
     async def _handle_save_memory(self, payload: Dict[str, Any], ctx: Dict[str, Any]) -> str:
         db = ctx.get("db") or db_singleton
         owner = str((ctx.get("item") or {}).get("owner_user_id") or "family").strip() or "family"
+        kind = str(payload.get("kind") or "fact").strip().lower()
+        if kind not in ("fact", "note", "preference", "playbook", "recipe"):
+            kind = "fact"
         title = str(payload.get("title") or "").strip()[:120]
         content = str(payload.get("content") or title).strip()
+        tags = str(payload.get("tags") or "").strip()
         if not content:
             return "Нечего сохранять"
         db.add_memory_item(
-            kind="fact",
+            kind=kind,
             content=content,
             title=title,
+            tags=tags,
             owner_user_id=None if owner == "family" else owner,
         )
-        return "Сохранено в память"
+        return "Рецепт сохранён (общая память с дачей)" if kind == "recipe" else "Сохранено в память"
 
     async def _handle_add_todo(self, payload: Dict[str, Any], ctx: Dict[str, Any]) -> str:
         db = ctx.get("db") or db_singleton

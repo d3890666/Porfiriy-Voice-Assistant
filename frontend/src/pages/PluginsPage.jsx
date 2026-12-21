@@ -23,6 +23,7 @@ export function PluginsPage({ providers, options, initialProviderId, onSaveGloba
   // Memory
   const [memory, setMemory] = useState([]);
   const [memQuery, setMemQuery] = useState('');
+  const [memKindFilter, setMemKindFilter] = useState('');
   const [newMem, setNewMem] = useState({ kind: 'note', title: '', content: '' });
 
   // Schedules
@@ -36,9 +37,13 @@ export function PluginsPage({ providers, options, initialProviderId, onSaveGloba
     }
   }, [initialProviderId, providers]);
 
-  const loadMemory = async (q = memQuery) => {
+  const loadMemory = async (q = memQuery, kindFilter = memKindFilter) => {
     try {
-      const r = await api.get(`api/memory${q ? `?q=${encodeURIComponent(q)}` : ''}`);
+      const params = new URLSearchParams();
+      if (q) params.set('q', q);
+      if (kindFilter) params.set('kind', kindFilter);
+      const qs = params.toString();
+      const r = await api.get(`api/memory${qs ? `?${qs}` : ''}`);
       setMemory(r.items || []);
     } catch {}
   };
@@ -171,17 +176,35 @@ export function PluginsPage({ providers, options, initialProviderId, onSaveGloba
       {tab === 'memory' && (
         <div class="grid" style={{ gap: 12 }}>
           <div class="card">
-            <div class="row">
-              <input class="input" style={{ flex: 1 }} placeholder="Поиск по памяти (FTS5)…" value={memQuery} onInput={(e) => setMemQuery(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === 'Enter') loadMemory(e.currentTarget.value); }} />
-              <button type="button" class="btn sm" onClick={() => loadMemory(memQuery)}>Найти</button>
-              <button type="button" class="btn sm danger" onClick={() => api.post('api/memory/cleanup', {}).then(() => { loadMemory(); onNotify('Очистка выполнена', 'ok'); })}>Очистить старое</button>
+            <div class="row" style={{ flexWrap: 'wrap', gap: 8 }}>
+              <input class="input" style={{ flex: 1, minWidth: 180 }} placeholder="Поиск по памяти (FTS5)…" value={memQuery} onInput={(e) => setMemQuery(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === 'Enter') loadMemory(e.currentTarget.value, memKindFilter); }} />
+              <select
+                class="select"
+                style={{ width: 150 }}
+                value={memKindFilter}
+                onChange={(e) => {
+                  const nextKind = e.currentTarget.value;
+                  setMemKindFilter(nextKind);
+                  loadMemory(memQuery, nextKind);
+                }}
+              >
+                <option value="">Все категории</option>
+                <option value="recipe">🍳 Рецепты</option>
+                <option value="note">Заметки</option>
+                <option value="fact">Факты</option>
+                <option value="playbook">Playbooks</option>
+                <option value="list_item">Списки</option>
+              </select>
+              <button type="button" class="btn sm" onClick={() => loadMemory(memQuery, memKindFilter)}>Найти</button>
+              <button type="button" class="btn sm danger" onClick={() => api.post('api/memory/cleanup', {}).then(() => { loadMemory(memQuery, memKindFilter); onNotify('Очистка выполнена', 'ok'); })}>Очистить старое</button>
             </div>
           </div>
           <div class="card">
             <div class="row" style={{ marginBottom: 10 }}>
-              <select class="select" style={{ width: 130 }} value={newMem.kind} onChange={(e) => setNewMem({ ...newMem, kind: e.currentTarget.value })}>
+              <select class="select" style={{ width: 140 }} value={newMem.kind} onChange={(e) => setNewMem({ ...newMem, kind: e.currentTarget.value })}>
                 <option value="note">Заметка</option>
                 <option value="fact">Факт</option>
+                <option value="recipe">🍳 Рецепт</option>
                 <option value="playbook">Playbook</option>
               </select>
               <input class="input" style={{ flex: 1 }} placeholder="Заголовок" value={newMem.title} onInput={(e) => setNewMem({ ...newMem, title: e.currentTarget.value })} />
@@ -192,8 +215,8 @@ export function PluginsPage({ providers, options, initialProviderId, onSaveGloba
                 onClick={async () => {
                   if (!newMem.content.trim()) return;
                   await api.post('api/memory', newMem);
-                  setNewMem({ kind: 'note', title: '', content: '' });
-                  loadMemory();
+                  setNewMem({ kind: newMem.kind, title: '', content: '' });
+                  loadMemory(memQuery, memKindFilter);
                   onNotify('Запись добавлена', 'ok');
                 }}
               >
@@ -203,13 +226,14 @@ export function PluginsPage({ providers, options, initialProviderId, onSaveGloba
             {memory.map((m) => (
               <div class="field-row" key={m.id}>
                 <div style={{ minWidth: 0, flex: 1 }}>
-                  <div class="row">
-                    <span class="badge">{m.kind}</span>
+                  <div class="row" style={{ flexWrap: 'wrap', gap: 6 }}>
+                    <span class={`badge ${m.kind === 'recipe' ? 'accent' : ''}`}>{m.kind === 'recipe' ? '🍳 Рецепт' : m.kind}</span>
+                    <span class={`badge ${m.sync_scope === 'shared' ? 'ok' : ''}`}>{m.sync_scope === 'shared' ? 'общая' : 'локальная'}</span>
                     <strong>{m.title || '(без заголовка)'}</strong>
                   </div>
-                  <div class="muted" style={{ marginTop: 2 }}>{m.content}</div>
+                  <div class="muted" style={{ marginTop: 2, whiteSpace: 'pre-wrap' }}>{m.content}</div>
                 </div>
-                <button type="button" class="btn sm danger" onClick={() => api.del(`api/memory/${m.id}`).then(() => loadMemory())}>✕</button>
+                <button type="button" class="btn sm danger" onClick={() => api.del(`api/memory/${m.id}`).then(() => loadMemory(memQuery, memKindFilter))}>✕</button>
               </div>
             ))}
           </div>

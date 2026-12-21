@@ -197,6 +197,15 @@ async def extract_recipe_from_video(
                 t = t[:-3].strip()
         return t
 
+    def _extract_recipe_title(html_text: str, fallback: str) -> str:
+        for line in (html_text or "").splitlines():
+            clean = re.sub(r"<[^>]+>", "", line).strip()
+            if clean:
+                clean = re.sub(r"^[\U0001F300-\U0001FAFF\s]*(?:Рецепт\s*:\s*)?", "", clean, flags=re.IGNORECASE).strip()
+                if clean:
+                    return clean[:100]
+        return (fallback or "Рецепт из видео").strip()[:100]
+
     # Step 1: Description text (~500 tokens)
     desc = (description or "").strip()
     if len(desc) >= 40:
@@ -215,7 +224,7 @@ async def extract_recipe_from_video(
         if t_res.get("success") and (t_res.get("text") or "").strip():
             out_t = _clean_html(t_res["text"])
             if "NO_RECIPE_IN_DESC" not in out_t:
-                return {"status": "ok", "html": out_t, "source": "description", "title": title}
+                return {"status": "ok", "html": out_t, "source": "description", "title": _extract_recipe_title(out_t, title)}
 
     # Step 2: Multimodal fallback via ffmpeg audio + up to 6 keyframes (~3500 tokens)
     tmp_dir = tempfile.mkdtemp(prefix="porfiriy_recipe_")
@@ -290,7 +299,7 @@ async def extract_recipe_from_video(
         out_v = _clean_html(v_res["text"])
         if "NO_RECIPE" in out_v:
             return {"status": "no_recipe", "error": "Похоже, в этом видео нет кулинарного рецепта."}
-        return {"status": "ok", "html": out_v, "source": "video", "title": title}
+        return {"status": "ok", "html": out_v, "source": "video", "title": _extract_recipe_title(out_v, title)}
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
@@ -358,11 +367,12 @@ async def handle_video_download_hook(ctx: TelegramHookContext) -> bool:
                     plain = re.sub(r"<[^>]+>", "", r_res["html"])
                     mem_kb = action_manager.build_keyboard(
                         [[{
-                            "text": "📌 В память",
+                            "text": "🍳 В рецепты",
                             "action_type": "save_memory",
                             "payload": {
+                                "kind": "recipe",
                                 "title": (r_res.get("title") or "Рецепт из видео")[:100],
-                                "content": plain[:800],
+                                "content": plain[:4000],
                             },
                         }]],
                         owner_user_id=str(getattr(ctx, "speaker_user_id", "") or "family"),
