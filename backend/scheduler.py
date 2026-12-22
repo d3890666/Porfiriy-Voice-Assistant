@@ -742,7 +742,12 @@ class SchedulerEngine:
         act = job.get("action") or {}
         a_type = str(act.get("type") or "").lower()
         t_type = str(trig.get("type") or "").lower()
-        timeout_s = 90.0 if a_type == "ai_prompt" else 25.0
+        if a_type == "ai_prompt":
+            timeout_s = 150.0
+        elif a_type == "direct_tool" and str(act.get("tool") or "") == "refresh_big_models_pool":
+            timeout_s = 180.0
+        else:
+            timeout_s = 45.0
 
         try:
             if reason != "manual":
