@@ -26,9 +26,7 @@ def _extract_mcp_json(res: Any) -> Dict[str, Any]:
     if isinstance(res.get("offers"), list) or isinstance(res.get("routes"), list):
         return res
     if isinstance(res.get("data"), dict):
-        inner = res["data"]
-        if isinstance(inner.get("offers"), list) or isinstance(inner.get("routes"), list):
-            return inner
+        return res["data"]
     for key in ("text", "result", "raw"):
         val = res.get(key)
         if isinstance(val, str) and val.strip().startswith("{"):
@@ -431,7 +429,7 @@ async def run_expert_tour_pipeline(
                 "depart_date": d_from,
                 "adults": adults,
                 "direct": True,
-                "limit": 5,
+                "limit": 8,
             }
             if ret_date:
                 f_args["return_date"] = ret_date
@@ -439,29 +437,29 @@ async def run_expert_tour_pipeline(
                 r = await asyncio.wait_for(
                     mcp_client.call_tool(
                         url, "search_flights", f_args,
-                        api_token=api_token, timeout_s=min(20.0, timeout_s), extra_headers=extra_headers,
+                        api_token=api_token, timeout_s=min(25.0, timeout_s), extra_headers=extra_headers,
                     ),
-                    timeout=21.0,
+                    timeout=26.0,
                 )
                 return _extract_mcp_json(r)
             except Exception as ef:
-                logger.debug(f"[TRAVEL-PIPELINE] DIY flights failed: {ef}")
+                logger.warning(f"[TRAVEL-PIPELINE] DIY flights failed: {ef}")
                 return {}
 
         async def _diy_hotels():
             h_args = {k: v for k, v in clean_args.items() if k != "price_max"}
-            h_args["limit"] = 10
+            h_args["limit"] = 25
             try:
                 r = await asyncio.wait_for(
                     mcp_client.call_tool(
                         url, "search_hotels", h_args,
-                        api_token=api_token, timeout_s=min(20.0, timeout_s), extra_headers=extra_headers,
+                        api_token=api_token, timeout_s=min(40.0, timeout_s), extra_headers=extra_headers,
                     ),
-                    timeout=21.0,
+                    timeout=41.0,
                 )
                 return _extract_mcp_json(r)
             except Exception as eh:
-                logger.debug(f"[TRAVEL-PIPELINE] DIY hotels failed: {eh}")
+                logger.warning(f"[TRAVEL-PIPELINE] DIY hotels failed: {eh}")
                 return {}
 
         diy_f, diy_h = await asyncio.gather(_diy_flights(), _diy_hotels())
@@ -596,6 +594,10 @@ async def run_expert_tour_pipeline(
                 reverse=True,
             )
 
+        logger.info(
+            f"[TRAVEL-PIPELINE] DIY direct_flights={len(direct_flights_parsed)} "
+            f"hotels={len(raw_hotels_list)} combos_in_budget={len(diy_combos)} min_over={min_over_budget}"
+        )
         if diy_combos:
             diy_section = (
                 "\n\nГОТОВЫЕ КОМБИНАЦИИ С ПРЯМЫМ РЕЙСОМ В БЮДЖЕТЕ (перелёт туда-обратно на всех туристов + отель отдельно, ПОЛНАЯ СУММА УЖЕ ПОСЧИТАНА!):\n"
