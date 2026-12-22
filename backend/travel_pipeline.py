@@ -100,11 +100,42 @@ def _summarize_tour_details(offer: Dict[str, Any], details: Dict[str, Any]) -> D
     total_price = price + oil_tax
 
     routes = details.get("routes") if isinstance(details.get("routes"), list) else []
-    flights = (
+    raw_flights = (
         details.get("flight_segments")
-        if isinstance(details.get("flight_segments"), list)
-        else (details.get("flights") if isinstance(details.get("flights"), list) else [])
+        if details.get("flight_segments") is not None
+        else details.get("flights")
     )
+    flights: List[Dict[str, Any]] = []
+    if isinstance(raw_flights, list):
+        flights = raw_flights
+    elif isinstance(raw_flights, dict):
+        # Convert dict keyed by string/int id into list-like lookup via wrapper
+        def _fmt_leg_map(indices: List[Any], seg_map: Dict[str, Any]) -> str:
+            segs: List[str] = []
+            for idx in indices:
+                f = seg_map.get(str(idx)) or seg_map.get(idx)
+                if not isinstance(f, dict):
+                    continue
+                dep = str(f.get("departure_airport") or f.get("from") or f.get("origin") or "").strip()
+                arr = str(f.get("arrival_airport") or f.get("to") or f.get("destination") or "").strip()
+                dep_t = str(f.get("departure_time") or f.get("depart_at") or f.get("departure") or "").strip()
+                arr_t = str(f.get("arrival_time") or f.get("arrive_at") or f.get("arrival") or "").strip()
+                airline = str(f.get("airline") or f.get("carrier") or "").strip()
+                part = f"{dep}->{arr}" if (dep or arr) else ""
+                if dep_t or arr_t:
+                    part = f"{part} ({dep_t}-{arr_t})".strip()
+                if airline:
+                    part = f"{airline} {part}".strip()
+                if part:
+                    segs.append(part)
+            return " + ".join(segs)
+    else:
+        flights = []
+
+    def _fmt_any_leg(indices: List[Any]) -> str:
+        if isinstance(raw_flights, dict):
+            return _fmt_leg_map(indices, raw_flights)
+        return _fmt_leg(indices, flights)
 
     default_route = routes[0] if (routes and isinstance(routes[0], dict)) else None
     default_route_is_direct = bool(
@@ -120,17 +151,27 @@ def _summarize_tour_details(offer: Dict[str, Any], details: Dict[str, Any]) -> D
         and isinstance(r.get("return"), list) and len(r["return"]) == 1
     ]
     has_direct = bool(direct_routes)
+    direct_flights_sample: List[str] = []
+    if has_direct:
+        seen_df = set()
+        for dr in direct_routes:
+            if len(direct_flights_sample) >= 2:
+                break
+            out_txt = _fmt_any_leg(dr.get("outbound") or [])
+            ret_txt = _fmt_any_leg(dr.get("return") or [])
+            lbl = "; ".join(x for x in (f"туда: {out_txt}" if out_txt else "", f"обратно: {ret_txt}" if ret_txt else "") if x)
+            if lbl and lbl not in seen_df:
+                seen_df.add(lbl)
+                direct_flights_sample.append(lbl)
+
     flight_summary = "данные о рейсе не указаны"
     if default_route_is_direct:
-        out_txt = _fmt_leg(default_route.get("outbound") or [], flights)
-        ret_txt = _fmt_leg(default_route.get("return") or [], flights)
+        out_txt = _fmt_any_leg(default_route.get("outbound") or [])
+        ret_txt = _fmt_any_leg(default_route.get("return") or [])
         extra = "; ".join(x for x in (f"туда: {out_txt}" if out_txt else "", f"обратно: {ret_txt}" if ret_txt else "") if x)
         flight_summary = f"ПРЯМОЙ рейс (включён в цену) — {extra}" if extra else "ПРЯМОЙ рейс (включён в цену)"
     elif has_direct:
-        dr = direct_routes[0]
-        out_txt = _fmt_leg(dr.get("outbound") or [], flights)
-        ret_txt = _fmt_leg(dr.get("return") or [], flights)
-        extra = "; ".join(x for x in (f"туда: {out_txt}" if out_txt else "", f"обратно: {ret_txt}" if ret_txt else "") if x)
+        extra = direct_flights_sample[0] if direct_flights_sample else ""
         flight_summary = (
             f"⚠️ базовая цена с пересадкой; прямой рейс ({extra}) доступен за доплату на сайте"
             if extra
@@ -148,8 +189,8 @@ def _summarize_tour_details(offer: Dict[str, Any], details: Dict[str, Any]) -> D
             stops_out = max(0, out_n - 1)
             stops_ret = max(0, ret_n - 1)
             tag = f"с пересадкой ({stops_out} туда / {stops_ret} обратно)"
-            out_txt = _fmt_leg(chosen_route.get("outbound") or [], flights)
-            ret_txt = _fmt_leg(chosen_route.get("return") or [], flights)
+            out_txt = _fmt_any_leg(chosen_route.get("outbound") or [])
+            ret_txt = _fmt_any_leg(chosen_route.get("return") or [])
             extra = "; ".join(x for x in (f"туда: {out_txt}" if out_txt else "", f"обратно: {ret_txt}" if ret_txt else "") if x)
             flight_summary = f"{tag} — {extra}" if extra else tag
 
@@ -171,6 +212,7 @@ def _summarize_tour_details(offer: Dict[str, Any], details: Dict[str, Any]) -> D
         "total_price": total_price,
         "default_route_is_direct": default_route_is_direct,
         "has_direct_route": has_direct,
+        "direct_flights_sample": direct_flights_sample,
         "routes_count": len(routes),
         "flight_summary": flight_summary,
         "url": _extract_url(offer, details),
@@ -260,14 +302,31 @@ async def run_expert_tour_pipeline(
         return None
 
     unique_offers.sort(key=lambda o: _score_offer(o, prefer_quality), reverse=True)
-    primary_batch = unique_offers[:6]
-    remaining = unique_offers[6:]
+    primary_batch = unique_offers[:8]
+    remaining = unique_offers[8:]
 
     sem = asyncio.Semaphore(3)
 
     async def _fetch_one(off: Dict[str, Any]) -> Dict[str, Any]:
         oid = str(off.get("offer_id") or "")
         primary_src = str(off.get("source") or "").strip().lower()
+        target_off = off
+        # Prefer travelata provider_offer because leveltravel get_tour_details returns empty routes: [].
+        if primary_src == "leveltravel":
+            prov_offers = off.get("provider_offers") if isinstance(off.get("provider_offers"), list) else []
+            trav_po = next(
+                (
+                    po for po in prov_offers
+                    if isinstance(po, dict)
+                    and str(po.get("source") or "").strip().lower() == "travelata"
+                    and po.get("offer_id")
+                ),
+                None,
+            )
+            if trav_po:
+                target_off = trav_po
+                oid = str(trav_po["offer_id"])
+                primary_src = "travelata"
         async with sem:
             try:
                 det_res = await asyncio.wait_for(
@@ -285,7 +344,7 @@ async def run_expert_tour_pipeline(
             except Exception as e_det:
                 logger.debug(f"[TRAVEL-PIPELINE] get_tour_details failed for {oid[:24]}: {e_det}")
                 det = {}
-        summary = _summarize_tour_details(off, det)
+        summary = _summarize_tour_details(target_off, det)
 
         # If strict_direct is requested and primary provider offer has a connecting route,
         # probe 1 alternative provider_offer (e.g. level.travel vs travelata) for the same hotel.
@@ -327,9 +386,9 @@ async def run_expert_tour_pipeline(
 
     enriched = await asyncio.gather(*[_fetch_one(o) for o in primary_batch])
 
-    # Direct-flight expansion: probe up to 3 higher-priced hotels if none had direct flights
-    if not any(e.get("has_direct_route") for e in enriched) and remaining:
-        higher_priced = sorted(remaining, key=lambda o: float(o.get("price") or 0), reverse=True)[:3]
+    # Direct-flight expansion: probe up to 4 higher-priced hotels if none has direct included by default
+    if not any(e.get("default_route_is_direct") for e in enriched) and remaining:
+        higher_priced = sorted(remaining, key=lambda o: float(o.get("price") or 0), reverse=True)[:4]
         extra_enriched = await asyncio.gather(*[_fetch_one(o) for o in higher_priced])
         enriched.extend(extra_enriched)
 
@@ -406,23 +465,119 @@ async def run_expert_tour_pipeline(
                 return {}
 
         diy_f, diy_h = await asyncio.gather(_diy_flights(), _diy_hotels())
-        f_list = (diy_f.get("flights") or diy_f.get("results") or diy_f.get("offers") or [])[:4] if isinstance(diy_f, dict) else []
-        h_list = (diy_h.get("offers") or diy_h.get("hotels") or diy_h.get("results") or [])[:5] if isinstance(diy_h, dict) else []
-        if f_list or h_list:
+        raw_flights_list = (diy_f.get("flights") or diy_f.get("results") or diy_f.get("offers") or []) if isinstance(diy_f, dict) else []
+        raw_hotels_list = (diy_h.get("offers") or diy_h.get("hotels") or diy_h.get("results") or []) if isinstance(diy_h, dict) else []
+
+        direct_flights_parsed: List[Dict[str, Any]] = []
+        for f in raw_flights_list:
+            if not isinstance(f, dict):
+                continue
+            if int(f.get("transfers") or 0) != 0 or int(f.get("return_transfers") or 0) != 0:
+                continue
+            p_adult = int(round(float(f.get("price_per_adult") or 0)))
+            p_tot = int(round(float(f.get("price_total_adults") or 0)))
+            if adults > 1 and p_adult > 0 and p_tot <= p_adult:
+                flight_total = p_adult * adults
+            else:
+                flight_total = p_tot or (p_adult * adults)
+            if flight_total <= 0:
+                continue
+            direct_flights_parsed.append({
+                "airline": str(f.get("airline") or "").strip(),
+                "flight_number": str(f.get("flight_number") or "").strip(),
+                "origin_airport": str(f.get("origin_airport") or "").strip(),
+                "destination_airport": str(f.get("destination_airport") or "").strip(),
+                "departure_at": str(f.get("departure_at") or "").strip(),
+                "return_at": str(f.get("return_at") or "").strip(),
+                "flight_total": flight_total,
+                "url": str(f.get("url") or f.get("link") or "").strip(),
+            })
+        direct_flights_parsed.sort(key=lambda x: x["flight_total"])
+
+        diy_combos: List[Dict[str, Any]] = []
+        if direct_flights_parsed and raw_hotels_list:
+            best_f = direct_flights_parsed[0]
+            for h in raw_hotels_list:
+                if not isinstance(h, dict):
+                    continue
+                try:
+                    h_price = int(round(float(h.get("price") or 0)))
+                except (TypeError, ValueError):
+                    continue
+                if h_price <= 0:
+                    continue
+                combo_total = best_f["flight_total"] + h_price
+                if price_max > 0 and combo_total > price_max:
+                    continue
+                diy_combos.append({
+                    "hotel": h.get("hotel") or "",
+                    "stars": h.get("stars"),
+                    "rating": h.get("rating"),
+                    "beach_line": h.get("beach_line"),
+                    "beach_distance_m": h.get("beach_distance_m"),
+                    "meal": h.get("meal") or "",
+                    "check_in": h.get("check_in") or d_from,
+                    "nights": h.get("nights") or nights_min,
+                    "hotel_price": h_price,
+                    "hotel_url": h.get("url") or "",
+                    "flight_airline": best_f["airline"],
+                    "flight_number": best_f["flight_number"],
+                    "origin_airport": best_f["origin_airport"],
+                    "destination_airport": best_f["destination_airport"],
+                    "departure_at": best_f["departure_at"],
+                    "return_at": best_f["return_at"],
+                    "flight_total": best_f["flight_total"],
+                    "combo_total": combo_total,
+                })
+            diy_combos.sort(
+                key=lambda c: (
+                    float(c.get("stars") or 0),
+                    float(c.get("rating") or 0),
+                    -(float(c.get("beach_distance_m")) if c.get("beach_distance_m") is not None else 5000.0),
+                    -float(c.get("combo_total") or 0),
+                ) if prefer_quality else (
+                    float(c.get("rating") or 0),
+                    float(c.get("stars") or 0),
+                    -float(c.get("combo_total") or 0),
+                ),
+                reverse=True,
+            )
+
+        if diy_combos:
+            diy_section = (
+                "\n\nГОТОВЫЕ КОМБИНАЦИИ С ПРЯМЫМ РЕЙСОМ В БЮДЖЕТЕ (перелёт туда-обратно на всех туристов + отель отдельно, ПОЛНАЯ СУММА УЖЕ ПОСЧИТАНА!):\n"
+                f"{json.dumps(diy_combos[:5], ensure_ascii=False, indent=2)[:24000]}\n"
+            )
+            if len(direct_flights_parsed) > 1:
+                diy_section += (
+                    f"Другие прямые рейсы: {json.dumps(direct_flights_parsed[1:3], ensure_ascii=False)}\n"
+                )
+        elif direct_flights_parsed or raw_hotels_list:
             diy_section = (
                 "\n\nКОНСТРУКТОР (отдельно прямой авиабилет + отель без перелёта):\n"
-                f"Прямые авиабилеты: {json.dumps(f_list, ensure_ascii=False)[:18000]}\n"
-                f"Отели отдельно: {json.dumps(h_list, ensure_ascii=False)[:18000]}\n"
+                f"Прямые авиабилеты: {json.dumps(direct_flights_parsed[:3], ensure_ascii=False)[:10000]}\n"
+                f"Отели отдельно: {json.dumps(raw_hotels_list[:5], ensure_ascii=False)[:12000]}\n"
             )
 
     enriched_json = json.dumps(enriched, ensure_ascii=False, indent=2)
+    has_diy_combos = "ГОТОВЫЕ КОМБИНАЦИИ С ПРЯМЫМ РЕЙСОМ" in diy_section
     if strict_direct:
-        direct_rule = (
-            "СТРОГИЙ РЕЖИМ «ПРЯМОЙ РЕЙС» (`strict_direct: true`): пользователь явно требует ПРЯМОЙ перелёт! "
-            "В разделе пакетных туров показывай ТОЛЬКО варианты с `default_route_is_direct: true` (прямой рейс уже включён в цену). "
-            "Если таких нет или мало — ЧЕСТНО напиши, что пакетных туров с прямым рейсом в указанной цене не нашлось, "
-            "а ниже обязательно собери раздел <b>🧩 Конструктор (прямой рейс + отель отдельно)</b> с прозрачной суммой и ссылками (НЕ выдавай пересадочный тур за прямой!)."
-        )
+        if has_diy_combos and direct_included_count == 0:
+            direct_rule = (
+                "СТРОГИЙ РЕЖИМ «ПРЯМОЙ РЕЙС» (`strict_direct: true`): "
+                "В данных есть раздел <b>ГОТОВЫЕ КОМБИНАЦИИ С ПРЯМЫМ РЕЙСОМ В БЮДЖЕТЕ</b> — "
+                "ОБЯЗАТЕЛЬНО НАЧНИ карточку именно с него под заголовком "
+                "<b>🧩 Готовые варианты с ПРЯМЫМ рейсом (перелёт + отель)</b>, указав точную сумму `combo_total` (уже за всех туристов!), "
+                "авиакомпанию/номер рейса/время и ссылку на отель! НЕ пиши, что прямых вариантов нет! "
+                "Ниже добавь 2–3 лучших пакетных тура с `has_direct_route: true` (честно указав, что базовая цена пакета с пересадкой, а прямой рейс выбирается на сайте за доплату)."
+            )
+        else:
+            direct_rule = (
+                "СТРОГИЙ РЕЖИМ «ПРЯМОЙ РЕЙС» (`strict_direct: true`): пользователь явно требует ПРЯМОЙ перелёт! "
+                "В разделе пакетных туров показывай ТОЛЬКО варианты с `default_route_is_direct: true` (прямой рейс уже включён в цену). "
+                "Если таких нет или мало — ЧЕСТНО напиши, что пакетных туров с прямым рейсом в базовой цене не нашлось, "
+                "а ниже обязательно собери раздел <b>🧩 Конструктор (прямой рейс + отель отдельно)</b> с прозрачной суммой и ссылками (НЕ выдавай пересадочный тур за прямой!)."
+            )
     else:
         direct_rule = (
             "В выдаче есть туры, где ПРЯМОЙ рейс УЖЕ ВКЛЮЧЁН в цену (`default_route_is_direct: true`) — ставь их строго первыми!"
@@ -609,7 +764,7 @@ async def run_travel_agent(
         f"- search_activities: city, query, date_from, date_to, persons, limit (10).\n\n"
         f"ПРАВИЛА:\n"
         f"1. Если нужный месяц уже прошёл в текущем году — ставь следующий год.\n"
-        f"2. Для search_tours/search_hotels ВСЕГДА задавай окно дат (минимум 3–5 дней в date_from..date_to, не схлопывай до 1 дня!) и limit=20.\n"
+        f"2. `date_to` — это ПОСЛЕДНЯЯ ДАТА ВЫЛЕТА, а НЕ дата возвращения! Если пользователь указал «прилёт до DD.MM включительно, N ночей», вычитай N дней (например, прилёт до 08.03, 6 ночей -> `date_to = \"2027-03-02\"`). Если названа конкретная дата вылета («на 27-е», «вылет 27 февраля») — ставь `date_from = date_to = \"2027-02-27\"`. Для search_tours/search_hotels всегда ставь `limit=20` и `adults=2` (если состав не указан).\n"
         f"3. Если в истории или запросе перечислены конкретные отели — перенеси ВСЕ их названия латиницей в `hotels`.\n"
         f"4. Для «лучший/хороший отель» или бюджета >=120000₽ ставь stars_min=5 и для пляжных стран (Египет/Турция/ОАЭ) meal=\"AI\".\n"
         f"5. Заполни `fallback_args` (чуть шире даты или без price_max/stars_min=4), если основной запрос может вернуть пусто.\n\n"
@@ -640,7 +795,12 @@ async def run_travel_agent(
 
     tool_name = str(plan.get("tool") or "search_tours").strip()
     q_low_agent = (query or "").lower()
-    strict_direct = bool(plan.get("strict_direct")) or any(w in q_low_agent for w in ("прям", "без пересад"))
+    h_low_agent = (hist_text or "").lower()
+    strict_direct = (
+        bool(plan.get("strict_direct"))
+        or any(w in q_low_agent for w in ("прям", "без пересад"))
+        or any(w in h_low_agent for w in ("прямым рейсом", "прямой рейс", "без пересад"))
+    )
     args = _sanitize_travel_dates(tool_name, plan.get("args") or {})
     fallback_args = _sanitize_travel_dates(tool_name, plan.get("fallback_args") or {}) if isinstance(plan.get("fallback_args"), dict) and plan.get("fallback_args") else None
 
