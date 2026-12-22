@@ -42,44 +42,36 @@ async def run_cian_agent(
     speaker: str = "",
     on_progress: Optional[Callable[[str], Awaitable[None]]] = None,
 ) -> Dict[str, Any]:
-    """3-stage Cian real estate search agent."""
+    """Universal ReAct Cian real estate search agent on top of `smart_search_engine`."""
     try:
-        from .mcp_client import mcp_http_client_singleton
-        from .big_models import big_model_pool_singleton
+        from .smart_search_engine import run_smart_search
     except ImportError:
-        from mcp_client import mcp_http_client_singleton
-        from big_models import big_model_pool_singleton
+        from smart_search_engine import run_smart_search
 
-    prov = db.get_provider("mcp.marketplaces", mask_secrets=False) if db else None
-    if not prov or not prov.get("enabled"):
-        return {"status": "error", "error": "Провайдер mcp.marketplaces не подключён или выключен."}
-    cfg = prov.get("config") or {}
-    url = str(cfg.get("url") or "").strip()
-    api_token = str(cfg.get("api_token") or "").strip()
-    extra_headers = cfg.get("headers") if isinstance(cfg.get("headers"), dict) else None
-    timeout_s = float(cfg.get("timeout_s") or 45.0)
-    if not url:
-        return {"status": "error", "error": "Не указан URL для mcp.marketplaces."}
-
-    mac = str((dev or {}).get("mac") or "").strip()
-    channel = "tg" if mac.startswith("tg_") else "station"
-    scope_id = mac[3:] if mac.startswith("tg_") and len(mac) > 3 else mac
-    hist_lines: List[str] = []
-    if db and scope_id:
-        try:
-            reply_pid = (dev or {}).get("tg_reply_parent_id")
-            hist = []
-            if channel == "tg" and reply_pid is not None:
-                hist = db.get_reply_thread(scope_id=scope_id, start_msg_id=int(reply_pid), channel="tg", max_depth=24, ttl_days=14)
-            if not hist:
-                hist = db.get_recent_dialogue(channel=channel, scope_id=scope_id, limit=12, ttl_seconds=3600)
-            for h in hist:
-                role = "Пользователь" if h.get("role") == "user" else "Ассистент"
-                txt = str(h.get("text") or "").strip()
-                if txt:
-                    hist_lines.append(f"{role}: {txt[:600]}")
-        except Exception:
-            pass
+    extra_rules = (
+        "1. Если регион не указан — по умолчанию ищи в Москве.\n"
+        "2. После `cian_search` открой `cian_card` по 2–4 лучшим уникальным вариантам, чтобы проверить этаж, статус (апартаменты/квартира), год постройки, метро и подвохи.\n"
+        "3. Если пользователь спрашивает про ЖК, район, школы, парковку или отзывы о доме — используй `web_research` (Serper).\n"
+        "4. Отсеивай явные фейки и неподходящие варианты. Выбери 4–5 лучших предложений со ссылками."
+    )
+    return await run_smart_search(
+        provider_id="mcp.marketplaces",
+        query=query,
+        db=db,
+        ha_api=ha_api,
+        options=options,
+        dev=dev,
+        speaker=speaker,
+        on_progress=on_progress,
+        tool_filter=lambda n: str(n) in ("cian_search", "cian_card"),
+        extra_rules=extra_rules,
+        card_title_prefix="🏠 Подборка Циан",
+        watch_payload_extra={"is_cian": True},
+        rich_kind="cian",
+        wizard_kind="cian",
+        default_max_steps=4,
+        default_max_mcp_calls=8,
+    )
     hist_text = "\n".join(hist_lines) if hist_lines else "(история пуста)"
 
     if on_progress:

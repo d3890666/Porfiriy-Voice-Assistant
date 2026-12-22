@@ -389,6 +389,43 @@ async def handle_search_bigmodel_dialogue(call: ToolExecutionCall) -> Dict[str, 
             await on_feedback("success" if (isinstance(res, dict) and res.get("status") == "ok") else "error", True)
         return res
 
+    if name == "smart_mcp_search":
+        pid = str(args.get("provider_id") or "").strip()
+        q = str(args.get("query") or user_query or "").strip()
+        if not pid or not q:
+            return {"status": "error", "error": "Не указан provider_id или query для умного поиска."}
+        if on_progress:
+            try:
+                await on_progress(f"🧭 Запускаю умный поиск ({pid})...")
+            except Exception:
+                pass
+        from smart_search_engine import run_smart_search
+        _db = getattr(self, "db", None)
+        if _db is None:
+            try:
+                from db import db_singleton
+                _db = db_singleton
+            except Exception:
+                _db = None
+        speaker = str(((turn_state or {}).get("speaker") or {}).get("user_id") or "")
+        res = await run_smart_search(
+            provider_id=pid,
+            query=q,
+            db=_db,
+            ha_api=self.ha_api,
+            options=options,
+            dev=dev,
+            speaker=speaker,
+            on_progress=on_progress,
+        )
+        if turn_state is not None:
+            turn_state["tool_executed"] = True
+            if isinstance(res, dict) and res.get("card_sent_in_same_chat"):
+                turn_state["card_sent_in_same_chat"] = True
+        if on_feedback:
+            await on_feedback("success" if (isinstance(res, dict) and res.get("status") == "ok") else "error", True)
+        return res
+
     if name == "realty_search":
         q = str(args.get("query") or user_query or "").strip()
         if not q:

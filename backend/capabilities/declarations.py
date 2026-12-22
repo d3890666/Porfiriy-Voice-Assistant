@@ -594,7 +594,7 @@ def build_all_tool_declarations(
             )
         )
 
-    # Wrap low-level Cian tools behind the 3-stage realty_search agent
+    # Wrap low-level Cian tools behind the universal ReAct realty_search agent
     if "cian_search" in declared_names:
         base_decls = [d for d in base_decls if getattr(d, "name", "") not in ("cian_search", "cian_card")]
         base_decls.append(
@@ -616,6 +616,52 @@ def build_all_tool_declarations(
                 ),
             )
         )
+
+    # Wrap any other external MCP provider that has `smart_search_enabled: true` behind `smart_mcp_search`
+    try:
+        from db import db_singleton as _decl_db
+        _smart_provs = []
+        _wrapped_raw = set()
+        for _p in _decl_db.list_providers(mask_secrets=False, enabled_only=True):
+            _pid = str(_p.get("id") or "").strip()
+            if _p.get("kind") == "builtin" or _pid in ("mcp.travel", "mcp.marketplaces"):
+                continue
+            _cfg = _p.get("config") or {}
+            if not _cfg.get("smart_search_enabled"):
+                continue
+            _smart_provs.append(f"{_pid} ({_p.get('title') or _pid})")
+            for _t in _p.get("cached_tools") or []:
+                _tn = str(_t.get("name") or "").strip()
+                if _tn:
+                    _wrapped_raw.add(_tn)
+        if _smart_provs:
+            base_decls = [d for d in base_decls if getattr(d, "name", "") not in _wrapped_raw]
+            base_decls.append(
+                _make_decl(
+                    name="smart_mcp_search",
+                    description=(
+                        "Universal ReAct smart search over configured external MCP providers "
+                        "(uses history, optional clarification wizard, Serper web research, and sends a formatted HTML card to Telegram). "
+                        f"Available providers: {', '.join(_smart_provs)}."
+                    ),
+                    parameters=types.Schema(
+                        type=types.Type.OBJECT,
+                        properties={
+                            "provider_id": types.Schema(
+                                type=types.Type.STRING,
+                                description="Target MCP provider id (e.g. 'mcp.leroy').",
+                            ),
+                            "query": types.Schema(
+                                type=types.Type.STRING,
+                                description="User's search request in plain Russian.",
+                            ),
+                        },
+                        required=["provider_id", "query"],
+                    ),
+                )
+            )
+    except Exception:
+        pass
 
     # Add cross-source deep search across Mail IMAP, Telegram, and MAX (keep quick list/read tools intact)
     if any(t in declared_names for t in ("mail_search", "tg_search_messages", "max_search_messages")):

@@ -158,6 +158,29 @@ def _extract_candidate_review_calls(parsed: Dict[str, Any]) -> List[tuple]:
     return calls
 
 
+def _shop_arg_sanitizer(tool_name: str, call_args: Dict[str, Any], combined_q: str) -> Dict[str, Any]:
+    """Enforce explicit-only marketplace rules and default source exclusions on MCP calls."""
+    clean = dict(call_args or {})
+    if tool_name == "compare_prices" or "search" in tool_name:
+        explicit_only = _detect_explicit_only_sources(combined_q)
+        extra_mentioned = _detect_mentioned_extra_sources(combined_q)
+        if "sources" in clean or tool_name == "compare_prices":
+            if explicit_only:
+                clean["sources"] = explicit_only
+                if isinstance(clean.get("query"), str):
+                    stripped = _strip_marketplace_mentions(clean["query"])
+                    if stripped:
+                        clean["query"] = stripped
+            else:
+                srcs = _sanitize_sources(clean.get("sources"))
+                srcs = [s for s in srcs if s not in ("aliexpress", "taobao", "megamarket") or s in extra_mentioned]
+                for em in extra_mentioned:
+                    if em not in srcs:
+                        srcs.append(em)
+                clean["sources"] = srcs or list(_DEFAULT_SOURCES)
+    return clean
+
+
 async def run_shop_agent(
     *,
     query: str,
@@ -168,47 +191,39 @@ async def run_shop_agent(
     speaker: str = "",
     on_progress: Optional[Callable[[str], Awaitable[None]]] = None,
 ) -> Dict[str, Any]:
-    """3-stage marketplace search agent."""
+    """Universal ReAct marketplace search agent on top of `smart_search_engine`."""
     try:
-        from .mcp_client import mcp_http_client_singleton
-        from .big_models import big_model_pool_singleton
+        from .smart_search_engine import run_smart_search
     except ImportError:
-        from mcp_client import mcp_http_client_singleton
-        from big_models import big_model_pool_singleton
+        from smart_search_engine import run_smart_search
 
-    prov = db.get_provider("mcp.marketplaces", mask_secrets=False) if db else None
-    if not prov or not prov.get("enabled"):
-        return {"status": "error", "error": "Провайдер mcp.marketplaces не подключён или выключен."}
-    cfg = prov.get("config") or {}
-    url = str(cfg.get("url") or "").strip()
-    api_token = str(cfg.get("api_token") or "").strip()
-    extra_headers = cfg.get("headers") if isinstance(cfg.get("headers"), dict) else None
-    timeout_s = float(cfg.get("timeout_s") or 45.0)
-    if not url:
-        return {"status": "error", "error": "Не указан URL для mcp.marketplaces."}
-
-    mac = str((dev or {}).get("mac") or "").strip()
-    channel = "tg" if mac.startswith("tg_") else "station"
-    scope_id = mac[3:] if mac.startswith("tg_") and len(mac) > 3 else mac
-    hist_lines: List[str] = []
-    last_user_msg = ""
-    if db and scope_id:
-        try:
-            reply_pid = (dev or {}).get("tg_reply_parent_id")
-            hist = []
-            if channel == "tg" and reply_pid is not None:
-                hist = db.get_reply_thread(scope_id=scope_id, start_msg_id=int(reply_pid), channel="tg", max_depth=24, ttl_days=14)
-            if not hist:
-                hist = db.get_recent_dialogue(channel=channel, scope_id=scope_id, limit=12, ttl_seconds=3600)
-            for h in hist:
-                role = "Пользователь" if h.get("role") == "user" else "Ассистент"
-                txt = str(h.get("text") or "").strip()
-                if txt:
-                    hist_lines.append(f"{role}: {txt[:600]}")
-                    if h.get("role") == "user":
-                        last_user_msg = txt
-        except Exception:
-            pass
+    extra_rules = (
+        "1. **Экономия IP:** если запрос широкий или содержит качественные критерии — сначала используй `web_research` (Serper), чтобы выбрать конкретные модели, затем пробивай их в `compare_prices`.\n"
+        "2. **ПРИОРИТЕТ OZON (<10%):** если сопоставимый товар на Ozon стоит меньше чем на 10% дороже самого дешёвого варианта — ставь Ozon на 1-е место с пометкой <i>(🏆 приоритет Ozon)</i>.\n"
+        "3. У пользователя есть <b>Ozon Карта</b>, <b>WB Кошелёк</b> и <b>Яндекс Пэй</b> — приоритетно указывай цену по карте/кошельку (подписывай в скобках).\n"
+        "4. Исключай `aliexpress`/`taobao`/`megamarket`, если пользователь не попросил их явно. Если написал «только на <площадке>» — показывай строго её.\n"
+        "5. Отсеивай чехлы/кабели/расходники/мусор. Выбери до 5 лучших предложений (больше — только если пользователь явно попросил).\n"
+        "6. При желании в `deep`-сценарии можно подтянуть отзывы для 1–2 лидеров."
+    )
+    return await run_smart_search(
+        provider_id="mcp.marketplaces",
+        query=query,
+        db=db,
+        ha_api=ha_api,
+        options=options,
+        dev=dev,
+        speaker=speaker,
+        on_progress=on_progress,
+        tool_filter=lambda n: not str(n).startswith("cian_"),
+        extra_rules=extra_rules,
+        card_title_prefix="🛒 Подборка",
+        watch_payload_extra={"is_cian": False, "is_shop": True},
+        rich_kind="marketplace",
+        wizard_kind="shop",
+        default_max_steps=4,
+        default_max_mcp_calls=6,
+        arg_sanitizer=_shop_arg_sanitizer,
+    )
     hist_text = "\n".join(hist_lines) if hist_lines else "(история пуста)"
 
     if on_progress:

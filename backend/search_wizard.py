@@ -186,12 +186,32 @@ async def maybe_start_search_wizard(
             f"{{\"id\": \"g1\", \"title\": \"Уточнение\", \"multi\": false, \"options\": [\"вариант 1\", \"вариант 2\"]}}"
             f"]}}"
         )
+    elif kind == "cian":
+        hist_block = f"\nИстория треда:\n{hist_text[:1500]}\n" if hist_text and hist_text != "(история пуста)" else ""
+        extra_block = f"\nПравила провайдера:\n{extra_probe_info[:1500]}\n" if extra_probe_info else ""
+        prompt = (
+            f"Ты умный Шаг 0 (проверка перед запуском) для подбора недвижимости на Циан.\n"
+            f"{hist_block}{extra_block}"
+            f"Текущий запрос пользователя: {query}\n\n"
+            f"Реши, нужно ли уточнить 1–3 важных параметра (покупка/аренда, бюджет, комнаты, район, апартаменты/1 этаж).\n"
+            f"- Если запрос уже достаточно конкретный — верни `{{\"need_wizard\": false}}`.\n"
+            f"- Если широкий — верни СТРОГО валидный JSON без markdown (по 2–3 коротких варианта до 22 символов):\n"
+            f"{{\"need_wizard\": true, \"intro\": \"1 короткое предложение\", \"groups\": ["
+            f"{{\"id\": \"g1\", \"title\": \"Бюджет\", \"multi\": false, \"options\": [\"до 15 млн\", \"до 25 млн\", \"до 40 млн\"]}}"
+            f"]}}"
+        )
     else:
-        domain_hint = "Подбор товара на маркетплейсах. Полезные группы: бюджет, ключевая фишка/характеристика, площадка (РФ или AliExpress)."
-        extra_block = f"\nДанные справочника:\n{extra_probe_info[:1500]}\n" if extra_probe_info else ""
+        domain_hint = (
+            f"Умный подбор через MCP-провайдер ({kind[6:]}). Опирайся на правила провайдера ниже."
+            if kind.startswith("smart:")
+            else "Подбор товара на маркетплейсах. Полезные группы: бюджет, ключевая фишка/характеристика, площадка (РФ или AliExpress)."
+        )
+        hist_block = f"\nИстория треда:\n{hist_text[:1200]}\n" if hist_text and hist_text != "(история пуста)" else ""
+        extra_block = f"\nДанные справочника/правила провайдера:\n{extra_probe_info[:1500]}\n" if extra_probe_info else ""
         prompt = (
             f"Ты умный конструктор подбора. {domain_hint}\n"
-            f"Запрос пользователя: {query}\n{extra_block}\n"
+            f"{hist_block}{extra_block}"
+            f"Запрос пользователя: {query}\n\n"
             f"Реши, нужно ли уточнить 1–3 важных параметра перед запуском тяжёлого поиска.\n"
             f"- Если запрос уже достаточно конкретный — верни `{{\"need_wizard\": false}}`.\n"
             f"- Если широкий — верни СТРОГО валидный JSON без markdown с 1–3 группами (по 2–3 коротких варианта в каждой, до 20 символов на кнопку):\n"
@@ -389,6 +409,12 @@ async def handle_wizard_run(payload: Dict[str, Any], ctx: Dict[str, Any]) -> str
     if kind == "shop":
         from shop_pipeline import run_shop_agent
         await run_shop_agent(query=final_query, db=db, ha_api=ha_api, options=opts, dev=dev, speaker=speaker)
+    elif kind == "cian":
+        from cian_pipeline import run_cian_agent
+        await run_cian_agent(query=final_query, db=db, ha_api=ha_api, options=opts, dev=dev, speaker=speaker)
+    elif kind.startswith("smart:"):
+        from smart_search_engine import run_smart_search
+        await run_smart_search(provider_id=kind[6:], query=final_query, db=db, ha_api=ha_api, options=opts, dev=dev, speaker=speaker)
     else:
         from travel_pipeline import run_travel_agent
         await run_travel_agent(query=final_query, db=db, ha_api=ha_api, options=opts, dev=dev, speaker=speaker)

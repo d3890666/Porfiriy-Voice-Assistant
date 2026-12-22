@@ -384,6 +384,94 @@ export function PluginsPage({ providers, options, initialProviderId, initialTab,
                 </div>
               );
             })()}
+            {selectedProv.kind !== 'builtin' && selectedProv.id !== 'mcp.travel' && (() => {
+              let parsed = {};
+              try { parsed = JSON.parse(provConfigJson || '{}'); } catch {}
+              const isMarket = selectedProv.id === 'mcp.marketplaces';
+              const smartOn = isMarket ? true : Boolean(parsed.smart_search_enabled);
+              const wizardOn = parsed.smart_search_wizard !== false;
+              const maxSteps = parsed.smart_search_max_steps ?? 4;
+              const maxCalls = parsed.smart_search_max_mcp_calls ?? (isMarket ? 6 : 10);
+              const hintVal = typeof parsed.prompt_hint === 'string' ? parsed.prompt_hint : '';
+              const patchCfg = (patch) => {
+                setProvConfigJson(JSON.stringify({ ...parsed, ...patch }, null, 2));
+              };
+              return (
+                <details class="accordion" open>
+                  <summary>
+                    <span>🧠 Умный поиск (ReAct)</span>
+                    <span>▾</span>
+                  </summary>
+                  <div class="accordion-body">
+                    <div class="field-row">
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ fontWeight: 600 }}>Включить умный поиск (ReAct)</div>
+                        <div class="field-hint">
+                          {isMarket ? 'Для маркетплейсов и Циан включён автоматически.' : 'Оборачивает инструменты этого MCP в ReAct-агент с Serper.'}
+                        </div>
+                      </div>
+                      <label class="switch">
+                        <input
+                          type="checkbox"
+                          checked={smartOn}
+                          disabled={isMarket}
+                          onChange={(e) => patchCfg({ smart_search_enabled: e.currentTarget.checked })}
+                        />
+                        <span class="switch-track" />
+                      </label>
+                    </div>
+                    <div class="field-row">
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ fontWeight: 600 }}>Уточнять перед поиском (Визард)</div>
+                        <div class="field-hint">Кнопки уточнения параметров на широких запросах в Telegram.</div>
+                      </div>
+                      <label class="switch">
+                        <input
+                          type="checkbox"
+                          checked={wizardOn}
+                          onChange={(e) => patchCfg({ smart_search_wizard: e.currentTarget.checked })}
+                        />
+                        <span class="switch-track" />
+                      </label>
+                    </div>
+                    <div class="grid-2" style={{ gap: '10px', marginTop: '8px' }}>
+                      <div class="field">
+                        <label class="field-label">Макс. шагов</label>
+                        <input
+                          class="input"
+                          type="number"
+                          min="1"
+                          max="6"
+                          value={maxSteps}
+                          onInput={(e) => patchCfg({ smart_search_max_steps: Math.max(1, Math.min(6, Number(e.currentTarget.value) || 4)) })}
+                        />
+                      </div>
+                      <div class="field">
+                        <label class="field-label">Макс. вызовов MCP</label>
+                        <input
+                          class="input"
+                          type="number"
+                          min="1"
+                          max="25"
+                          value={maxCalls}
+                          onInput={(e) => patchCfg({ smart_search_max_mcp_calls: Math.max(1, Math.min(25, Number(e.currentTarget.value) || 8)) })}
+                        />
+                      </div>
+                    </div>
+                    <div class="field" style={{ marginTop: '8px' }}>
+                      <label class="field-label">Правила и нюансы поиска (prompt_hint)</label>
+                      <textarea
+                        class="textarea"
+                        rows={4}
+                        placeholder="Например: проверять наличие в Москве, учитывать вес и доставку..."
+                        value={hintVal}
+                        onInput={(e) => patchCfg({ prompt_hint: e.currentTarget.value })}
+                      />
+                    </div>
+                  </div>
+                </details>
+              );
+            })()}
             {(selectedProv.cached_tools || []).length > 0 && (() => {
               let parsed = {};
               try { parsed = JSON.parse(provConfigJson || '{}'); } catch {}
