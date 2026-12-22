@@ -576,11 +576,12 @@ class BigModelPool:
 
         tested: List[Dict[str, Any]] = []
         working: List[Dict[str, Any]] = []
+        api_key_str = str(options.get("gemini_api_key") or "")
         for idx, cand in enumerate(candidates):
             if len(working) >= limit_n:
                 break
             mid = cand["model"]
-            res = await self.test_model(mid, options, enable_google_search=False)
+            res = await self.test_model(mid, api_key_str, enable_google_search=False)
             ok = bool(res.get("success"))
             rec = {
                 "model": mid,
