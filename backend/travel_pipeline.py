@@ -20,6 +20,31 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 logger = logging.getLogger("travel_pipeline")
 
 
+def _resolve_flight_destination(resort: str, country: str, user_query: str = "") -> str:
+    r = (resort or "").strip()
+    c = (country or "").strip()
+    r_low = r.lower()
+    c_low = c.lower()
+    q_low = (user_query or "").lower()
+
+    if any(k in r_low for k in ("макади", "сахл", "эль-гун", "эль гун", "сома б", "сафаг", "марса алам", "хургад")):
+        return "Хургада"
+    if any(k in r_low for k in ("шарм", "дахаб", "наама", "шаркс", "набк")):
+        return "Шарм-эль-Шейх"
+    if r:
+        return r.split(":", 1)[0].strip()
+
+    if "египет" in c_low or "egypt" in c_low:
+        return "Шарм-эль-Шейх" if any(k in q_low for k in ("шарм", "дахаб", "наама", "набк")) else "Хургада"
+    if "турци" in c_low or "turkey" in c_low:
+        return "Бодрум" if "бодрум" in q_low else ("Даламан" if any(k in q_low for k in ("далам", "мармар", "фетх")) else "Анталья")
+    if "оаэ" in c_low or "uae" in c_low or "эмират" in c_low:
+        return "Абу-Даби" if "абу" in q_low else "Дубай"
+    if "таиланд" in c_low or "thailand" in c_low:
+        return "Паттайя" if "паттай" in q_low else "Пхукет"
+    return c
+
+
 def _extract_mcp_json(res: Any) -> Dict[str, Any]:
     if not isinstance(res, dict):
         return {}
@@ -309,7 +334,11 @@ async def run_expert_tour_pipeline(
     # when strict_direct is active so Stage 2 finishes in ~20-25s instead of ~65s.
     import datetime as _dt
     dep_city = str(clean_args.get("departure_city") or "Москва").strip()
-    dest = str(clean_args.get("resort") or clean_args.get("country") or "").strip()
+    dest = _resolve_flight_destination(
+        str(clean_args.get("resort") or ""),
+        str(clean_args.get("country") or ""),
+        user_query,
+    )
     d_from = str(clean_args.get("date_from") or "").strip()
     nights_min = int(clean_args.get("nights_min") or 6)
     adults = int(clean_args.get("adults") or 2)
@@ -845,7 +874,7 @@ async def run_travel_agent(
         f"- search_activities: city, query, date_from, date_to, persons, limit (10).\n\n"
         f"ПРАВИЛА:\n"
         f"1. Если нужный месяц уже прошёл в текущем году — ставь следующий год.\n"
-        f"2. `date_to` — это ПОСЛЕДНЯЯ ДАТА ВЫЛЕТА, а НЕ дата возвращения! Если пользователь указал «прилёт до DD.MM включительно, N ночей», вычитай N дней (например, прилёт до 08.03, 6 ночей -> `date_to = \"2027-03-02\"`). Если названа конкретная дата вылета («на 27-е», «вылет 27 февраля») — ставь `date_from = date_to = \"2027-02-27\"`. Для search_tours/search_hotels всегда ставь `limit=20` и `adults=2` (если состав не указан).\n"
+        f"2. `date_to` — это ПОСЛЕДНЯЯ ДАТА ВЫЛЕТА, а НЕ дата возвращения! Если пользователь указал «прилёт до DD.MM включительно, N ночей», вычитай N дней (например, прилёт до 08.03, 6 ночей -> `date_to = \"2027-03-02\"`). Если названа конкретная дата вылета («на 27-е», «вылет 27 февраля») — ставь `date_from = date_to = \"2027-02-27\"`. Для search_tours/search_hotels всегда ставь `limit=20`, `adults=2` и `departure_city=\"Москва\"` (если город вылета не указан явно). Для бухт/районов (Макади, Сахл Хашиш, Эль-Гуна, Сома Бэй) оставляй `resort=\"Хургада\"`.\n"
         f"3. Если в истории или запросе перечислены конкретные отели — перенеси ВСЕ их названия латиницей в `hotels`.\n"
         f"4. Для «лучший/хороший отель» или бюджета >=120000₽ ставь stars_min=5 и для пляжных стран (Египет/Турция/ОАЭ) meal=\"AI\".\n"
         f"5. Заполни `fallback_args` (чуть шире даты или без price_max/stars_min=4), если основной запрос может вернуть пусто.\n\n"
@@ -882,7 +911,11 @@ async def run_travel_agent(
     )
     strict_direct = not allow_transfers
     args = _sanitize_travel_dates(tool_name, plan.get("args") or {})
+    if tool_name in ("search_tours", "search_hotels", "get_cheapest_travelata_tours") and not str(args.get("departure_city") or "").strip():
+        args["departure_city"] = "Москва"
     fallback_args = _sanitize_travel_dates(tool_name, plan.get("fallback_args") or {}) if isinstance(plan.get("fallback_args"), dict) and plan.get("fallback_args") else None
+    if fallback_args and tool_name in ("search_tours", "search_hotels", "get_cheapest_travelata_tours") and not str(fallback_args.get("departure_city") or "").strip():
+        fallback_args["departure_city"] = "Москва"
 
     logger.info(f"[TRAVEL-AGENT] Planned tool={tool_name} args={json.dumps(args, ensure_ascii=False)}")
 

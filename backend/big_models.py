@@ -137,7 +137,9 @@ class BigModelPool:
         return {"removed": removed, "health": self.get_health_map()}
 
     def _compute_ban_duration_s(self, error: str) -> float:
-        low = (error or "").lower()
+        low = (error or "").strip().lower()
+        if not low:
+            return 120.0
         if any(tok in low for tok in ("503", "unavailable", "high demand", "overloaded", "timeout", "timed out")):
             return 120.0
         if any(tok in low for tok in ("429", "resource_exhausted", "rate limit")):
@@ -460,9 +462,9 @@ class BigModelPool:
                         "latency_ms": dur,
                     }
                 except Exception as e:
-                    model_err = str(e)
-                    last_err = f"{mid}: {e}"
-                    logger.warning(f"[BIG-POOL] Attempt failed on '{mid}' (key #{k_idx + 1}/{len(keys)}): {e}")
+                    model_err = str(e) or type(e).__name__
+                    last_err = f"{mid}: {model_err}"
+                    logger.warning(f"[BIG-POOL] Attempt failed on '{mid}' (key #{k_idx + 1}/{len(keys)}): {model_err}")
                     if _is_model_not_found_error(model_err):
                         break
                     if _is_quota_or_rate_error(model_err) and k_idx + 1 < len(keys):
