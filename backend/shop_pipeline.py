@@ -375,6 +375,32 @@ async def run_shop_agent(
         if "ozon" in sources
         else "4. Оценивай найденные предложения строго по всем требованиям из исходного запроса (размер, особенности, бюджет). Если конкретный параметр не подтверждён в названии карточки — честно пометь это.\n"
     )
+    serper_text = ""
+    serper_key = str((options or {}).get("serper_api_key") or "").strip()
+    if soft_criteria and serper_key:
+        serper_client = None
+        try:
+            try:
+                from .serper_search import SerperSearchClient
+            except ImportError:
+                from serper_search import SerperSearchClient
+            serper_client = SerperSearchClient()
+            serper_q = f"{clean_query} {' '.join(soft_criteria[:2])} характеристики обзор"
+            serper_res = await serper_client.search(serper_q, serper_key, num=6, timeout_s=6.0)
+            if isinstance(serper_res, dict):
+                serper_text = str(serper_res.get("answer") or serper_res.get("text") or "").strip()
+            elif isinstance(serper_res, str):
+                serper_text = serper_res.strip()
+            logger.info(f"[SHOP-AGENT] Serper soft-criteria lookup: {len(serper_text)} chars")
+        except Exception as e_serp:
+            logger.warning(f"[SHOP-AGENT] Serper soft-criteria lookup failed: {e_serp}")
+        finally:
+            if serper_client is not None:
+                try:
+                    await serper_client.close()
+                except Exception:
+                    pass
+
     soft_block = ""
     if soft_criteria:
         soft_block = (
@@ -382,6 +408,7 @@ async def run_shop_agent(
             f"- {'; '.join(soft_criteria)}\n"
             f"Выбирай СТРОГО из найденных товаров ниже; если какая-то характеристика не подтверждена — честно предупреди.\n"
         )
+    serper_section = f"\n\nСПРАВКА ИЗ GOOGLE (Serper):\n{serper_text[:5000]}\n" if serper_text else ""
     card_prompt = (
         f"Исходный запрос пользователя: {query}\n"
         f"Поисковый запрос: {clean_query} | Площадки: {', '.join(sources)}\n{soft_block}\n"
@@ -397,13 +424,13 @@ async def run_shop_agent(
         f"6. Если ниже есть блок отзывов — добавь 1 короткую строку плюсов/подвохов для лидера.\n"
         f"7. В начале заголовок: 🛒 <b>Подборка: {query}</b>\n"
         f"8. В конце: 💡 <b>Рекомендация:</b> 1–2 предложения, что лучше взять и почему.\n\n"
-        f"ДАННЫЕ:\n{raw_json[:120000]}{reviews_section}"
+        f"ДАННЫЕ:\n{raw_json[:120000]}{reviews_section}{serper_section}"
     )
 
     big_res = await big_model_pool_singleton.run_text_task(
         card_prompt,
         options,
-        enable_google_search=bool(soft_criteria),
+        enable_google_search=False,
     )
     if not (big_res.get("success") and (big_res.get("text") or "").strip()):
         return {"status": "error", "error": "Не удалось сформировать подборку товаров."}

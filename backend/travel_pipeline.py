@@ -723,9 +723,10 @@ async def run_expert_tour_pipeline(
             serper_q = f"{dest} отели 5 звезд {' '.join(soft_list_prompt[:2])} год открытия реновация"
             serper_res = await serper_client.search(serper_q, serper_key, num=8, timeout_s=6.0)
             if isinstance(serper_res, dict):
-                serper_text = str(serper_res.get("text") or "").strip()
+                serper_text = str(serper_res.get("answer") or serper_res.get("text") or "").strip()
             elif isinstance(serper_res, str):
                 serper_text = serper_res.strip()
+            logger.info(f"[TRAVEL-PIPELINE] Serper soft-criteria lookup: {len(serper_text)} chars")
         except Exception as e_serp:
             logger.warning(f"[TRAVEL-PIPELINE] Serper soft-criteria lookup failed: {e_serp}")
         finally:
@@ -763,7 +764,7 @@ async def run_expert_tour_pipeline(
     big_res = await big_model_pool.run_text_task(
         expert_prompt,
         options,
-        enable_google_search=bool(soft_list_prompt and not serper_text),
+        enable_google_search=False,
     )
     if not (big_res.get("success") and (big_res.get("text") or "").strip()):
         return None
