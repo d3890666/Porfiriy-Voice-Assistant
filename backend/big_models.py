@@ -53,6 +53,7 @@ class BigModelPool:
         self._db: Any = None
         self._kv_key = "big_models_health_v1"
         self._key_offset: int = 0
+        self._model_rr_offset: int = 0
 
     def configure_db(self, db: Any) -> None:
         """Подключает SQLite KV и загружает сохранённые статусы и баны моделей."""
@@ -423,6 +424,17 @@ class BigModelPool:
         if not alive_candidates:
             alive_candidates = candidates
 
+        if len(alive_candidates) > 1:
+            if pref and str(alive_candidates[0]["model"]).strip() == pref:
+                rest = alive_candidates[1:]
+                rot = self._model_rr_offset % len(rest)
+                self._model_rr_offset += 1
+                alive_candidates = [alive_candidates[0]] + rest[rot:] + rest[:rot]
+            else:
+                rot = self._model_rr_offset % len(alive_candidates)
+                self._model_rr_offset += 1
+                alive_candidates = alive_candidates[rot:] + alive_candidates[:rot]
+
         last_err = ""
         for item in alive_candidates:
             mid = str(item["model"]).strip()
@@ -465,6 +477,134 @@ class BigModelPool:
         return {
             "success": False,
             "error": f"Все большие модели из пула не ответили ({last_err})",
+        }
+
+    @staticmethod
+    def _score_model_for_pool(model_id: str, strategy: str = "balanced") -> float | None:
+        import re as _re
+        mid = str(model_id or "").strip().lower()
+        if mid.startswith("models/"):
+            short = mid[7:]
+        else:
+            short = mid
+        if not short.startswith("gemini-"):
+            return None
+        excluded = (
+            "image", "tts", "transcribe", "translate", "live", "native-audio",
+            "embedding", "lyria", "genie", "nano-banana", "robotics", "computer-use",
+            "aqa", "deep-research", "decision", "antigravity", "gemma",
+        )
+        if any(tok in short for tok in excluded):
+            return None
+
+        m_ver = _re.search(r"gemini-(\d+(?:\.\d+)?)", short)
+        ver = float(m_ver.group(1)) if m_ver else 3.0
+        is_preview = any(tok in short for tok in ("preview", "-exp"))
+        is_latest = short.endswith("-latest")
+        is_gen4 = ver >= 4.0 or any(tok in short for tok in ("neon", "carbon", "helium", "hydrogen", "argon"))
+        is_pro = "pro" in short
+        is_flash_lite = "flash-lite" in short
+        is_flash = ("flash" in short) and not is_flash_lite
+
+        score = ver * 10.0
+        if strategy == "smartest":
+            if is_gen4:
+                score += 25.0
+            elif is_pro:
+                score += 18.0
+            elif is_flash:
+                score += 10.0
+            elif is_flash_lite:
+                score += 2.0
+        elif strategy == "fast_quota":
+            if is_flash_lite:
+                score += 22.0
+            elif is_flash:
+                score += 16.0
+            elif is_gen4:
+                score += 8.0
+            elif is_pro:
+                score += 2.0
+        else:  # balanced
+            if is_gen4:
+                score += 16.0
+            elif is_flash:
+                score += 14.0
+            elif is_flash_lite:
+                score += 12.0
+            elif is_pro:
+                score += 10.0
+
+        if is_latest:
+            score += 3.0
+        if is_preview:
+            score -= 2.5
+        return round(score, 2)
+
+    async def auto_discover_and_build_pool(
+        self,
+        options: Dict[str, Any],
+        *,
+        available_models: List[Dict[str, Any]],
+        strategy: str = "balanced",
+        max_models: int = 8,
+        max_candidates: int = 16,
+    ) -> Dict[str, Any]:
+        strat = (strategy or "balanced").strip().lower()
+        if strat not in ("balanced", "smartest", "fast_quota"):
+            strat = "balanced"
+        limit_n = max(1, min(10, int(max_models or 8)))
+        cand_n = max(limit_n, min(24, int(max_candidates or 16)))
+
+        scored: List[Dict[str, Any]] = []
+        seen: set[str] = set()
+        for entry in available_models or []:
+            raw_id = str(entry.get("id") or entry.get("name") or "").strip() if isinstance(entry, dict) else str(entry or "").strip()
+            if not raw_id:
+                continue
+            mid = raw_id if raw_id.startswith("models/") else f"models/{raw_id}"
+            if mid in seen:
+                continue
+            seen.add(mid)
+            sc = self._score_model_for_pool(mid, strat)
+            if sc is None:
+                continue
+            scored.append({"model": mid, "score": sc})
+
+        scored.sort(key=lambda x: (-x["score"], x["model"]))
+        candidates = scored[:cand_n]
+
+        tested: List[Dict[str, Any]] = []
+        working: List[Dict[str, Any]] = []
+        for idx, cand in enumerate(candidates):
+            if len(working) >= limit_n:
+                break
+            mid = cand["model"]
+            res = await self.test_model(mid, options, enable_google_search=False)
+            ok = bool(res.get("success"))
+            rec = {
+                "model": mid,
+                "score": cand["score"],
+                "ok": ok,
+                "latency_ms": int(res.get("latency_ms") or 0),
+                "error": "" if ok else str(res.get("error") or "")[:180],
+            }
+            tested.append(rec)
+            if ok:
+                working.append(rec)
+            if idx + 1 < len(candidates) and len(working) < limit_n:
+                await asyncio.sleep(1.2)
+
+        pool = [
+            {"model": item["model"], "priority": idx + 1, "enabled": True}
+            for idx, item in enumerate(working[:limit_n])
+        ]
+        return {
+            "success": bool(pool),
+            "strategy": strat,
+            "pool": pool,
+            "working_count": len(pool),
+            "tested": tested,
         }
 
     async def run_vision_task(

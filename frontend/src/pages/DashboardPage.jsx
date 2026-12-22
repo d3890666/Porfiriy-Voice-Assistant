@@ -136,9 +136,14 @@ export function DashboardPage({ cluster, quietStatus, intercomStatus, onNavigate
               <div class="field-label">🚪 Слежка за домофоном</div>
               <div class="field-hint">Статус: {intercomStatus?.state || 'idle'}</div>
             </div>
-            <button type="button" class="btn sm" onClick={toggleIntercom}>
-              {intercomStatus?.state && intercomStatus.state !== 'idle' ? 'Остановить' : 'Запустить 15 мин'}
-            </button>
+            <div class="row">
+              <button type="button" class="btn sm" onClick={toggleIntercom}>
+                {intercomStatus?.state && intercomStatus.state !== 'idle' ? 'Остановить' : 'Запустить 15 мин'}
+              </button>
+              <button type="button" class="btn sm" onClick={() => onNavigate('plugins', { tab: 'intercom' })}>
+                Настроить →
+              </button>
+            </div>
           </div>
           <div class="field-row">
             <div>

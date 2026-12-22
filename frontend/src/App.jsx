@@ -210,6 +210,9 @@ export function App() {
               providers={providers}
               options={options}
               initialProviderId={pageParams.providerId}
+              initialTab={pageParams.tab}
+              intercomStatus={intercomStatus}
+              onRefreshCore={loadCore}
               onSaveGlobal={saveGlobal}
               onRefreshProviders={loadProviders}
               onNotify={notify}

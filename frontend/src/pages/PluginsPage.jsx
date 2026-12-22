@@ -3,10 +3,10 @@ import { useEffect, useState } from 'preact/hooks';
 import { api } from '../api/client';
 import { Drawer } from '../components/Drawer';
 import { SchemaForm } from '../components/SchemaForm';
-import { TG_HOOKS_SCHEMA } from '../schemas/settingsSchemas';
+import { INTERCOM_SCHEMA, TG_HOOKS_SCHEMA } from '../schemas/settingsSchemas';
 
-export function PluginsPage({ providers, options, initialProviderId, onSaveGlobal, onRefreshProviders, onNotify }) {
-  const [tab, setTab] = useState('plugins');
+export function PluginsPage({ providers, options, initialProviderId, initialTab, intercomStatus, onRefreshCore, onSaveGlobal, onRefreshProviders, onNotify }) {
+  const [tab, setTab] = useState(initialTab || 'plugins');
   const [selectedProv, setSelectedProv] = useState(null);
   const [provConfigJson, setProvConfigJson] = useState('{}');
   const [provTitle, setProvTitle] = useState('');
@@ -29,6 +29,27 @@ export function PluginsPage({ providers, options, initialProviderId, onSaveGloba
   // Schedules
   const [schedules, setSchedules] = useState([]);
   const [runsModal, setRunsModal] = useState(null);
+
+  const [intercomDraft, setIntercomDraft] = useState({});
+  useEffect(() => {
+    setIntercomDraft({
+      intercom_camera_entity: options?.intercom_camera_entity || 'camera.251_vol_nyj_11',
+      intercom_switch_entity: options?.intercom_switch_entity || 'switch.251_vol_nyj_11',
+      intercom_sface_threshold: options?.intercom_sface_threshold ?? 0.38,
+      intercom_yunet_score: options?.intercom_yunet_score ?? 0.72,
+      intercom_min_face_pct: options?.intercom_min_face_pct ?? 9.5,
+      intercom_fps: options?.intercom_fps ?? 1.5,
+      intercom_require_gemini: options?.intercom_require_gemini !== false,
+      intercom_debug_tg: Boolean(options?.intercom_debug_tg),
+      intercom_dry_run: Boolean(options?.intercom_dry_run),
+      intercom_open_on_ring: Boolean(options?.intercom_open_on_ring),
+      intercom_ring_sensor: options?.intercom_ring_sensor || 'sensor.pixel_9_last_notification',
+    });
+  }, [options]);
+
+  useEffect(() => {
+    if (initialTab) setTab(initialTab);
+  }, [initialTab]);
 
   useEffect(() => {
     if (initialProviderId) {
@@ -122,6 +143,7 @@ export function PluginsPage({ providers, options, initialProviderId, onSaveGloba
         <button type="button" class={`tab ${tab === 'plugins' ? 'active' : ''}`} onClick={() => setTab('plugins')}>🧩 Плагины и MCP ({providers.length})</button>
         <button type="button" class={`tab ${tab === 'hooks' ? 'active' : ''}`} onClick={() => setTab('hooks')}>🪝 Telegram-хуки</button>
         <button type="button" class={`tab ${tab === 'memory' ? 'active' : ''}`} onClick={() => setTab('memory')}>🧠 Память и Списки</button>
+        <button type="button" class={`tab ${tab === 'intercom' ? 'active' : ''}`} onClick={() => setTab('intercom')}>🚪 Домофон</button>
         <button type="button" class={`tab ${tab === 'schedules' ? 'active' : ''}`} onClick={() => setTab('schedules')}>⏰ Планировщик</button>
       </div>
 
@@ -236,6 +258,37 @@ export function PluginsPage({ providers, options, initialProviderId, onSaveGloba
                 <button type="button" class="btn sm danger" onClick={() => api.del(`api/memory/${m.id}`).then(() => loadMemory(memQuery, memKindFilter))}>✕</button>
               </div>
             ))}
+          </div>
+        </div>
+      )}
+
+      {tab === 'intercom' && (
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <div class="card-title">🚪 Настройки домофона</div>
+              <div class="muted">Статус: <strong>{intercomStatus?.state || 'idle'}</strong></div>
+            </div>
+            <button
+              type="button"
+              class="btn sm"
+              onClick={async () => {
+                const active = intercomStatus?.state && intercomStatus.state !== 'idle';
+                try {
+                  await api.post('api/intercom_watch', { action: active ? 'stop' : 'start', duration_minutes: 15 });
+                  onNotify(active ? 'Слежка остановлена' : 'Слежка запущена на 15 мин', 'ok');
+                  if (onRefreshCore) onRefreshCore();
+                } catch (e) {
+                  onNotify(e.message, 'err');
+                }
+              }}
+            >
+              {intercomStatus?.state && intercomStatus.state !== 'idle' ? 'Остановить' : 'Запустить 15 мин'}
+            </button>
+          </div>
+          <SchemaForm fields={INTERCOM_SCHEMA} values={intercomDraft} onChange={setIntercomDraft} />
+          <div class="row" style={{ justifyContent: 'flex-end', marginTop: 10 }}>
+            <button type="button" class="btn sm primary" onClick={() => onSaveGlobal(intercomDraft)}>Сохранить</button>
           </div>
         </div>
       )}

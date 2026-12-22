@@ -47,6 +47,20 @@ export const TG_HOOKS_SCHEMA = [
   { key: 'tg_video_downloader_enabled', label: 'Скачивание видео по ссылке (Instagram / TikTok / Shorts / VK)', type: 'toggle', default: true, hint: 'Работает напрямую через yt-dlp без вызова LLM' },
 ];
 
+export const INTERCOM_SCHEMA = [
+  { key: 'intercom_camera_entity', label: 'Камера домофона (HA entity)', type: 'text', default: 'camera.251_vol_nyj_11', placeholder: 'camera.251_vol_nyj_11' },
+  { key: 'intercom_switch_entity', label: 'Замок / кнопка открытия (HA entity)', type: 'text', default: 'switch.251_vol_nyj_11', placeholder: 'switch.251_vol_nyj_11' },
+  { key: 'intercom_sface_threshold', label: 'Порог SFace (сходство лица)', type: 'slider', min: 0.2, max: 0.7, step: 0.02, default: 0.38, format: (v) => Number(v).toFixed(2) },
+  { key: 'intercom_yunet_score', label: 'Порог детектора лиц YuNet', type: 'slider', min: 0.4, max: 0.95, step: 0.02, default: 0.72, format: (v) => Number(v).toFixed(2) },
+  { key: 'intercom_min_face_pct', label: 'Мин. размер лица (% высоты кадра)', type: 'slider', min: 3, max: 25, step: 0.5, default: 9.5, format: (v) => `${Number(v).toFixed(1)}%` },
+  { key: 'intercom_fps', label: 'Частота кадров (FPS)', type: 'slider', min: 0.5, max: 4.0, step: 0.5, default: 1.5, format: (v) => `${Number(v).toFixed(1)}` },
+  { key: 'intercom_require_gemini', label: 'Проверять спорные лица через Gemini', type: 'toggle', default: true },
+  { key: 'intercom_debug_tg', label: 'Шлёпнуть отладочные кадры в Telegram', type: 'toggle', default: false },
+  { key: 'intercom_dry_run', label: 'Тестовый режим (не открывать замок)', type: 'toggle', default: false },
+  { key: 'intercom_open_on_ring', label: 'Авто-запуск по звонку в домофон', type: 'toggle', default: false },
+  { key: 'intercom_ring_sensor', label: 'Сенсор уведомления о звонке', type: 'text', default: 'sensor.pixel_9_last_notification', placeholder: 'sensor.pixel_9_last_notification' },
+];
+
 export const CLUSTER_CONFIG_SCHEMA = [
   { key: 'cluster_enabled', label: 'Кластер двух домов (Москва ↔ Дача)', type: 'toggle', default: false },
   { key: 'cluster_site_id', label: 'ID этого узла', type: 'text', default: 'moscow', placeholder: 'moscow или dacha' },
@@ -73,6 +87,7 @@ export function buildSearchIndex(providers = []) {
     { id: 'nav-devices', title: 'Устройства и Станции', hint: 'Громкость, VAD, SSH, Wi-Fi, AirPlay, WakeWord', section: 'Устройства', target: { page: 'devices' } },
     { id: 'nav-users', title: 'Жильцы и Биометрия', hint: 'Telegram, трекеры HA, фото домофона, Voiceprint', section: 'Жильцы', target: { page: 'users' } },
     { id: 'nav-plugins', title: 'Плагины, Память и Планировщик', hint: 'MCP, Telegram-хуки, списки, расписания', section: 'Плагины', target: { page: 'plugins' } },
+    { id: 'nav-intercom', title: 'Домофон (настройки камеры и порогов)', hint: 'Камера, замок, SFace, YuNet, отладка TG', section: 'Плагины', target: { page: 'plugins', tab: 'intercom' } },
     { id: 'nav-models', title: 'Модели, Ключи и Баны BigModelPool', hint: 'Gemini Live, fallback, Serper, сброс банов', section: 'Система', target: { page: 'system', tab: 'models' } },
     { id: 'nav-prompts', title: 'Редактор промптов', hint: 'Персона, Умный дом, Музыка, Камеры', section: 'Система', target: { page: 'system', tab: 'prompts' } },
     { id: 'nav-cluster', title: 'Кластер и Бэкапы', hint: 'Синхронизация Москва ↔ Дача, скачать/восстановить БД', section: 'Система', target: { page: 'system', tab: 'cluster' } },

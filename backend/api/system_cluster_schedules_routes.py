@@ -172,6 +172,10 @@ class SystemClusterSchedulesRoutesMixin:
                 "quiet_mode_entities", "quiet_mode_ww_threshold",
                 "quiet_mode_mute_wake_earcon", "quiet_mode_volume",
                 "quiet_mode_silence_dbfs", "quiet_mode_force",
+                "intercom_camera_entity", "intercom_switch_entity", "intercom_ring_sensor",
+                "intercom_min_face_pct", "intercom_yunet_score", "intercom_gemini_confidence",
+                "intercom_fps", "intercom_sface_threshold",
+                "intercom_debug_tg", "intercom_dry_run", "intercom_open_on_ring", "intercom_require_gemini",
             ]
             
             for field in allowed_fields:
@@ -235,8 +239,13 @@ class SystemClusterSchedulesRoutesMixin:
                             pass
                     elif field == "ww_server_model_path":
                         updated_opts[field] = str(val or "porfiriy.onnx").strip() or "porfiriy.onnx"
-                    elif field in ["enable_google_search", "enable_barge_in", "regenerate_phrases", "openai_api_enabled", "big_models_enabled", "earcon_volume_enabled", "earcon_smarthome_enabled", "earcon_eos_enabled", "quiet_mode_enabled", "quiet_mode_mute_wake_earcon", "normalize_numbers_enabled", "ww_server_enabled", "ww_server_capture_enabled"]:
+                    elif field in ["enable_google_search", "enable_barge_in", "regenerate_phrases", "openai_api_enabled", "big_models_enabled", "earcon_volume_enabled", "earcon_smarthome_enabled", "earcon_eos_enabled", "quiet_mode_enabled", "quiet_mode_mute_wake_earcon", "normalize_numbers_enabled", "ww_server_enabled", "ww_server_capture_enabled", "intercom_debug_tg", "intercom_dry_run", "intercom_open_on_ring", "intercom_require_gemini"]:
                         updated_opts[field] = bool(val)
+                    elif field in ["intercom_min_face_pct", "intercom_yunet_score", "intercom_gemini_confidence", "intercom_fps", "intercom_sface_threshold"]:
+                        try:
+                            updated_opts[field] = float(val)
+                        except (ValueError, TypeError):
+                            pass
                     elif field == "quiet_mode_entities":
                         if isinstance(val, list):
                             updated_opts[field] = [str(x).strip() for x in val if str(x).strip()]
@@ -731,9 +740,45 @@ class SystemClusterSchedulesRoutesMixin:
             "success": True,
             "enabled": bool(opts.get("big_models_enabled", True)),
             "api_keys_count": len(keys),
-            "models": opts.get("big_models_list") or [],
+            "models": opts.get("big_models_pool") or [],
             "health": pool.get_health_map(),
         })
+
+    async def handle_big_models_auto_pick(self, request):
+        try:
+            body = await request.json() if request.can_read_body else {}
+        except Exception:
+            body = {}
+        opts = self.options_callback() if self.options_callback else {}
+        strategy = str((body or {}).get("strategy") or "balanced").strip().lower()
+        try:
+            max_models = max(1, min(10, int((body or {}).get("max_models") or 8)))
+        except (ValueError, TypeError):
+            max_models = 8
+        apply_now = bool((body or {}).get("apply", True))
+        models = []
+        if self.refresh_models_callback:
+            try:
+                models = await self.refresh_models_callback()
+            except Exception as e:
+                logger.warning(f"[BIG-POOL] refresh_models failed: {e}")
+        if not models and self.models_callback:
+            models = self.models_callback()
+        res = await get_big_models().auto_discover_and_build_pool(
+            opts,
+            available_models=models,
+            strategy=strategy,
+            max_models=max_models,
+        )
+        res["applied"] = False
+        if apply_now and res.get("pool"):
+            updated_opts = dict(opts)
+            updated_opts["big_models_pool"] = res["pool"]
+            updated_opts["big_models_enabled"] = True
+            if self.options_save_callback:
+                self.options_save_callback(updated_opts)
+            res["applied"] = True
+        return web.json_response(res)
 
     async def handle_big_models_unban(self, request):
         try:

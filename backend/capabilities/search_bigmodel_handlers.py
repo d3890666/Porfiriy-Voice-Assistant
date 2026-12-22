@@ -478,6 +478,42 @@ async def handle_search_bigmodel_dialogue(call: ToolExecutionCall) -> Dict[str, 
             return {"status": "ok", "model": big_res["model"], "answer": big_res["text"]}
         return {"status": "error", "error": big_res.get("error") or "Big model pool failed"}
 
+    if name == "refresh_big_models_pool":
+        try:
+            from big_models import big_model_pool_singleton
+            from config import refresh_available_models, save_options
+        except ImportError:
+            from .big_models import big_model_pool_singleton
+            from .config import refresh_available_models, save_options
+        if on_progress:
+            try:
+                await on_progress("🔄 Обновляю и тестирую пул больших моделей...")
+            except Exception:
+                pass
+        strat = str(args.get("strategy") or "balanced").strip().lower()
+        try:
+            max_m = max(1, min(10, int(args.get("max_models") or 8)))
+        except (ValueError, TypeError):
+            max_m = 8
+        models = await refresh_available_models()
+        res = await big_model_pool_singleton.auto_discover_and_build_pool(
+            options,
+            available_models=models,
+            strategy=strat,
+            max_models=max_m,
+        )
+        if res.get("pool"):
+            updated = dict(options)
+            updated["big_models_pool"] = res["pool"]
+            updated["big_models_enabled"] = True
+            save_options(updated)
+            names_str = ", ".join(m["model"].replace("models/", "") for m in res["pool"])
+            summary = f"Пул обновлён ({len(res['pool'])} шт. в round-robin, стратегия {res['strategy']}): {names_str}."
+            res["summary"] = summary
+        if turn_state is not None:
+            turn_state["tool_executed"] = True
+        return res
+
     if name == "set_dialogue_mode":
         mode_val = str(args.get("mode") or "").strip().lower()
         if mode_val not in ("conversation", "clarify_once", "end"):

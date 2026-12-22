@@ -114,31 +114,115 @@ export function SystemPage({ options, models, cluster, initialTab, onSaveGlobal,
 
           <div class="card">
             <div class="card-head">
-              <div class="card-title">🚦 Здоровье BigModelPool и баны (4ч)</div>
+              <div class="card-title">🚦 Пул больших моделей (Round-Robin, до 8 шт.)</div>
               <button
                 type="button"
                 class="btn sm"
                 onClick={() => api.post('api/big_models/unban', {}).then((r) => { setBigStatus({ ...bigStatus, health: r.health }); onNotify('Все баны сброшены', 'ok'); })}
               >
-                Сбросить все баны
+                Сбросить баны
               </button>
             </div>
-            <div class="muted" style={{ marginBottom: 10 }}>
-              Активных API-ключей: <strong>{bigStatus?.api_keys_count ?? '—'}</strong>
+            <div class="row" style={{ flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
+              <span class="muted">Активных ключей: <strong>{bigStatus?.api_keys_count ?? '—'}</strong></span>
+              <select
+                class="select"
+                style={{ width: 170 }}
+                value={draft._auto_pick_strategy || 'balanced'}
+                onChange={(e) => setDraft({ ...draft, _auto_pick_strategy: e.currentTarget.value })}
+              >
+                <option value="balanced">Баланс (4 + Flash)</option>
+                <option value="smartest">Макс. ум (4 / Pro)</option>
+                <option value="fast_quota">Макс. квота (Flash)</option>
+              </select>
+              <button
+                type="button"
+                class="btn sm primary"
+                disabled={Boolean(draft._auto_picking)}
+                onClick={async () => {
+                  setDraft({ ...draft, _auto_picking: true, _auto_pick_res: null });
+                  try {
+                    const r = await api.post('api/big_models/auto_pick', {
+                      strategy: draft._auto_pick_strategy || 'balanced',
+                      max_models: 8,
+                      apply: true,
+                    });
+                    setDraft({
+                      ...draft,
+                      big_models_pool: r.pool || draft.big_models_pool || [],
+                      _auto_picking: false,
+                      _auto_pick_res: r,
+                    });
+                    loadBigStatus();
+                    onNotify(r.success ? `Пул обновлён: ${r.working_count} моделей` : 'Не удалось подобрать рабочие модели', r.success ? 'ok' : 'err');
+                  } catch (e) {
+                    setDraft({ ...draft, _auto_picking: false });
+                    onNotify(e.message, 'err');
+                  }
+                }}
+              >
+                {draft._auto_picking ? '⏳ Тестирую…' : '✨ Автоподбор и тест (до 8)'}
+              </button>
             </div>
-            {healthEntries.length === 0 ? (
-              <div class="muted">Пока нет статистики вызовов BigModelPool.</div>
-            ) : (
-              healthEntries.map(([mid, info]) => (
+            <div class="row" style={{ gap: 8, marginBottom: 12 }}>
+              <select
+                class="select"
+                style={{ flex: 1 }}
+                value={draft._add_big_model || ''}
+                onChange={(e) => setDraft({ ...draft, _add_big_model: e.currentTarget.value })}
+              >
+                <option value="">Выберите модель для добавления в пул…</option>
+                {(models || []).filter((m) => !m.is_live).map((m) => {
+                  const mid = m.id || m.name;
+                  return <option key={mid} value={mid}>{mid}</option>;
+                })}
+              </select>
+              <button
+                type="button"
+                class="btn sm"
+                onClick={() => {
+                  const mid = draft._add_big_model;
+                  if (!mid) return;
+                  const cur = Array.isArray(draft.big_models_pool) ? [...draft.big_models_pool] : [];
+                  if (cur.some((x) => x.model === mid)) return onNotify('Модель уже в пуле', 'err');
+                  cur.push({ model: mid, priority: cur.length + 1, enabled: true });
+                  setDraft({ ...draft, big_models_pool: cur, _add_big_model: '' });
+                }}
+              >
+                + Добавить
+              </button>
+            </div>
+            {(Array.isArray(draft.big_models_pool) ? draft.big_models_pool : []).map((entry, idx) => {
+              const mid = entry.model;
+              const info = (bigStatus?.health || {})[mid] || {};
+              const move = (dir) => {
+                const copy = [...draft.big_models_pool];
+                const j = idx + dir;
+                if (j < 0 || j >= copy.length) return;
+                [copy[idx], copy[j]] = [copy[j], copy[idx]];
+                setDraft({ ...draft, big_models_pool: copy.map((it, k) => ({ ...it, priority: k + 1 })) });
+              };
+              return (
                 <div class="field-row" key={mid}>
                   <div style={{ minWidth: 0, flex: 1 }}>
-                    <div class="mono">{mid}</div>
+                    <div class="mono">{idx + 1}. {mid}</div>
                     <div class="muted">
-                      {info.banned ? `В бане до ${String(info.banned_until || '').slice(11, 16)} UTC • ${info.last_error || ''}` : `Статус: ${info.status || 'ok'} • ${info.latency_ms || 0} мс`}
+                      {info.banned
+                        ? `В бане до ${String(info.banned_until || '').slice(11, 16)} UTC • ${info.last_error || ''}`
+                        : `Статус: ${info.status || '—'} • ${info.latency_ms || 0} мс`}
                     </div>
                   </div>
-                  <div class="row">
-                    <span class={`badge ${info.banned ? 'err' : 'ok'}`}>{info.banned ? 'БАН' : 'ОК'}</span>
+                  <div class="row" style={{ gap: 4 }}>
+                    <span class={`badge ${info.banned ? 'err' : (info.status === 'ok' ? 'ok' : '')}`}>{info.banned ? 'БАН' : (info.status === 'ok' ? 'ОК' : '—')}</span>
+                    <button type="button" class="btn sm" onClick={() => move(-1)} disabled={idx === 0}>↑</button>
+                    <button type="button" class="btn sm" onClick={() => move(1)} disabled={idx === draft.big_models_pool.length - 1}>↓</button>
+                    <button
+                      type="button"
+                      class="btn sm"
+                      onClick={() => api.post('api/big_models/test', { model: mid }).then((r) => { loadBigStatus(); onNotify(r.success ? `${mid}: ОК (${r.latency_ms} мс)` : `${mid}: ${r.error}`, r.success ? 'ok' : 'err'); }).catch((e) => onNotify(e.message, 'err'))}
+                    >
+                      Тест
+                    </button>
                     {info.banned && (
                       <button
                         type="button"
@@ -148,9 +232,30 @@ export function SystemPage({ options, models, cluster, initialTab, onSaveGlobal,
                         Разбан
                       </button>
                     )}
+                    <button
+                      type="button"
+                      class="btn sm danger"
+                      onClick={() => {
+                        const copy = draft.big_models_pool.filter((_, k) => k !== idx).map((it, k) => ({ ...it, priority: k + 1 }));
+                        setDraft({ ...draft, big_models_pool: copy });
+                      }}
+                    >
+                      ✕
+                    </button>
                   </div>
                 </div>
-              ))
+              );
+            })}
+            {draft._auto_pick_res?.tested && (
+              <div style={{ marginTop: 12 }}>
+                <div class="muted" style={{ marginBottom: 6 }}>Отчёт последнего автоподбора:</div>
+                {draft._auto_pick_res.tested.map((t) => (
+                  <div class="row" key={t.model} style={{ justifyContent: 'space-between', fontSize: 12, padding: '2px 0' }}>
+                    <span class="mono">{t.model.replace('models/', '')}</span>
+                    <span class={t.ok ? 'ok' : 'muted'}>{t.ok ? `ОК ${t.latency_ms} мс` : `✗ ${String(t.error || '').slice(0, 60)}`}</span>
+                  </div>
+                ))}
+              </div>
             )}
           </div>
         </div>

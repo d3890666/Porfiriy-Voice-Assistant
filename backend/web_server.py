@@ -148,6 +148,7 @@ class WebServer(
         self.app.router.add_get("/api/activity/feed", self.handle_activity_feed)
         self.app.router.add_get("/api/big_models/status", self.handle_big_models_status)
         self.app.router.add_post("/api/big_models/unban", self.handle_big_models_unban)
+        self.app.router.add_post("/api/big_models/auto_pick", self.handle_big_models_auto_pick)
         self.app.router.add_post("/api/cluster/sync_now", self.handle_cluster_sync_now)
         self.app.router.add_post("/api/cluster/set_user_home", self.handle_cluster_set_user_home)
         self.app.router.add_get("/api/cluster/health", self.handle_cluster_p2p_health)

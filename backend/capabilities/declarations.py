@@ -435,6 +435,30 @@ def build_all_tool_declarations(
             base_decls.append(big_tool)
             declared_names.add("ask_big_model")
 
+            refresh_pool_tool = _make_decl(
+                name="refresh_big_models_pool",
+                description=(
+                    "Discover fresh Gemini models from the API, live-test the top candidates, "
+                    "and rebuild the round-robin big models pool (up to 8 working models). "
+                    "Use when asked to update/rebuild/test the pool of big models ('пересобери пул больших моделей')."
+                ),
+                parameters=types.Schema(
+                    type=types.Type.OBJECT,
+                    properties={
+                        "strategy": types.Schema(
+                            type=types.Type.STRING,
+                            description="Selection strategy: 'balanced' (default), 'smartest', or 'fast_quota'.",
+                        ),
+                        "max_models": types.Schema(
+                            type=types.Type.INTEGER,
+                            description="Max working models to keep in round-robin pool (default 8).",
+                        ),
+                    },
+                ),
+            )
+            base_decls.append(refresh_pool_tool)
+            declared_names.add("refresh_big_models_pool")
+
         dom_tool = _make_decl(
             name="get_domain_instructions",
             description=(

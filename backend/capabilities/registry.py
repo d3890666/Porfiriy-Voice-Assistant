@@ -51,6 +51,7 @@ NATIVE_CAPABILITY_DISPATCH: Dict[str, Callable[[ToolExecutionCall], Awaitable[Di
     "schedule_manage": handle_scheduler_and_bus,
     "web_search": handle_search_bigmodel_dialogue,
     "ask_big_model": handle_search_bigmodel_dialogue,
+    "refresh_big_models_pool": handle_search_bigmodel_dialogue,
     "set_dialogue_mode": handle_search_bigmodel_dialogue,
     "travel_search": handle_search_bigmodel_dialogue,
     "shop_search": handle_search_bigmodel_dialogue,
