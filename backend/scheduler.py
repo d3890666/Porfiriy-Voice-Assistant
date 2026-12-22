@@ -1049,6 +1049,7 @@ class SchedulerEngine:
             tool_executor=self.tool_executor,
             options_callback=getattr(self, "options_callback", None),
         )
+        turn_started_iso = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat()
         k_res = await kernel.run_turn(
             TurnRequest(
                 channel="scheduler_ai",
@@ -1069,11 +1070,27 @@ class SchedulerEngine:
         reply = (k_res.reply_text or "").strip()
         no_notify = reply.startswith("[NO_NOTIFY]")
         clean_reply = reply[len("[NO_NOTIFY]"):].strip() if no_notify else reply
+        should_notify = bool(clean_reply) and not no_notify
+        final_html = clean_reply
+        if should_notify:
+            try:
+                _db = getattr(self, "db", None)
+                if _db is None:
+                    from db import db_singleton as _db
+                rich = _db.find_rich_result(device_mac=f"sched_{job.get('id')}", ttl_hours=1)
+                if (
+                    isinstance(rich, dict)
+                    and rich.get("html_text")
+                    and str(rich.get("created_at") or "") >= turn_started_iso
+                ):
+                    final_html = str(rich["html_text"]).strip()
+            except Exception as e_rich:
+                logger.debug(f"[SCHEDULER] rich_result lookup skipped: {e_rich}")
         next_state = dict(prev_state)
         next_state["last_reply_preview"] = clean_reply[:300]
         return {
-            "notify": bool(clean_reply) and not no_notify,
-            "message_html": clean_reply,
+            "notify": should_notify,
+            "message_html": final_html,
             "message_voice": clean_reply[:280],
             "next_state": next_state,
             "done": bool(job.get("one_shot", False)),
