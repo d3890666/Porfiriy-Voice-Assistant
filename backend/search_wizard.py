@@ -47,6 +47,28 @@ def _save_wizards(db: Any, wizards: Dict[str, Dict[str, Any]]) -> None:
     db.set_kv(_KV_KEY, wizards)
 
 
+def _detect_date_range_anomaly(query: str) -> str:
+    """Detect inverted date ranges like 'с 27.02 по 8.02' and return a warning hint."""
+    low = (query or "").lower()
+    m = _re.search(r"(\d{1,2})[./](\d{1,2})\s*(?:по|до|-|—|–)\s*(\d{1,2})[./](\d{1,2})", low)
+    if not m:
+        return ""
+    try:
+        d1, m1, d2, m2 = int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4))
+    except ValueError:
+        return ""
+    if not (1 <= m1 <= 12 and 1 <= m2 <= 12 and 1 <= d1 <= 31 and 1 <= d2 <= 31):
+        return ""
+    if (m2, d2) < (m1, d1) and not (m1 == 12 and m2 == 1):
+        next_m = (m1 % 12) + 1
+        return (
+            f"ОБНАРУЖЕНА ОПЕЧАТКА В ДАТАХ: указано {d1:02d}.{m1:02d} — {d2:02d}.{m2:02d} "
+            f"(вторая дата раньше первой!). ОБЯЗАТЕЛЬНО уточни кнопками: "
+            f"['с {d1:02d}.{m1:02d} по {d2:02d}.{next_m:02d}', 'весь месяц']."
+        )
+    return ""
+
+
 def _is_obviously_concrete(kind: str, query: str) -> bool:
     low = (query or "").lower().strip()
     if not low or any(m in low for m in _SKIP_MARKERS):
@@ -125,12 +147,18 @@ async def maybe_start_search_wizard(
     mac = str((dev or {}).get("mac") or "").strip()
     if not mac.startswith("tg_") or mac.startswith("sched_") or (dev or {}).get("skip_wizard"):
         return None
-    if _is_obviously_concrete(kind, query):
+    low_q = (query or "").lower().strip()
+    if not low_q or any(m in low_q for m in _SKIP_MARKERS):
         return None
-    if hist_text and hist_text != "(история пуста)":
-        # In an ongoing reply chain with context, don't annoy user with a wizard unless very vague
-        if len((query or "").split()) >= 4:
+
+    date_anomaly = _detect_date_range_anomaly(query) if kind == "travel" else ""
+    if kind != "travel":
+        if _is_obviously_concrete(kind, query):
             return None
+        if hist_text and hist_text != "(история пуста)":
+            # In an ongoing reply chain with context, don't annoy user with a wizard unless very vague
+            if len((query or "").split()) >= 4:
+                return None
 
     try:
         from big_models import big_model_pool_singleton
@@ -139,24 +167,43 @@ async def maybe_start_search_wizard(
         from .big_models import big_model_pool_singleton
         from .travel_pipeline import _pick_light_model
 
-    domain_hint = (
-        "Подбор тура/путешествия. Полезные группы: район/бухта, бюджет, особенности (без ветра, подогрев бассейна, новый отель, риф)."
-        if kind == "travel"
-        else "Подбор товара на маркетплейсах. Полезные группы: бюджет, ключевая фишка/характеристика, площадка (РФ или AliExpress)."
-    )
-    extra_block = f"\nДанные справочника:\n{extra_probe_info[:1500]}\n" if extra_probe_info else ""
-    prompt = (
-        f"Ты умный конструктор подбора. {domain_hint}\n"
-        f"Запрос пользователя: {query}\n{extra_block}\n"
-        f"Реши, нужно ли уточнить 1–3 важных параметра перед запуском тяжёлого поиска.\n"
-        f"- Если запрос уже достаточно конкретный — верни `{{\"need_wizard\": false}}`.\n"
-        f"- Если широкий — верни СТРОГО валидный JSON без markdown с 1–3 группами (по 2–3 коротких варианта в каждой, до 20 символов на кнопку):\n"
-        f"{{\"need_wizard\": true, \"intro\": \"1 короткое предложение\", \"groups\": ["
-        f"{{\"id\": \"g1\", \"title\": \"Бюджет\", \"multi\": false, \"options\": [\"до 150к\", \"до 200к\", \"до 250к\"]}}"
-        f"]}}"
-    )
+    if kind == "travel":
+        hist_block = f"\nИстория треда:\n{hist_text[:1500]}\n" if hist_text and hist_text != "(история пуста)" else ""
+        anomaly_block = f"\n⚠️ {date_anomaly}\n" if date_anomaly else ""
+        prompt = (
+            f"Ты умный Шаг 0 (проверка перед запуском) для подбора туров.\n"
+            f"{hist_block}"
+            f"Текущий запрос пользователя: {query}\n"
+            f"{anomaly_block}\n"
+            f"ПРАВИЛА:\n"
+            f"1. Дефолты НЕ спрашивать: вылет Москва, прямой рейс, 2 взрослых, AI для Египта/Турции/ОАЭ.\n"
+            f"2. Спрашивай (`need_wizard: true`, 1–3 группы, по 2–3 коротких варианта до 24 символов) ТОЛЬКО если:\n"
+            f"   - есть опечатка или противоречие (например, кривые даты или конфликт старого бюджета со списком дорогих отелей);\n"
+            f"   - ИЛИ не хватает ключевых параметров (направление, даты, бюджет или пожелания).\n"
+            f"3. Если всё понятно и однозначно — верни `{{\"need_wizard\": false}}`.\n\n"
+            f"Верни СТРОГО валидный JSON без markdown:\n"
+            f"{{\"need_wizard\": true, \"intro\": \"1 короткое предложение\", \"groups\": ["
+            f"{{\"id\": \"g1\", \"title\": \"Уточнение\", \"multi\": false, \"options\": [\"вариант 1\", \"вариант 2\"]}}"
+            f"]}}"
+        )
+    else:
+        domain_hint = "Подбор товара на маркетплейсах. Полезные группы: бюджет, ключевая фишка/характеристика, площадка (РФ или AliExpress)."
+        extra_block = f"\nДанные справочника:\n{extra_probe_info[:1500]}\n" if extra_probe_info else ""
+        prompt = (
+            f"Ты умный конструктор подбора. {domain_hint}\n"
+            f"Запрос пользователя: {query}\n{extra_block}\n"
+            f"Реши, нужно ли уточнить 1–3 важных параметра перед запуском тяжёлого поиска.\n"
+            f"- Если запрос уже достаточно конкретный — верни `{{\"need_wizard\": false}}`.\n"
+            f"- Если широкий — верни СТРОГО валидный JSON без markdown с 1–3 группами (по 2–3 коротких варианта в каждой, до 20 символов на кнопку):\n"
+            f"{{\"need_wizard\": true, \"intro\": \"1 короткое предложение\", \"groups\": ["
+            f"{{\"id\": \"g1\", \"title\": \"Бюджет\", \"multi\": false, \"options\": [\"до 150к\", \"до 200к\", \"до 250к\"]}}"
+            f"]}}"
+        )
     res = await big_model_pool_singleton.run_text_task(
-        prompt, options, preferred_model=_pick_light_model(options)
+        prompt,
+        options,
+        preferred_model=_pick_light_model(options),
+        enable_google_search=False,
     )
     if not res.get("success") or not (res.get("text") or "").strip():
         return None

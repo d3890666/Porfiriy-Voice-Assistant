@@ -850,6 +850,593 @@ def _pick_light_model(options: Dict[str, Any]) -> str:
     return ""
 
 
+_HOTEL_FILLER_TOKENS = {
+    "hotel", "resort", "spa", "beach", "aqua", "park", "hurghada", "makadi",
+    "bay", "sahl", "hasheesh", "sharm", "el", "sheikh", "grand", "select",
+    "club", "suites", "palace", "egypt", "by", "the", "and", "adults", "only",
+}
+
+
+def _normalize_hotel_tokens(name: str) -> set[str]:
+    import re as _re
+    s = (name or "").lower().replace("pickalbatros", "albatros")
+    s = _re.sub(r"[^a-z0-9а-яё]+", " ", s)
+    toks = [t for t in s.split() if len(t) >= 2 and not t.isdigit()]
+    distinct = {t for t in toks if t not in _HOTEL_FILLER_TOKENS}
+    return distinct if distinct else set(toks)
+
+
+def _fuzzy_match_hotel(hotel_name: str, keywords: List[str]) -> Optional[str]:
+    if not hotel_name or not keywords:
+        return None
+    h_norm = hotel_name.lower().replace("pickalbatros", "albatros")
+    h_toks = _normalize_hotel_tokens(hotel_name)
+    for kw in keywords:
+        kw_s = str(kw or "").strip()
+        if not kw_s:
+            continue
+        kw_norm = kw_s.lower().replace("pickalbatros", "albatros")
+        if kw_norm in h_norm:
+            return kw_s
+        kw_toks = _normalize_hotel_tokens(kw_s)
+        if not kw_toks:
+            continue
+        overlap = kw_toks & h_toks
+        if len(overlap) == len(kw_toks) or (len(kw_toks) >= 2 and len(overlap) >= 2):
+            return kw_s
+    return None
+
+
+def _parse_direct_flights(raw_flights_list: List[Any], adults: int) -> List[Dict[str, Any]]:
+    import datetime as _dt
+    parsed: List[Dict[str, Any]] = []
+    for f in raw_flights_list:
+        if not isinstance(f, dict):
+            continue
+        if int(f.get("transfers") or 0) != 0 or int(f.get("return_transfers") or 0) != 0:
+            continue
+        p_adult = int(round(float(f.get("price_per_adult") or 0)))
+        p_tot = int(round(float(f.get("price_total_adults") or 0)))
+        if adults > 1 and p_adult > 0 and p_tot <= p_adult:
+            flight_total = p_adult * adults
+        else:
+            flight_total = p_tot or (p_adult * adults)
+        if flight_total <= 0:
+            continue
+
+        dep_raw = str(f.get("departure_at") or "").strip()
+        ret_raw = str(f.get("return_at") or "").strip()
+        dur_to = int(f.get("duration_to_minutes") or 0)
+        dep_str = dep_raw[:16].replace("T", " ")
+        arr_str = ""
+        ret_str = ret_raw[:16].replace("T", " ")
+        stay_hours = 0.0
+        stay_days = 0.0
+        conv_score = 0
+        try:
+            dep_dt = _dt.datetime.fromisoformat(dep_raw) if dep_raw else None
+            ret_dt = _dt.datetime.fromisoformat(ret_raw) if ret_raw else None
+            if dep_dt:
+                dep_str = dep_dt.strftime("%d.%m %H:%M")
+                if 5 <= dep_dt.hour <= 13:
+                    conv_score += 2
+                elif dep_dt.hour >= 20 or dep_dt.hour <= 2:
+                    conv_score -= 2
+                if dur_to > 0:
+                    arr_dt = dep_dt + _dt.timedelta(minutes=dur_to)
+                    arr_str = arr_dt.strftime("%H:%M")
+                    if ret_dt:
+                        stay_hours = round(max(0.0, (ret_dt - arr_dt).total_seconds() / 3600.0), 1)
+                        stay_days = round(stay_hours / 24.0, 1)
+            if ret_dt:
+                ret_str = ret_dt.strftime("%d.%m %H:%M")
+                if 16 <= ret_dt.hour <= 23:
+                    conv_score += 2
+        except Exception:
+            pass
+
+        parsed.append({
+            "airline": str(f.get("airline") or "").strip(),
+            "flight_number": str(f.get("flight_number") or "").strip(),
+            "origin_airport": str(f.get("origin_airport") or "").strip(),
+            "destination_airport": str(f.get("destination_airport") or "").strip(),
+            "departure_at": dep_raw,
+            "return_at": ret_raw,
+            "dep_str": dep_str,
+            "arr_str": arr_str,
+            "ret_str": ret_str,
+            "stay_hours": stay_hours,
+            "stay_days": stay_days,
+            "conv_score": conv_score,
+            "flight_total": flight_total,
+            "url": str(f.get("url") or f.get("link") or "").strip(),
+        })
+    return parsed
+
+
+def _sort_direct_flights(flights: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    if not flights:
+        return []
+    cheapest = min(x["flight_total"] for x in flights)
+    return sorted(
+        flights,
+        key=lambda x: (
+            0 if x["flight_total"] <= cheapest * 1.10 else 1,
+            -x["stay_hours"],
+            -x["conv_score"],
+            x["flight_total"],
+        ),
+    )
+
+
+def _strip_code_fence(text: str) -> str:
+    s = (text or "").strip()
+    if s.startswith("```"):
+        s = s.split("\n", 1)[-1]
+        if s.endswith("```"):
+            s = s[:-3].strip()
+    return s
+
+
+async def _run_travel_react_loop(
+    *,
+    query: str,
+    hist_text: str,
+    today_str: str,
+    strict_direct: bool,
+    mcp_client: Any,
+    url: str,
+    api_token: str,
+    extra_headers: Optional[Dict[str, str]],
+    timeout_s: float,
+    options: Dict[str, Any],
+    big_model_pool: Any,
+    on_progress: Optional[Callable[[str], Awaitable[None]]] = None,
+) -> Dict[str, Any]:
+    """Iterative ReAct travel agent (up to 5 steps) with 5 clean Python tool wrappers."""
+    import datetime as _dt
+    import re as _re
+    import time as _time
+
+    max_steps = 5
+    deadline = _time.monotonic() + 140.0
+    state: Dict[str, Any] = {
+        "direct_flights": [],
+        "has_direct_packages": False,
+        "non_tour_used": False,
+    }
+    scratchpad_parts: List[str] = []
+
+    def _merge_flights(new_flights: List[Dict[str, Any]]) -> None:
+        seen = {
+            (f.get("airline"), f.get("flight_number"), f.get("departure_at"), f.get("flight_total"))
+            for f in state["direct_flights"]
+        }
+        for nf in new_flights:
+            key = (nf.get("airline"), nf.get("flight_number"), nf.get("departure_at"), nf.get("flight_total"))
+            if key not in seen:
+                seen.add(key)
+                state["direct_flights"].append(nf)
+        state["direct_flights"] = _sort_direct_flights(state["direct_flights"])
+
+    async def _tool_web_research(targs: Dict[str, Any]) -> Dict[str, Any]:
+        raw_qs = targs.get("queries")
+        if isinstance(raw_qs, str):
+            queries = [raw_qs.strip()]
+        elif isinstance(raw_qs, list):
+            queries = [str(x).strip() for x in raw_qs if str(x).strip()][:3]
+        else:
+            queries = []
+        serper_key = str((options or {}).get("serper_api_key") or "").strip()
+        if not serper_key or not queries:
+            return {"tool": "web_research", "results": [], "note": "serper_api_key not set or empty queries"}
+        try:
+            from .serper_search import SerperSearchClient
+        except ImportError:
+            from serper_search import SerperSearchClient
+        client = SerperSearchClient()
+        try:
+            async def _one(q: str) -> Dict[str, Any]:
+                try:
+                    res = await client.search(q, serper_key, num=6, timeout_s=6.0)
+                    ans = str(res.get("answer") or res.get("text") or "").strip() if isinstance(res, dict) else str(res or "")
+                    return {"query": q, "answer": ans[:2500]}
+                except Exception as ex:
+                    return {"query": q, "error": str(ex)[:200]}
+            out = await asyncio.gather(*[_one(q) for q in queries])
+            logger.info(f"[TRAVEL-REACT] web_research: {len(queries)} queries done")
+            return {"tool": "web_research", "results": list(out)}
+        finally:
+            try:
+                await client.close()
+            except Exception:
+                pass
+
+    async def _tool_find_direct_flights(targs: Dict[str, Any]) -> Dict[str, Any]:
+        origin = str(targs.get("origin") or "Москва").strip()
+        dest_raw = str(targs.get("destination") or "").strip()
+        dest = _resolve_flight_destination(dest_raw, dest_raw, query) or dest_raw
+        adults = int(targs.get("adults") or 2)
+        nights = int(targs.get("nights") or 6)
+        raw_dates = targs.get("depart_dates") or targs.get("depart_date")
+        if isinstance(raw_dates, str):
+            dates = [raw_dates.strip()]
+        elif isinstance(raw_dates, list):
+            dates = [str(x).strip() for x in raw_dates if str(x).strip()][:3]
+        else:
+            dates = []
+        if not dates:
+            return {"tool": "find_direct_flights", "error": "depart_date is required"}
+
+        async def _one_date(d_in: str) -> List[Dict[str, Any]]:
+            fixed = _sanitize_travel_dates("search_flights", {"depart_date": d_in}).get("depart_date") or d_in
+            ret_date = ""
+            if len(fixed) >= 10:
+                try:
+                    ret_date = (_dt.date.fromisoformat(fixed[:10]) + _dt.timedelta(days=nights)).isoformat()
+                except ValueError:
+                    ret_date = ""
+            f_args: Dict[str, Any] = {
+                "origin": origin,
+                "destination": dest,
+                "depart_date": fixed,
+                "adults": adults,
+                "direct": True,
+                "limit": 10,
+            }
+            if ret_date:
+                f_args["return_date"] = ret_date
+            try:
+                r = await asyncio.wait_for(
+                    mcp_client.call_tool(url, "search_flights", f_args, api_token=api_token, timeout_s=min(25.0, timeout_s), extra_headers=extra_headers),
+                    timeout=26.0,
+                )
+                data = _extract_mcp_json(r)
+                raw_fl = (data.get("flights") or data.get("results") or data.get("offers") or []) if isinstance(data, dict) else []
+                return _parse_direct_flights(raw_fl, adults)
+            except Exception as ef:
+                logger.warning(f"[TRAVEL-REACT] find_direct_flights({fixed}) failed: {ef}")
+                return []
+
+        batches = await asyncio.gather(*[_one_date(d) for d in dates])
+        found: List[Dict[str, Any]] = []
+        for b in batches:
+            found.extend(b)
+        _merge_flights(found)
+        return {
+            "tool": "find_direct_flights",
+            "origin": origin,
+            "destination": dest,
+            "found_direct_count": len(found),
+            "top_direct_flights": state["direct_flights"][:6],
+        }
+
+    async def _tool_find_hotels_with_direct(targs: Dict[str, Any]) -> Dict[str, Any]:
+        adults = int(targs.get("adults") or 2)
+        nights_min = int(targs.get("nights_min") or targs.get("nights") or 6)
+        nights_max = int(targs.get("nights_max") or nights_min)
+        country = str(targs.get("country") or "").strip()
+        resort = str(targs.get("resort") or "").strip()
+        date_from = str(targs.get("date_from") or "").strip()
+        date_to = str(targs.get("date_to") or date_from).strip()
+        meal = str(targs.get("meal") or "").strip()
+        stars_min = targs.get("stars_min")
+        price_max = float(targs.get("price_max") or 0)
+        ignore_budget = bool(targs.get("ignore_budget"))
+        hotel_keywords = [str(x).strip() for x in (targs.get("hotel_keywords") or []) if str(x).strip()]
+        try:
+            lim = max(40, min(100, int(targs.get("limit") or 100)))
+        except (TypeError, ValueError):
+            lim = 100
+
+        h_args: Dict[str, Any] = {
+            "departure_city": "Москва",
+            "nights_min": nights_min,
+            "nights_max": nights_max,
+            "adults": adults,
+            "limit": lim,
+        }
+        if country:
+            h_args["country"] = country
+        if resort:
+            h_args["resort"] = resort
+        if date_from:
+            h_args["date_from"] = date_from
+        if date_to:
+            h_args["date_to"] = date_to
+        if meal:
+            h_args["meal"] = meal
+        if stars_min is not None:
+            h_args["stars_min"] = stars_min
+        h_args = _sanitize_travel_dates("search_hotels", h_args)
+        h_args["limit"] = lim
+
+        if strict_direct and not state["direct_flights"] and h_args.get("date_from"):
+            await _tool_find_direct_flights({
+                "origin": "Москва",
+                "destination": resort or country,
+                "depart_date": h_args["date_from"],
+                "nights": nights_min,
+                "adults": adults,
+            })
+
+        try:
+            r = await asyncio.wait_for(
+                mcp_client.call_tool(url, "search_hotels", h_args, api_token=api_token, timeout_s=min(45.0, timeout_s), extra_headers=extra_headers),
+                timeout=46.0,
+            )
+            data = _extract_mcp_json(r)
+            raw_hotels = (data.get("offers") or data.get("hotels") or data.get("results") or []) if isinstance(data, dict) else []
+        except Exception as eh:
+            logger.warning(f"[TRAVEL-REACT] find_hotels_with_direct failed: {eh}")
+            raw_hotels = []
+
+        # Deduplicate by hotel name keeping cheapest
+        by_name: Dict[str, Dict[str, Any]] = {}
+        for h in raw_hotels:
+            if not isinstance(h, dict):
+                continue
+            nm = str(h.get("hotel") or "").strip()
+            if not nm:
+                continue
+            try:
+                hp = int(round(float(h.get("price") or 0)))
+            except (TypeError, ValueError):
+                continue
+            if hp <= 0:
+                continue
+            key = nm.lower()
+            if key not in by_name or hp < int(round(float(by_name[key].get("price") or 0))):
+                by_name[key] = h
+
+        matched_kws: List[str] = []
+        missing_kws: List[str] = []
+        if hotel_keywords:
+            for kw in hotel_keywords:
+                if any(_fuzzy_match_hotel(str(h.get("hotel") or ""), [kw]) for h in by_name.values()):
+                    matched_kws.append(kw)
+                else:
+                    missing_kws.append(kw)
+            if missing_kws:
+                async def _kw_probe(kw: str) -> List[Dict[str, Any]]:
+                    pa = dict(h_args)
+                    pa["hotels"] = [kw]
+                    pa["limit"] = 10
+                    try:
+                        pr = await asyncio.wait_for(
+                            mcp_client.call_tool(url, "search_hotels", pa, api_token=api_token, timeout_s=20.0, extra_headers=extra_headers),
+                            timeout=21.0,
+                        )
+                        pd = _extract_mcp_json(pr)
+                        return (pd.get("offers") or pd.get("hotels") or pd.get("results") or []) if isinstance(pd, dict) else []
+                    except Exception:
+                        return []
+                probe_batches = await asyncio.gather(*[_kw_probe(kw) for kw in missing_kws[:3]])
+                for pb in probe_batches:
+                    for h in pb:
+                        if not isinstance(h, dict):
+                            continue
+                        nm = str(h.get("hotel") or "").strip()
+                        if nm and nm.lower() not in by_name:
+                            by_name[nm.lower()] = h
+                matched_kws = [kw for kw in hotel_keywords if any(_fuzzy_match_hotel(str(h.get("hotel") or ""), [kw]) for h in by_name.values())]
+                missing_kws = [kw for kw in hotel_keywords if kw not in matched_kws]
+
+        best_f = state["direct_flights"][0] if state["direct_flights"] else None
+        in_budget: List[Dict[str, Any]] = []
+        above_budget: List[Dict[str, Any]] = []
+        for h in by_name.values():
+            nm = str(h.get("hotel") or "").strip()
+            try:
+                hp = int(round(float(h.get("price") or 0)))
+            except (TypeError, ValueError):
+                continue
+            if hp <= 0:
+                continue
+            mkw = _fuzzy_match_hotel(nm, hotel_keywords) if hotel_keywords else None
+            if hotel_keywords and not mkw:
+                continue
+            combo_total = (best_f["flight_total"] + hp) if best_f else hp
+            item = {
+                "hotel": nm,
+                "stars": h.get("stars"),
+                "rating": h.get("rating"),
+                "beach_line": h.get("beach_line"),
+                "beach_distance_m": h.get("beach_distance_m"),
+                "meal": h.get("meal") or "",
+                "check_in": h.get("check_in") or h_args.get("date_from") or "",
+                "nights": h.get("nights") or nights_min,
+                "hotel_price": hp,
+                "hotel_url": h.get("url") or "",
+                "combo_total": combo_total,
+            }
+            if mkw:
+                item["matched_keyword"] = mkw
+            if price_max > 0 and not ignore_budget and combo_total > price_max:
+                above_budget.append(item)
+            else:
+                in_budget.append(item)
+
+        in_budget.sort(
+            key=lambda c: (
+                float(c.get("stars") or 0),
+                float(c.get("rating") or 0),
+                -(float(c.get("beach_distance_m")) if c.get("beach_distance_m") is not None else 5000.0),
+                -float(c.get("combo_total") or 0),
+            ),
+            reverse=True,
+        )
+        above_budget.sort(key=lambda c: float(c.get("combo_total") or 0))
+        show_above = ignore_budget or bool(hotel_keywords) or not in_budget
+        return {
+            "tool": "find_hotels_with_direct",
+            "resort": resort or country,
+            "total_hotels_scanned": len(by_name),
+            "matched_keywords": matched_kws,
+            "missing_keywords": missing_kws,
+            "best_direct_flight": best_f,
+            "in_budget": in_budget[:25],
+            "above_budget": above_budget[:10] if show_above else [],
+        }
+
+    async def _tool_check_package_tours(targs: Dict[str, Any]) -> Dict[str, Any]:
+        c_args = _sanitize_travel_dates("search_tours", dict(targs))
+        c_args.setdefault("departure_city", "Москва")
+        c_args.setdefault("limit", 20)
+        try:
+            res = await asyncio.wait_for(
+                mcp_client.call_tool(url, "search_tours", c_args, api_token=api_token, timeout_s=min(40.0, timeout_s), extra_headers=extra_headers),
+                timeout=41.0,
+            )
+            data = _extract_mcp_json(res)
+            offers = list(data.get("offers") or []) if isinstance(data.get("offers"), list) else []
+        except Exception as ep:
+            return {"tool": "check_package_tours", "error": str(ep)[:200], "offers": []}
+
+        seen_h: set[str] = set()
+        uniq: List[Dict[str, Any]] = []
+        for off in offers:
+            if not isinstance(off, dict) or not off.get("offer_id"):
+                continue
+            hk = str(off.get("hotel") or "").strip().lower()
+            if hk and hk not in seen_h:
+                seen_h.add(hk)
+                uniq.append(off)
+        uniq = uniq[:5]
+        sem = asyncio.Semaphore(5)
+
+        async def _det(off: Dict[str, Any]) -> Dict[str, Any]:
+            async with sem:
+                try:
+                    dr = await asyncio.wait_for(
+                        mcp_client.call_tool(url, "get_tour_details", {"offer_id": str(off["offer_id"])}, api_token=api_token, timeout_s=15.0, extra_headers=extra_headers),
+                        timeout=16.0,
+                    )
+                    return _summarize_tour_details(off, _extract_mcp_json(dr))
+                except Exception:
+                    return _summarize_tour_details(off, {})
+
+        detailed = await asyncio.gather(*[_det(o) for o in uniq])
+        if strict_direct:
+            detailed = [d for d in detailed if d.get("default_route_is_direct")]
+            if detailed:
+                state["has_direct_packages"] = True
+        return {"tool": "check_package_tours", "count": len(detailed), "offers": detailed}
+
+    async def _tool_other(targs: Dict[str, Any]) -> Dict[str, Any]:
+        tn = str(targs.get("tool_name") or "").strip()
+        if tn not in ("search_flights", "search_train_tickets", "search_activities"):
+            return {"tool": "other_travel_tool", "error": f"unsupported tool {tn}"}
+        state["non_tour_used"] = True
+        clean = _sanitize_travel_dates(tn, targs.get("args") or {})
+        try:
+            r = await asyncio.wait_for(
+                mcp_client.call_tool(url, tn, clean, api_token=api_token, timeout_s=min(30.0, timeout_s), extra_headers=extra_headers),
+                timeout=31.0,
+            )
+            return {"tool": tn, "data": _extract_mcp_json(r)}
+        except Exception as eo:
+            return {"tool": tn, "error": str(eo)[:200]}
+
+    tool_dispatch = {
+        "web_research": _tool_web_research,
+        "find_direct_flights": _tool_find_direct_flights,
+        "find_hotels_with_direct": _tool_find_hotels_with_direct,
+        "check_package_tours": _tool_check_package_tours,
+        "other_travel_tool": _tool_other,
+    }
+
+    card_html = ""
+    for step in range(1, max_steps + 1):
+        if _time.monotonic() >= deadline:
+            break
+        scratch_txt = "\n\n".join(scratchpad_parts)[-60000:] if scratchpad_parts else "(пока пусто)"
+        step_prompt = (
+            f"Ты опытный турагент-исследователь (ReAct-цикл, шаг {step} из {max_steps}).\n"
+            f"Сегодня: {today_str}.\n"
+            f"STRICT_DIRECT={strict_direct} (если True — пересадочные туры ПОЛНОСТЬЮ запрещены!).\n\n"
+            f"История треда:\n{hist_text}\n\n"
+            f"Текущий запрос пользователя: {query}\n\n"
+            f"ДОСТУПНЫЕ ИНСТРУМЕНТЫ (можно вызвать 1–3 параллельно за шаг):\n"
+            f"1. `web_research`: {{\"queries\": [\"...\"]}} — поиск в Google (Serper) до 3 запросов за шаг (списки новых отелей 2022–2026, проверка года постройки/реновации, бухты, подогрев бассейнов).\n"
+            f"2. `find_direct_flights`: {{\"origin\": \"Москва\", \"destination\": \"Хургада\", \"depart_dates\": [\"YYYY-MM-DD\"], \"nights\": 6, \"adults\": 2}} — прямые рейсы туда-обратно.\n"
+            f"3. `find_hotels_with_direct`: {{\"country\": \"Египет\", \"resort\": \"Хургада\", \"date_from\": \"YYYY-MM-DD\", \"date_to\": \"YYYY-MM-DD\", \"nights_min\": 6, \"nights_max\": 6, \"adults\": 2, \"meal\": \"AI\", \"stars_min\": 5, \"price_max\": 200000, \"hotel_keywords\": [], \"ignore_budget\": false, \"limit\": 100}} — сканирует до 100 отелей, делает мягкий fuzzy-поиск по `hotel_keywords` и складывает с лучшим прямым рейсом.\n"
+            f"4. `check_package_tours`: {{departure_city, country, resort, date_from, date_to, nights_min, nights_max, adults, meal, stars_min, price_max}} — готовые пакетные туры.\n"
+            f"5. `other_travel_tool`: {{\"tool_name\": \"search_flights\"|\"search_train_tickets\"|\"search_activities\", \"args\": {{...}}}}.\n\n"
+            f"ПРАВИЛА:\n"
+            f"- `date_to` это ПОСЛЕДНЯЯ ДАТА ВЫЛЕТА (если возврат до 08.03 и 6 ночей -> `date_to=\"2027-03-02\"`).\n"
+            f"- Если пользователь просит «новые / свежие / недавно построенные отели» — СНАЧАЛА через `web_research` найди реальные новинки и/или проверь годы постройки/реновации найденных в бюджете отелей. Если в узкой бухте (Макади Бэй) мало свежих отелей — расширяй `resort` на `\"Хургада\"` (лимит 100).\n"
+            f"- Если пользователь дал конкретный список отелей — передай их в `hotel_keywords` и ставь `ignore_budget: true`, чтобы показать реальные прямые цены даже выше старого бюджета (честно помечая, что выше бюджета).\n"
+            f"- НИКОГДА не выдумывай цены, ссылки, рейсы или годы постройки.\n"
+            f"- Формат финальной карточки — СТРОГО **Telegram HTML** (только `<b>`, `<i>`, `<a href=\"URL\">`, `<code>`; без Markdown; `&` как `&amp;`; цены строго цифрами).\n\n"
+            f"РЕЗУЛЬТАТЫ ПРЕДЫДУЩИХ ШАГОВ:\n{scratch_txt}\n\n"
+            f"Верни СТРОГО валидный JSON без markdown:\n"
+            f"- Чтобы вызвать инструменты: {{\"action\": \"call_tools\", \"status\": \"короткий статус\", \"calls\": [{{\"tool\": \"...\", \"args\": {{...}}}}]}}\n"
+            f"- Когда данных достаточно для честного ответа: {{\"action\": \"final\", \"card_html\": \"...\"}}"
+        )
+        llm_res = await big_model_pool.run_text_task(step_prompt, options, enable_google_search=False)
+        if not (llm_res.get("success") and (llm_res.get("text") or "").strip()):
+            break
+        raw_txt = _strip_code_fence(llm_res["text"])
+        try:
+            decision = json.loads(raw_txt)
+        except Exception:
+            m = _re.search(r"\{.*\}", raw_txt, _re.S)
+            if not m:
+                break
+            try:
+                decision = json.loads(m.group(0))
+            except Exception:
+                break
+        if not isinstance(decision, dict):
+            break
+
+        action = str(decision.get("action") or "").strip().lower()
+        if action == "final" and (decision.get("card_html") or "").strip():
+            card_html = _strip_code_fence(str(decision["card_html"]))
+            break
+
+        calls = decision.get("calls") if isinstance(decision.get("calls"), list) else []
+        calls = [c for c in calls if isinstance(c, dict) and str(c.get("tool") or "").strip() in tool_dispatch][:3]
+        if not calls:
+            break
+
+        status_msg = str(decision.get("status") or "Ищу и проверяю варианты...").strip()
+        if on_progress:
+            try:
+                await on_progress(f"🧭 Шаг {step}/{max_steps}: {status_msg}")
+            except Exception:
+                pass
+        logger.info(f"[TRAVEL-REACT] Step {step}: tools={[c.get('tool') for c in calls]} status='{status_msg}'")
+
+        results = await asyncio.gather(*[tool_dispatch[str(c["tool"])](c.get("args") or {}) for c in calls])
+        scratchpad_parts.append(
+            f"### Шаг {step}\n" + json.dumps(list(results), ensure_ascii=False)[:22000]
+        )
+
+    if not card_html and scratchpad_parts:
+        synth_prompt = (
+            f"Сформируй итоговую честную карточку строго в формате **Telegram HTML** (только `<b>`, `<i>`, `<a href=\"URL\">`, `<code>`, без Markdown, `&` как `&amp;`, цены строго цифрами) "
+            f"по запросу: {query}\nSTRICT_DIRECT={strict_direct} (не упоминай пересадки если True).\n"
+            f"Используй ТОЛЬКО реальные данные ниже:\n" + "\n\n".join(scratchpad_parts)[-60000:]
+        )
+        synth_res = await big_model_pool.run_text_task(synth_prompt, options, enable_google_search=False)
+        if synth_res.get("success") and (synth_res.get("text") or "").strip():
+            card_html = _strip_code_fence(synth_res["text"])
+
+    if strict_direct and not state["direct_flights"] and not state["has_direct_packages"] and not state["non_tour_used"]:
+        return {
+            "card_html": (
+                f"✈️ <b>Прямых вариантов не нашлось</b>\n"
+                f"По запросу «{query}» не удалось найти подходящие прямые рейсы.\n\n"
+                f"💡 Попробуйте сдвинуть даты или напишите, чтобы я поискал варианты с пересадками."
+            ),
+            "offers_count": 0,
+        }
+
+    return {"card_html": card_html}
+
+
 async def run_travel_agent(
     *,
     query: str,
@@ -930,148 +1517,29 @@ async def run_travel_agent(
     if wiz_res:
         return wiz_res
 
-    # Stage 1: Lightweight Planner (1 fast LLM call)
-    planner_prompt = (
-        f"Ты планировщик запросов для Travel Search RU MCP.\n"
-        f"Сегодня: {today_str}.\n\n"
-        f"История диалога (ОБЯЗАТЕЛЬНО учитывай списки отелей, даты, состав и бюджет из неё!):\n{hist_text}\n\n"
-        f"Текущий запрос пользователя: {query}\n\n"
-        f"Доступные инструменты и их основные аргументы:\n"
-        f"- search_tours: departure_city, country, resort, date_from (YYYY-MM-DD), date_to (YYYY-MM-DD, окно <=31 дня), "
-        f"nights_min, nights_max, adults, kids_ages (list int), meal (RO/BB/HB/FB/AI/UAI), stars_min, stars_max, price_max, limit (20), hotels (list латиницей), beach_line_max.\n"
-        f"- search_hotels: те же аргументы, без перелёта.\n"
-        f"- search_flights: origin, destination, depart_date (YYYY-MM-DD), return_date (YYYY-MM-DD), adults, children, infants, direct (bool), limit (10).\n"
-        f"- search_train_tickets: origin, destination, depart_date (YYYY-MM-DD), limit (10).\n"
-        f"- search_activities: city, query, date_from, date_to, persons, limit (10).\n\n"
-        f"ПРАВИЛА:\n"
-        f"1. Если нужный месяц уже прошёл в текущем году — ставь следующий год.\n"
-        f"2. `date_to` — это ПОСЛЕДНЯЯ ДАТА ВЫЛЕТА, а НЕ дата возвращения! Если пользователь указал «прилёт до DD.MM включительно, N ночей», вычитай N дней (например, прилёт до 08.03, 6 ночей -> `date_to = \"2027-03-02\"`). Если названа конкретная дата вылета («на 27-е», «вылет 27 февраля») — ставь `date_from = date_to = \"2027-02-27\"`. Для search_tours/search_hotels всегда ставь `limit=20`, `adults=2` и `departure_city=\"Москва\"` (если город вылета не указан явно). Для бухт/районов (Макади Бэй, Сахл Хашиш, Эль-Гуна, Сома Бэй, Наама Бэй, Шаркс Бэй) используй формат `resort=\"Регион: Район\"` (например, `\"Хургада: Макади Бэй\"` или `\"Хургада: Сахл Хашиш\"`), а в `fallback_args` ставь общий `resort=\"Хургада\"`.\n"
-        f"3. НЕ придумывай длинные списки отелей для `hotels`! Передавай `hotels` (не более 5 названий латиницей) ТОЛЬКО если пользователь сам явно назвал конкретные отели для сравнения.\n"
-        f"4. Для «лучший/хороший отель» или бюджета >=120000₽ ставь stars_min=5 и для пляжных стран (Египет/Турция/ОАЭ) meal=\"AI\".\n"
-        f"5. Заполни `fallback_args` (чуть шире даты или без price_max/stars_min=4), если основной запрос может вернуть пусто.\n\n"
-        f"Верни СТРОГО валидный JSON без markdown:\n"
-        f"{{\"tool\": \"search_tours\", \"strict_direct\": true, \"soft_criteria\": [], \"target_hotels\": [], \"args\": {{...}}, \"fallback_args\": {{...}}}}\n"
-        f"В `soft_criteria` выноси качественные пожелания к отелю, которых нет в API (например: «безветренная бухта», «подогреваемый бассейн», «свежая реновация», «коралловый риф», «18+»). В `target_hotels` — только явно названные пользователем отели (максимум 5)."
-    )
-
-    plan_res = await big_model_pool_singleton.run_text_task(
-        planner_prompt,
-        options,
-        preferred_model=_pick_light_model(options),
-    )
-    if not plan_res.get("success") or not (plan_res.get("text") or "").strip():
-        return {"status": "error", "error": "Не удалось составить план поиска путешествия."}
-
-    plan_raw = plan_res["text"].strip()
-    if plan_raw.startswith("```"):
-        plan_raw = plan_raw.split("\n", 1)[-1]
-        if plan_raw.endswith("```"):
-            plan_raw = plan_raw[:-3].strip()
-    try:
-        plan = json.loads(plan_raw)
-    except Exception:
-        m = _re.search(r"\{.*\}", plan_raw, _re.S)
-        if not m:
-            return {"status": "error", "error": "Планировщик вернул некорректный JSON."}
-        plan = json.loads(m.group(0))
-
-    tool_name = str(plan.get("tool") or "search_tours").strip()
     q_low_agent = (query or "").lower()
     allow_transfers = (
         "без пересад" not in q_low_agent
         and any(tok in q_low_agent for tok in ("с пересадк", "можно пересад", "любой рейс", "с любым перел", "необязательно прям", "пересадки ок"))
     )
     strict_direct = not allow_transfers
-    args = _sanitize_travel_dates(tool_name, plan.get("args") or {})
-    if tool_name in ("search_tours", "search_hotels", "get_cheapest_travelata_tours") and not str(args.get("departure_city") or "").strip():
-        args["departure_city"] = "Москва"
-    fallback_args = _sanitize_travel_dates(tool_name, plan.get("fallback_args") or {}) if isinstance(plan.get("fallback_args"), dict) and plan.get("fallback_args") else None
-    if fallback_args and tool_name in ("search_tours", "search_hotels", "get_cheapest_travelata_tours") and not str(fallback_args.get("departure_city") or "").strip():
-        fallback_args["departure_city"] = "Москва"
-    if isinstance(args.get("hotels"), list) and len(args["hotels"]) > 6:
-        logger.info(f"[TRAVEL-AGENT] Dropping overly long hotels list ({len(args['hotels'])}) to avoid empty MCP response")
-        args.pop("hotels", None)
-    if fallback_args and isinstance(fallback_args.get("hotels"), list) and len(fallback_args["hotels"]) > 6:
-        fallback_args.pop("hotels", None)
+    args: Dict[str, Any] = {}
 
-    soft_criteria = [str(x).strip() for x in (plan.get("soft_criteria") or []) if str(x).strip()] if isinstance(plan.get("soft_criteria"), list) else []
-    target_hotels = [str(x).strip() for x in (plan.get("target_hotels") or []) if str(x).strip()][:5] if isinstance(plan.get("target_hotels"), list) else []
-    logger.info(f"[TRAVEL-AGENT] Planned tool={tool_name} soft={soft_criteria} args={json.dumps(args, ensure_ascii=False)}")
-
-    # Stage 2: Python Workers (0 LLM calls)
-    initial_res = await mcp_http_client_singleton.call_tool(
-        url,
-        tool_name,
-        args,
+    react_res = await _run_travel_react_loop(
+        query=query,
+        hist_text=hist_text,
+        today_str=today_str,
+        strict_direct=strict_direct,
+        mcp_client=mcp_http_client_singleton,
+        url=url,
         api_token=api_token,
-        timeout_s=timeout_s,
         extra_headers=extra_headers,
+        timeout_s=timeout_s,
+        options=options,
+        big_model_pool=big_model_pool_singleton,
+        on_progress=on_progress,
     )
-    parsed_init = _extract_mcp_json(initial_res)
-    has_items = bool(parsed_init.get("offers") or parsed_init.get("flights") or parsed_init.get("tickets") or parsed_init.get("activities") or parsed_init.get("results"))
-
-    if not has_items and fallback_args:
-        logger.info(f"[TRAVEL-AGENT] Primary returned empty, retrying fallback_args={json.dumps(fallback_args, ensure_ascii=False)}")
-        fb_res = await mcp_http_client_singleton.call_tool(
-            url,
-            tool_name,
-            fallback_args,
-            api_token=api_token,
-            timeout_s=timeout_s,
-            extra_headers=extra_headers,
-        )
-        fb_parsed = _extract_mcp_json(fb_res)
-        if fb_parsed.get("offers") or fb_parsed.get("flights") or fb_parsed.get("tickets") or fb_parsed.get("activities") or fb_parsed.get("results"):
-            initial_res = fb_res
-            args = fallback_args
-
-    # Stage 3: Expert Aggregation & Telegram HTML card (1 big LLM call)
-    card_html = ""
-    if tool_name == "search_tours" and isinstance(initial_res, dict) and initial_res.get("status") == "ok":
-        pipe_res = await run_expert_tour_pipeline(
-            mcp_client=mcp_http_client_singleton,
-            url=url,
-            api_token=api_token,
-            extra_headers=extra_headers,
-            timeout_s=timeout_s,
-            clean_args=args,
-            initial_res=initial_res,
-            user_query=query,
-            options=options,
-            big_model_pool=big_model_pool_singleton,
-            strict_direct=strict_direct,
-            soft_criteria=soft_criteria,
-            target_hotels=target_hotels,
-            on_progress=on_progress,
-        )
-        if pipe_res and pipe_res.get("card_html"):
-            card_html = pipe_res["card_html"]
-
-    if not card_html:
-        if tool_name == "search_tours" and strict_direct:
-            return {
-                "status": "error",
-                "error": "Не удалось сформировать подборку с прямыми рейсами, попробуйте повторить запрос.",
-            }
-        raw_json = json.dumps(_extract_mcp_json(initial_res), ensure_ascii=False)
-        card_prompt = (
-            f"Ты опытный персональный турагент. Запрос пользователя: {query}\n"
-            f"Инструмент: `{tool_name}`, параметры: {json.dumps(args, ensure_ascii=False)}\n\n"
-            f"Сформируй компактную, красивую карточку строго в формате **Telegram HTML**:\n"
-            f"1. Разрешены ТОЛЬКО теги: <b>, <i>, <a href=\"URL\">, <code>. НЕ используй Markdown. Символ & экранируй как &amp;.\n"
-            f"2. Все цены пиши СТРОГО ЦИФРАМИ (например: <b>61 215 ₽</b>).\n"
-            f"3. Выбери 4–6 лучших вариантов со ссылками (если URL есть в данных).\n"
-            f"4. Заголовок: ✈️ <b>Подборка: {query}</b>\n"
-            f"5. В конце: 💡 <b>Сводка:</b> 1–2 предложения.\n\n"
-            f"ДАННЫЕ:\n{raw_json[:120000]}"
-        )
-        big_res = await big_model_pool_singleton.run_text_task(card_prompt, options)
-        if big_res.get("success") and (big_res.get("text") or "").strip():
-            card_html = big_res["text"].strip()
-            if card_html.startswith("```"):
-                card_html = card_html.split("\n", 1)[-1]
-                if card_html.endswith("```"):
-                    card_html = card_html[:-3].strip()
+    card_html = str((react_res or {}).get("card_html") or "").strip()
 
     if not card_html:
         return {"status": "error", "error": "Не удалось сформировать подборку путешествий."}
