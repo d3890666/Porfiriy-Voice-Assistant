@@ -482,19 +482,67 @@ async def run_expert_tour_pipeline(
                 flight_total = p_tot or (p_adult * adults)
             if flight_total <= 0:
                 continue
+
+            dep_raw = str(f.get("departure_at") or "").strip()
+            ret_raw = str(f.get("return_at") or "").strip()
+            dur_to = int(f.get("duration_to_minutes") or 0)
+            dep_str = dep_raw[:16].replace("T", " ")
+            arr_str = ""
+            ret_str = ret_raw[:16].replace("T", " ")
+            stay_hours = 0.0
+            stay_days = 0.0
+            conv_score = 0
+            try:
+                dep_dt = _dt.datetime.fromisoformat(dep_raw) if dep_raw else None
+                ret_dt = _dt.datetime.fromisoformat(ret_raw) if ret_raw else None
+                if dep_dt:
+                    dep_str = dep_dt.strftime("%d.%m %H:%M")
+                    if 5 <= dep_dt.hour <= 13:
+                        conv_score += 2
+                    elif dep_dt.hour >= 20 or dep_dt.hour <= 2:
+                        conv_score -= 2
+                    if dur_to > 0:
+                        arr_dt = dep_dt + _dt.timedelta(minutes=dur_to)
+                        arr_str = arr_dt.strftime("%H:%M")
+                        if ret_dt:
+                            stay_hours = round(max(0.0, (ret_dt - arr_dt).total_seconds() / 3600.0), 1)
+                            stay_days = round(stay_hours / 24.0, 1)
+                if ret_dt:
+                    ret_str = ret_dt.strftime("%d.%m %H:%M")
+                    if 16 <= ret_dt.hour <= 23:
+                        conv_score += 2
+            except Exception:
+                pass
+
             direct_flights_parsed.append({
                 "airline": str(f.get("airline") or "").strip(),
                 "flight_number": str(f.get("flight_number") or "").strip(),
                 "origin_airport": str(f.get("origin_airport") or "").strip(),
                 "destination_airport": str(f.get("destination_airport") or "").strip(),
-                "departure_at": str(f.get("departure_at") or "").strip(),
-                "return_at": str(f.get("return_at") or "").strip(),
+                "departure_at": dep_raw,
+                "return_at": ret_raw,
+                "dep_str": dep_str,
+                "arr_str": arr_str,
+                "ret_str": ret_str,
+                "stay_hours": stay_hours,
+                "stay_days": stay_days,
+                "conv_score": conv_score,
                 "flight_total": flight_total,
                 "url": str(f.get("url") or f.get("link") or "").strip(),
             })
-        direct_flights_parsed.sort(key=lambda x: x["flight_total"])
+        if direct_flights_parsed:
+            cheapest_f = min(x["flight_total"] for x in direct_flights_parsed)
+            direct_flights_parsed.sort(
+                key=lambda x: (
+                    0 if x["flight_total"] <= cheapest_f * 1.10 else 1,
+                    -x["stay_hours"],
+                    -x["conv_score"],
+                    x["flight_total"],
+                )
+            )
 
         diy_combos: List[Dict[str, Any]] = []
+        min_over_budget = 0
         if direct_flights_parsed and raw_hotels_list:
             best_f = direct_flights_parsed[0]
             for h in raw_hotels_list:
@@ -507,6 +555,8 @@ async def run_expert_tour_pipeline(
                 if h_price <= 0:
                     continue
                 combo_total = best_f["flight_total"] + h_price
+                if min_over_budget == 0 or combo_total < min_over_budget:
+                    min_over_budget = combo_total
                 if price_max > 0 and combo_total > price_max:
                     continue
                 diy_combos.append({
@@ -524,8 +574,11 @@ async def run_expert_tour_pipeline(
                     "flight_number": best_f["flight_number"],
                     "origin_airport": best_f["origin_airport"],
                     "destination_airport": best_f["destination_airport"],
-                    "departure_at": best_f["departure_at"],
-                    "return_at": best_f["return_at"],
+                    "dep_str": best_f["dep_str"],
+                    "arr_str": best_f["arr_str"],
+                    "ret_str": best_f["ret_str"],
+                    "stay_hours": best_f["stay_hours"],
+                    "stay_days": best_f["stay_days"],
                     "flight_total": best_f["flight_total"],
                     "combo_total": combo_total,
                 })
@@ -559,24 +612,43 @@ async def run_expert_tour_pipeline(
                 f"Отели отдельно: {json.dumps(raw_hotels_list[:5], ensure_ascii=False)[:12000]}\n"
             )
 
-    enriched_json = json.dumps(enriched, ensure_ascii=False, indent=2)
+    direct_packages = [e for e in enriched if e.get("default_route_is_direct")]
+    if strict_direct:
+        if not direct_packages and not (diy_section and "ГОТОВЫЕ КОМБИНАЦИИ С ПРЯМЫМ РЕЙСОМ" in diy_section):
+            budget_note = f" до {int(price_max):,} ₽".replace(",", " ") if price_max > 0 else ""
+            min_note = ""
+            if "min_over_budget" in locals() and min_over_budget > 0:
+                min_note = f" (ближайший прямой вариант от {int(min_over_budget):,} ₽)".replace(",", " ")
+            no_direct_html = (
+                f"✈️ <b>Прямых вариантов в бюджете не нашлось</b>\n"
+                f"По запросу «{user_query or 'тур'}» нет вариантов с прямым рейсом{budget_note}{min_note}.\n\n"
+                f"💡 Поменяйте параметры (бюджет/даты) или напишите, чтобы я поискал варианты с пересадками."
+            )
+            return {
+                "card_html": no_direct_html,
+                "voice_summary": f"Прямых вариантов{budget_note} сейчас не нашлось{min_note}. Поменяйте параметры или скажите, чтобы я поискал с пересадками.",
+                "offers_count": 0,
+            }
+        enriched_for_llm = direct_packages
+    else:
+        enriched_for_llm = enriched
+
+    enriched_json = json.dumps(enriched_for_llm, ensure_ascii=False, indent=2)
     has_diy_combos = "ГОТОВЫЕ КОМБИНАЦИИ С ПРЯМЫМ РЕЙСОМ" in diy_section
     if strict_direct:
-        if has_diy_combos and direct_included_count == 0:
+        if has_diy_combos and not direct_packages:
             direct_rule = (
-                "СТРОГИЙ РЕЖИМ «ПРЯМОЙ РЕЙС» (`strict_direct: true`): "
-                "В данных есть раздел <b>ГОТОВЫЕ КОМБИНАЦИИ С ПРЯМЫМ РЕЙСОМ В БЮДЖЕТЕ</b> — "
-                "ОБЯЗАТЕЛЬНО НАЧНИ карточку именно с него под заголовком "
-                "<b>🧩 Готовые варианты с ПРЯМЫМ рейсом (перелёт + отель)</b>, указав точную сумму `combo_total` (уже за всех туристов!), "
-                "авиакомпанию/номер рейса/время и ссылку на отель! НЕ пиши, что прямых вариантов нет! "
-                "Ниже добавь 2–3 лучших пакетных тура с `has_direct_route: true` (честно указав, что базовая цена пакета с пересадкой, а прямой рейс выбирается на сайте за доплату)."
+                "СТРОГИЙ РЕЖИМ «ТОЛЬКО ПРЯМЫЕ РЕЙСЫ» (`strict_direct: true`): "
+                "Пересадочные туры ПОЛНОСТЬЮ ИСКЛЮЧЕНЫ — не упоминай ни пересадки, ни «доплату на сайте». "
+                "Покажи ТОЛЬКО проверенные прямые варианты из раздела <b>ГОТОВЫЕ КОМБИНАЦИИ С ПРЯМЫМ РЕЙСОМ В БЮДЖЕТЕ</b>: "
+                "для каждого укажи `combo_total` (полная сумма за всех туристов!), отель/звёзды/рейтинг/пляж/питание со ссылкой, "
+                "авиакомпанию, номер рейса, время вылета/прилёта/обратно (`dep_str`, `arr_str`, `ret_str`) и чистое время на курорте (`stay_days` дн. / `stay_hours` ч)."
             )
         else:
             direct_rule = (
-                "СТРОГИЙ РЕЖИМ «ПРЯМОЙ РЕЙС» (`strict_direct: true`): пользователь явно требует ПРЯМОЙ перелёт! "
-                "В разделе пакетных туров показывай ТОЛЬКО варианты с `default_route_is_direct: true` (прямой рейс уже включён в цену). "
-                "Если таких нет или мало — ЧЕСТНО напиши, что пакетных туров с прямым рейсом в базовой цене не нашлось, "
-                "а ниже обязательно собери раздел <b>🧩 Конструктор (прямой рейс + отель отдельно)</b> с прозрачной суммой и ссылками (НЕ выдавай пересадочный тур за прямой!)."
+                "СТРОГИЙ РЕЖИМ «ТОЛЬКО ПРЯМЫЕ РЕЙСЫ» (`strict_direct: true`): "
+                "В данных оставлены ТОЛЬКО проверенные прямые варианты (пересадки полностью исключены). "
+                "Не упоминай пересадки или доплаты на сайте. Покажи точную итоговую цену, время вылета/прилёта и чистое время на курорте."
             )
     else:
         direct_rule = (
@@ -795,12 +867,11 @@ async def run_travel_agent(
 
     tool_name = str(plan.get("tool") or "search_tours").strip()
     q_low_agent = (query or "").lower()
-    h_low_agent = (hist_text or "").lower()
-    strict_direct = (
-        bool(plan.get("strict_direct"))
-        or any(w in q_low_agent for w in ("прям", "без пересад"))
-        or any(w in h_low_agent for w in ("прямым рейсом", "прямой рейс", "без пересад"))
+    allow_transfers = (
+        "без пересад" not in q_low_agent
+        and any(tok in q_low_agent for tok in ("с пересадк", "можно пересад", "любой рейс", "с любым перел", "необязательно прям", "пересадки ок"))
     )
+    strict_direct = not allow_transfers
     args = _sanitize_travel_dates(tool_name, plan.get("args") or {})
     fallback_args = _sanitize_travel_dates(tool_name, plan.get("fallback_args") or {}) if isinstance(plan.get("fallback_args"), dict) and plan.get("fallback_args") else None
 
