@@ -54,6 +54,7 @@ class BigModelPool:
         self._kv_key = "big_models_health_v1"
         self._key_offset: int = 0
         self._model_rr_offset: int = 0
+        self._search_grounding_disabled_until: float = 0.0
 
     def configure_db(self, db: Any) -> None:
         """Подключает SQLite KV и загружает сохранённые статусы и баны моделей."""
@@ -437,6 +438,10 @@ class BigModelPool:
                 self._model_rr_offset += 1
                 alive_candidates = alive_candidates[rot:] + alive_candidates[:rot]
 
+        effective_search = bool(enable_google_search)
+        if effective_search and time.time() < self._search_grounding_disabled_until:
+            effective_search = False
+
         last_err = ""
         for item in alive_candidates:
             mid = str(item["model"]).strip()
@@ -449,7 +454,7 @@ class BigModelPool:
                         key,
                         prompt,
                         system_instruction=system_instruction,
-                        enable_google_search=enable_google_search,
+                        enable_google_search=effective_search,
                         timeout_s=timeout_s,
                     )
                     dur = int((time.monotonic() - t0) * 1000)
@@ -471,6 +476,25 @@ class BigModelPool:
                         continue
                     # При фатальной ошибке модели или отказе на последнем ключе переходим к следующей модели
                     break
+            err_low = (model_err or "").lower()
+            if effective_search and (
+                _is_quota_or_rate_error(model_err)
+                or "search" in err_low
+                or "grounding" in err_low
+            ):
+                self._search_grounding_disabled_until = time.time() + 1800.0
+                logger.warning(
+                    f"[BIG-POOL] Google Search Grounding failed on '{mid}' ({model_err[:120]}), "
+                    f"disabling grounding for 30m and retrying without grounding"
+                )
+                return await self.run_text_task(
+                    prompt,
+                    options,
+                    system_instruction=system_instruction,
+                    enable_google_search=False,
+                    timeout_s=timeout_s,
+                    preferred_model=preferred_model,
+                )
             dur = int((time.monotonic() - t0) * 1000)
             ban_sec = self._record_health(mid, False, dur, model_err or last_err)
             ban_lbl = f"{int(ban_sec)}s" if ban_sec < 3600 else f"{int(round(ban_sec / 3600))}h"

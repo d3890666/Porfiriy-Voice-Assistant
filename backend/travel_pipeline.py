@@ -642,11 +642,11 @@ async def run_expert_tour_pipeline(
             matched_t = [c for c in diy_combos if any(t in str(c.get("hotel") or "").lower() for t in target_list)]
             other_t = [c for c in diy_combos if c not in matched_t]
             diy_combos = matched_t + other_t
-        combo_cap = 20 if soft_list else 5
+        combo_cap = 25 if soft_list else 5
         if diy_combos:
             diy_section = (
                 "\n\nГОТОВЫЕ КОМБИНАЦИИ С ПРЯМЫМ РЕЙСОМ В БЮДЖЕТЕ (перелёт туда-обратно на всех туристов + отель отдельно, ПОЛНАЯ СУММА УЖЕ ПОСЧИТАНА!):\n"
-                f"{json.dumps(diy_combos[:combo_cap], ensure_ascii=False, indent=2)[:28000]}\n"
+                f"{json.dumps(diy_combos[:combo_cap], ensure_ascii=False, indent=2)[:36000]}\n"
             )
             if len(direct_flights_parsed) > 1:
                 diy_section += (
@@ -710,14 +710,40 @@ async def run_expert_tour_pipeline(
         )
 
     soft_list_prompt = [str(x).strip() for x in (soft_criteria or []) if str(x).strip()]
+    serper_text = ""
+    serper_key = str((options or {}).get("serper_api_key") or "").strip()
+    if soft_list_prompt and serper_key:
+        serper_client = None
+        try:
+            try:
+                from .serper_search import SerperSearchClient
+            except ImportError:
+                from serper_search import SerperSearchClient
+            serper_client = SerperSearchClient()
+            serper_q = f"{dest} отели 5 звезд {' '.join(soft_list_prompt[:2])} год открытия реновация"
+            serper_res = await serper_client.search(serper_q, serper_key, num=8, timeout_s=6.0)
+            if isinstance(serper_res, dict):
+                serper_text = str(serper_res.get("text") or "").strip()
+            elif isinstance(serper_res, str):
+                serper_text = serper_res.strip()
+        except Exception as e_serp:
+            logger.warning(f"[TRAVEL-PIPELINE] Serper soft-criteria lookup failed: {e_serp}")
+        finally:
+            if serper_client is not None:
+                try:
+                    await serper_client.close()
+                except Exception:
+                    pass
+
     soft_block = ""
     if soft_list_prompt:
         soft_block = (
-            f"\nКАЧЕСТВЕННЫЕ КРИТЕРИИ ОТБОРА (проверь отели из списка ниже через Google Search по их названиям!):\n"
+            f"\nКАЧЕСТВЕННЫЕ КРИТЕРИИ ОТБОРА (проверь отели из списка ниже по справке из Google/Serper, если она есть, и по собственным знаниям о годах открытия/реновации, бухтах, подогреваемых бассейнах и т.д.!):\n"
             f"- {'; '.join(soft_list_prompt)}\n"
             f"Выбирай СТРОГО из реально доступных в бюджете отелей выше (не выдумывай отели вне списка). "
-            f"Отсеивай неподходящие и под каждым из 3–5 лучших коротко напиши, почему он прошёл проверку.\n"
+            f"Жёстко отсеивай старые/неподходящие отели и под каждым из 3–5 лучших коротко напиши, почему он прошёл проверку.\n"
         )
+    serper_section = f"\n\nСПРАВКА ИЗ GOOGLE (Serper):\n{serper_text[:6000]}\n" if serper_text else ""
     expert_prompt = (
         f"Ты опытный персональный турагент. Исходный запрос пользователя: {user_query or 'Подбери лучшие туры.'}\n\n"
         f"Ниже проверенные карточки {len(enriched)} лучших туров (уже запрошены полные детали перелётов, доплат `oil_tax`, номеров и ссылок).\n"
@@ -731,13 +757,13 @@ async def run_expert_tour_pipeline(
         f"   Если URL пуст — пиши название без тега <a>.\n"
         f"4. Заголовок в начале: ✈️ <b>Экспертная подборка туров: {user_query or 'путешествия'}</b>\n"
         f"5. В конце: 💡 <b>Вердикт турагента:</b> 1–2 предложения — какой вариант лучший и какие есть подвохи (пересадки, ночной вылет, далёкий пляж, сборы).\n\n"
-        f"ДАННЫЕ:\n{enriched_json[:100000]}{diy_section}"
+        f"ДАННЫЕ:\n{enriched_json[:100000]}{diy_section}{serper_section}"
     )
 
     big_res = await big_model_pool.run_text_task(
         expert_prompt,
         options,
-        enable_google_search=bool(soft_list_prompt),
+        enable_google_search=bool(soft_list_prompt and not serper_text),
     )
     if not (big_res.get("success") and (big_res.get("text") or "").strip()):
         return None
@@ -1021,6 +1047,11 @@ async def run_travel_agent(
             card_html = pipe_res["card_html"]
 
     if not card_html:
+        if tool_name == "search_tours" and strict_direct:
+            return {
+                "status": "error",
+                "error": "Не удалось сформировать подборку с прямыми рейсами, попробуйте повторить запрос.",
+            }
         raw_json = json.dumps(_extract_mcp_json(initial_res), ensure_ascii=False)
         card_prompt = (
             f"Ты опытный персональный турагент. Запрос пользователя: {query}\n"
