@@ -217,7 +217,7 @@ async def run_smart_search(
 
     mcp_calls_used = 0
     scratchpad_parts: List[str] = []
-    deadline = _time.monotonic() + 130.0
+    deadline = _time.monotonic() + 240.0
     card_html = ""
 
     async def _exec_mcp_tool(t_name: str, t_args: Dict[str, Any]) -> Dict[str, Any]:
@@ -273,7 +273,7 @@ async def run_smart_search(
             f"- Вызвать инструменты: {{\"action\": \"call_tools\", \"status\": \"короткий статус\", \"calls\": [{{\"tool\": \"...\", \"args\": {{...}}}}]}}\n"
             f"- Финальный ответ: {{\"action\": \"final\", \"card_html\": \"...\"}}"
         )
-        llm_res = await big_model_pool_singleton.run_text_task(step_prompt, options, enable_google_search=False)
+        llm_res = await big_model_pool_singleton.run_text_task(step_prompt, options, enable_google_search=False, timeout_s=28.0)
         if not (llm_res.get("success") and (llm_res.get("text") or "").strip()):
             break
         raw_txt = _strip_code_fence(llm_res["text"])

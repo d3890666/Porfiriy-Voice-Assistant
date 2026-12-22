@@ -44,7 +44,7 @@ class TurnRequest:
     history_fallback_header: str = "### RECENT DIALOGUE:"
     compact_plugins: bool = True
     enable_google_search: Optional[bool] = False
-    timeout_s: float = 100.0
+    timeout_s: float = 500.0
     device: Optional[Dict[str, Any]] = None
     area_name: str = ""
     speaker_user_id: Optional[str] = None
