@@ -188,13 +188,18 @@ async def run_shop_agent(
         return {"status": "error", "error": "Не указан URL для mcp.marketplaces."}
 
     mac = str((dev or {}).get("mac") or "").strip()
-    channel = "telegram" if mac.startswith("tg_") else "station"
+    channel = "tg" if mac.startswith("tg_") else "station"
     scope_id = mac[3:] if mac.startswith("tg_") and len(mac) > 3 else mac
     hist_lines: List[str] = []
     last_user_msg = ""
     if db and scope_id:
         try:
-            hist = db.get_recent_dialogue(channel=channel, scope_id=scope_id, limit=6, ttl_seconds=3600)
+            reply_pid = (dev or {}).get("tg_reply_parent_id")
+            hist = []
+            if channel == "tg" and reply_pid is not None:
+                hist = db.get_reply_thread(scope_id=scope_id, start_msg_id=int(reply_pid), channel="tg", max_depth=24, ttl_days=14)
+            if not hist:
+                hist = db.get_recent_dialogue(channel=channel, scope_id=scope_id, limit=12, ttl_seconds=3600)
             for h in hist:
                 role = "Пользователь" if h.get("role") == "user" else "Ассистент"
                 txt = str(h.get("text") or "").strip()
@@ -434,6 +439,7 @@ async def run_shop_agent(
                     parse_mode="HTML",
                     disable_web_page_preview=True,
                     reply_markup=card_kb,
+                    reply_to_msg_id=(dev or {}).get("tg_msg_id"),
                 )
                 tg_sent = tg_res.get("status") == "ok"
         except Exception as tg_ex:

@@ -127,6 +127,7 @@ class TelegramBotPlugin(PorfiriyPlugin):
         disable_web_page_preview: bool = False,
         disable_notification: bool = False,
         reply_markup: Optional[Dict[str, Any]] = None,
+        reply_to_msg_id: Optional[int] = None,
     ) -> Dict[str, Any]:
         if not provider:
             return {"status": "error", "error": "Провайдер builtin.telegram_bot не найден в БД"}
@@ -243,6 +244,7 @@ class TelegramBotPlugin(PorfiriyPlugin):
                         channel="tg",
                         scope_id=str(chat_id),
                         external_msg_id=int(res["message_id"]),
+                        reply_to_msg_id=int(reply_to_msg_id) if reply_to_msg_id is not None else None,
                         role="model",
                         sender_name="Порфирий",
                         text=plain_body[:3000],

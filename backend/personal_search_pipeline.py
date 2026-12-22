@@ -58,12 +58,17 @@ async def run_personal_search_agent(
         return {"status": "error", "error": "Нет подключённых источников (почта, Telegram, MAX)."}
 
     mac = str((dev or {}).get("mac") or "").strip()
-    channel = "telegram" if mac.startswith("tg_") else "station"
+    channel = "tg" if mac.startswith("tg_") else "station"
     scope_id = mac[3:] if mac.startswith("tg_") and len(mac) > 3 else mac
     hist_lines: List[str] = []
     if db and scope_id:
         try:
-            hist = db.get_recent_dialogue(channel=channel, scope_id=scope_id, limit=4, ttl_seconds=1800)
+            reply_pid = (dev or {}).get("tg_reply_parent_id")
+            hist = []
+            if channel == "tg" and reply_pid is not None:
+                hist = db.get_reply_thread(scope_id=scope_id, start_msg_id=int(reply_pid), channel="tg", max_depth=24, ttl_days=14)
+            if not hist:
+                hist = db.get_recent_dialogue(channel=channel, scope_id=scope_id, limit=12, ttl_seconds=3600)
             for h in hist:
                 role = "Пользователь" if h.get("role") == "user" else "Ассистент"
                 txt = str(h.get("text") or "").strip()

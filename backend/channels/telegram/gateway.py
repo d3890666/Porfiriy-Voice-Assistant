@@ -489,7 +489,7 @@ class TelegramBotGateway(TelegramMenusAndTransportMixin):
             thread_msgs: List[Dict[str, Any]] = []
             if reply_parent_id is not None:
                 thread_msgs = db.get_reply_thread(
-                    scope_id=chat_id, start_msg_id=reply_parent_id, channel="tg", max_depth=16, ttl_days=14
+                    scope_id=chat_id, start_msg_id=reply_parent_id, channel="tg", max_depth=24, ttl_days=14
                 )
                 if not thread_msgs and isinstance(reply_obj, dict):
                     raw_parent_txt = (reply_obj.get("text") or reply_obj.get("caption") or "").strip()
@@ -513,7 +513,7 @@ class TelegramBotGateway(TelegramMenusAndTransportMixin):
                             text=raw_parent_txt[:2000],
                         )
             else:
-                thread_msgs = db.get_recent_dialogue(channel="tg", scope_id=chat_id, limit=6, ttl_seconds=600)
+                thread_msgs = db.get_recent_dialogue(channel="tg", scope_id=chat_id, limit=12, ttl_seconds=1800)
 
             chat_desc = (
                 f"Shared family Telegram group chat (chat_id='{chat_id}')"
@@ -550,7 +550,13 @@ class TelegramBotGateway(TelegramMenusAndTransportMixin):
             except Exception:
                 pass
 
-            dev_ctx = {"mac": f"tg_{chat_id}", "name": f"Telegram ({speaker_name})", "area_name": ""}
+            dev_ctx = {
+                "mac": f"tg_{chat_id}",
+                "name": f"Telegram ({speaker_name})",
+                "area_name": "",
+                "tg_msg_id": int(incoming_msg_id) if incoming_msg_id is not None else None,
+                "tg_reply_parent_id": reply_parent_id,
+            }
             effective_text = text_in
             if not effective_text and image_frames and not wav_bytes:
                 effective_text = "Опиши кратко, что на изображении или видео, и предложи, чем помочь."
