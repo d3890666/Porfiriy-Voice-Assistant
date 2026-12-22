@@ -217,8 +217,42 @@ async def run_smart_search(
 
     mcp_calls_used = 0
     scratchpad_parts: List[str] = []
-    deadline = _time.monotonic() + 240.0
+    deadline = _time.monotonic() + 420.0
     card_html = ""
+
+    async def _run_llm_with_heartbeat(prompt_txt: str, base_status: str) -> Dict[str, Any]:
+        hb_task: Optional[asyncio.Task] = None
+        if on_progress:
+            try:
+                await on_progress(base_status)
+            except Exception:
+                pass
+            t0 = _time.monotonic()
+
+            async def _heartbeat() -> None:
+                while True:
+                    await asyncio.sleep(15.0)
+                    elapsed = int(_time.monotonic() - t0)
+                    try:
+                        await on_progress(f"{base_status} ({elapsed} сек)")
+                    except Exception:
+                        pass
+
+            hb_task = asyncio.create_task(_heartbeat())
+        try:
+            return await big_model_pool_singleton.run_text_task(
+                prompt_txt,
+                options,
+                enable_google_search=False,
+                timeout_s=150.0,
+            )
+        finally:
+            if hb_task is not None:
+                hb_task.cancel()
+                try:
+                    await hb_task
+                except (asyncio.CancelledError, Exception):
+                    pass
 
     async def _exec_mcp_tool(t_name: str, t_args: Dict[str, Any]) -> Dict[str, Any]:
         nonlocal mcp_calls_used
@@ -273,7 +307,10 @@ async def run_smart_search(
             f"- Вызвать инструменты: {{\"action\": \"call_tools\", \"status\": \"короткий статус\", \"calls\": [{{\"tool\": \"...\", \"args\": {{...}}}}]}}\n"
             f"- Финальный ответ: {{\"action\": \"final\", \"card_html\": \"...\"}}"
         )
-        llm_res = await big_model_pool_singleton.run_text_task(step_prompt, options, enable_google_search=False, timeout_s=28.0)
+        llm_res = await _run_llm_with_heartbeat(
+            step_prompt,
+            f"🧠 Шаг {step}/{max_steps}: анализирую и планирую...",
+        )
         if not (llm_res.get("success") and (llm_res.get("text") or "").strip()):
             break
         raw_txt = _strip_code_fence(llm_res["text"])
@@ -332,7 +369,10 @@ async def run_smart_search(
             f"{hint_block}{extra_block}\n"
             f"Используй ТОЛЬКО реальные данные ниже:\n" + "\n\n".join(scratchpad_parts)[-55000:]
         )
-        synth_res = await big_model_pool_singleton.run_text_task(synth_prompt, options, enable_google_search=False)
+        synth_res = await _run_llm_with_heartbeat(
+            synth_prompt,
+            "📝 Собираю итоговую подборку...",
+        )
         if synth_res.get("success") and (synth_res.get("text") or "").strip():
             card_html = _strip_code_fence(synth_res["text"])
 
