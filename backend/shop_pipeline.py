@@ -217,6 +217,23 @@ async def run_shop_agent(
         except Exception:
             pass
 
+    try:
+        from search_wizard import maybe_start_search_wizard
+    except ImportError:
+        from .search_wizard import maybe_start_search_wizard
+    wiz_res = await maybe_start_search_wizard(
+        kind="shop",
+        query=query,
+        hist_text=hist_text,
+        db=db,
+        ha_api=ha_api,
+        options=options,
+        dev=dev,
+        speaker=speaker,
+    )
+    if wiz_res:
+        return wiz_res
+
     # Stage 1: Lightweight JSON Planner (1 fast flash-lite call)
     planner_prompt = (
         f"Ты планировщик поиска товаров на российских маркетплейсах.\n"
@@ -234,7 +251,8 @@ async def run_shop_agent(
         f"3. `mode`: \"deep\" ТОЛЬКО для дорогой/сложной техники или если пользователь явно просил отзывы/проверку; иначе \"quick\".\n"
         f"4. `max_items`: 5 (увеличивай до 8–10 только если пользователь сам попросил «покажи больше вариантов»).\n\n"
         f"Верни СТРОГО валидный JSON без markdown:\n"
-        f"{{\"query\": \"...\", \"sources\": [\"ozon\", \"wildberries\", \"yandex_market\"], \"mode\": \"quick\", \"max_items\": 5}}"
+        f"{{\"query\": \"...\", \"sources\": [\"ozon\", \"wildberries\", \"yandex_market\"], \"mode\": \"quick\", \"max_items\": 5, \"soft_criteria\": []}}\n"
+        f"В `soft_criteria` выноси тонкие тех. требования, которые плохо фильтрует поиск маркетплейса (например: «тормоз диска», «двигатель справа», «бесщёточный»)."
     )
 
     plan_res = await big_model_pool_singleton.run_text_task(
@@ -246,6 +264,7 @@ async def run_shop_agent(
     sources = list(_DEFAULT_SOURCES)
     mode = "quick"
     max_items = 5
+    soft_criteria: List[str] = []
 
     if plan_res.get("success") and (plan_res.get("text") or "").strip():
         raw_p = plan_res["text"].strip()
@@ -262,6 +281,8 @@ async def run_shop_agent(
             clean_query = _strip_marketplace_mentions(str(plan.get("query") or "")) or _fallback_clean_query(query)
             sources = _sanitize_sources(plan.get("sources"))
             mode = "deep" if str(plan.get("mode") or "").lower() == "deep" else "quick"
+            if isinstance(plan.get("soft_criteria"), list):
+                soft_criteria = [str(x).strip() for x in plan["soft_criteria"] if str(x).strip()]
             try:
                 max_items = max(1, min(12, int(plan.get("max_items") or 5)))
             except (TypeError, ValueError):
@@ -354,9 +375,16 @@ async def run_shop_agent(
         if "ozon" in sources
         else "4. Оценивай найденные предложения строго по всем требованиям из исходного запроса (размер, особенности, бюджет). Если конкретный параметр не подтверждён в названии карточки — честно пометь это.\n"
     )
+    soft_block = ""
+    if soft_criteria:
+        soft_block = (
+            f"\nКАЧЕСТВЕННЫЕ КРИТЕРИИ ОТБОРА (проверь модели по названиям через Google Search!):\n"
+            f"- {'; '.join(soft_criteria)}\n"
+            f"Выбирай СТРОГО из найденных товаров ниже; если какая-то характеристика не подтверждена — честно предупреди.\n"
+        )
     card_prompt = (
         f"Исходный запрос пользователя: {query}\n"
-        f"Поисковый запрос: {clean_query} | Площадки: {', '.join(sources)}\n\n"
+        f"Поисковый запрос: {clean_query} | Площадки: {', '.join(sources)}\n{soft_block}\n"
         f"Сформируй компактную, красивую карточку для Telegram строго в формате **Telegram HTML**.\n"
         f"ПРАВИЛА:\n"
         f"1. Разрешены ТОЛЬКО теги: <b>, <i>, <a href=\"URL\">, <code>. НЕ используй Markdown (**, ##, []()), <ul>/<li>, <br>. Символ & экранируй как &amp;.\n"
@@ -372,7 +400,11 @@ async def run_shop_agent(
         f"ДАННЫЕ:\n{raw_json[:120000]}{reviews_section}"
     )
 
-    big_res = await big_model_pool_singleton.run_text_task(card_prompt, options)
+    big_res = await big_model_pool_singleton.run_text_task(
+        card_prompt,
+        options,
+        enable_google_search=bool(soft_criteria),
+    )
     if not (big_res.get("success") and (big_res.get("text") or "").strip()):
         return {"status": "error", "error": "Не удалось сформировать подборку товаров."}
 

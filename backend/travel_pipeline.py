@@ -266,6 +266,8 @@ async def run_expert_tour_pipeline(
     options: Dict[str, Any],
     big_model_pool: Any,
     strict_direct: bool = False,
+    soft_criteria: Optional[List[str]] = None,
+    target_hotels: Optional[List[str]] = None,
     on_progress: Optional[Callable[[str], Awaitable[None]]] = None,
 ) -> Optional[Dict[str, Any]]:
     data = _extract_mcp_json(initial_res)
@@ -377,7 +379,7 @@ async def run_expert_tour_pipeline(
 
     async def _diy_hotels():
         h_args = {k: v for k, v in clean_args.items() if k != "price_max"}
-        h_args["limit"] = 25
+        h_args["limit"] = 40
         try:
             r = await asyncio.wait_for(
                 mcp_client.call_tool(
@@ -634,10 +636,17 @@ async def run_expert_tour_pipeline(
             f"[TRAVEL-PIPELINE] DIY direct_flights={len(direct_flights_parsed)} "
             f"hotels={len(raw_hotels_list)} combos_in_budget={len(diy_combos)} min_over={min_over_budget}"
         )
+        soft_list = [str(x).strip() for x in (soft_criteria or []) if str(x).strip()]
+        target_list = [str(x).strip().lower() for x in (target_hotels or []) if str(x).strip()]
+        if target_list and diy_combos:
+            matched_t = [c for c in diy_combos if any(t in str(c.get("hotel") or "").lower() for t in target_list)]
+            other_t = [c for c in diy_combos if c not in matched_t]
+            diy_combos = matched_t + other_t
+        combo_cap = 20 if soft_list else 5
         if diy_combos:
             diy_section = (
                 "\n\nГОТОВЫЕ КОМБИНАЦИИ С ПРЯМЫМ РЕЙСОМ В БЮДЖЕТЕ (перелёт туда-обратно на всех туристов + отель отдельно, ПОЛНАЯ СУММА УЖЕ ПОСЧИТАНА!):\n"
-                f"{json.dumps(diy_combos[:5], ensure_ascii=False, indent=2)[:24000]}\n"
+                f"{json.dumps(diy_combos[:combo_cap], ensure_ascii=False, indent=2)[:28000]}\n"
             )
             if len(direct_flights_parsed) > 1:
                 diy_section += (
@@ -700,10 +709,19 @@ async def run_expert_tour_pipeline(
             )
         )
 
+    soft_list_prompt = [str(x).strip() for x in (soft_criteria or []) if str(x).strip()]
+    soft_block = ""
+    if soft_list_prompt:
+        soft_block = (
+            f"\nКАЧЕСТВЕННЫЕ КРИТЕРИИ ОТБОРА (проверь отели из списка ниже через Google Search по их названиям!):\n"
+            f"- {'; '.join(soft_list_prompt)}\n"
+            f"Выбирай СТРОГО из реально доступных в бюджете отелей выше (не выдумывай отели вне списка). "
+            f"Отсеивай неподходящие и под каждым из 3–5 лучших коротко напиши, почему он прошёл проверку.\n"
+        )
     expert_prompt = (
         f"Ты опытный персональный турагент. Исходный запрос пользователя: {user_query or 'Подбери лучшие туры.'}\n\n"
         f"Ниже проверенные карточки {len(enriched)} лучших туров (уже запрошены полные детали перелётов, доплат `oil_tax`, номеров и ссылок).\n"
-        f"ВАЖНО: {direct_rule}\n\n"
+        f"ВАЖНО: {direct_rule}\n{soft_block}\n"
         f"Сформируй компактную экспертную карточку строго в формате **Telegram HTML**:\n"
         f"1. Разрешены ТОЛЬКО теги: <b>, <i>, <a href=\"URL\">, <code>. НЕ используй Markdown (**, ##, []()), списки <ul>/<li> и <br>. Символ & экранируй как &amp;.\n"
         f"2. Все цены пиши СТРОГО ЦИФРАМИ (используй `total_price` с учётом `oil_tax`; если `oil_tax > 0`, упомяни «с учётом топливного сбора»).\n"
@@ -716,7 +734,11 @@ async def run_expert_tour_pipeline(
         f"ДАННЫЕ:\n{enriched_json[:100000]}{diy_section}"
     )
 
-    big_res = await big_model_pool.run_text_task(expert_prompt, options)
+    big_res = await big_model_pool.run_text_task(
+        expert_prompt,
+        options,
+        enable_google_search=bool(soft_list_prompt),
+    )
     if not (big_res.get("success") and (big_res.get("text") or "").strip()):
         return None
 
@@ -864,6 +886,23 @@ async def run_travel_agent(
         except Exception:
             pass
 
+    try:
+        from search_wizard import maybe_start_search_wizard
+    except ImportError:
+        from .search_wizard import maybe_start_search_wizard
+    wiz_res = await maybe_start_search_wizard(
+        kind="travel",
+        query=query,
+        hist_text=hist_text,
+        db=db,
+        ha_api=ha_api,
+        options=options,
+        dev=dev,
+        speaker=speaker,
+    )
+    if wiz_res:
+        return wiz_res
+
     # Stage 1: Lightweight Planner (1 fast LLM call)
     planner_prompt = (
         f"Ты планировщик запросов для Travel Search RU MCP.\n"
@@ -884,7 +923,8 @@ async def run_travel_agent(
         f"4. Для «лучший/хороший отель» или бюджета >=120000₽ ставь stars_min=5 и для пляжных стран (Египет/Турция/ОАЭ) meal=\"AI\".\n"
         f"5. Заполни `fallback_args` (чуть шире даты или без price_max/stars_min=4), если основной запрос может вернуть пусто.\n\n"
         f"Верни СТРОГО валидный JSON без markdown:\n"
-        f"{{\"tool\": \"search_tours\", \"strict_direct\": false, \"args\": {{...}}, \"fallback_args\": {{...}}}}"
+        f"{{\"tool\": \"search_tours\", \"strict_direct\": true, \"soft_criteria\": [], \"target_hotels\": [], \"args\": {{...}}, \"fallback_args\": {{...}}}}\n"
+        f"В `soft_criteria` выноси качественные пожелания к отелю, которых нет в API (например: «безветренная бухта», «подогреваемый бассейн», «свежая реновация», «коралловый риф», «18+»). В `target_hotels` — только явно названные пользователем отели (максимум 5)."
     )
 
     plan_res = await big_model_pool_singleton.run_text_task(
@@ -927,7 +967,9 @@ async def run_travel_agent(
     if fallback_args and isinstance(fallback_args.get("hotels"), list) and len(fallback_args["hotels"]) > 6:
         fallback_args.pop("hotels", None)
 
-    logger.info(f"[TRAVEL-AGENT] Planned tool={tool_name} args={json.dumps(args, ensure_ascii=False)}")
+    soft_criteria = [str(x).strip() for x in (plan.get("soft_criteria") or []) if str(x).strip()] if isinstance(plan.get("soft_criteria"), list) else []
+    target_hotels = [str(x).strip() for x in (plan.get("target_hotels") or []) if str(x).strip()][:5] if isinstance(plan.get("target_hotels"), list) else []
+    logger.info(f"[TRAVEL-AGENT] Planned tool={tool_name} soft={soft_criteria} args={json.dumps(args, ensure_ascii=False)}")
 
     # Stage 2: Python Workers (0 LLM calls)
     initial_res = await mcp_http_client_singleton.call_tool(
@@ -971,6 +1013,8 @@ async def run_travel_agent(
             options=options,
             big_model_pool=big_model_pool_singleton,
             strict_direct=strict_direct,
+            soft_criteria=soft_criteria,
+            target_hotels=target_hotels,
             on_progress=on_progress,
         )
         if pipe_res and pipe_res.get("card_html"):

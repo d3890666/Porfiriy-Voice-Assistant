@@ -31,6 +31,7 @@ KV_SCOPE_REGISTRY: Dict[str, str] = {
     "cluster_sync_cursors": "local",
     "intercom_active_watch": "local",
     "scenarios_v1": "local",
+    "search_wizards_v1": "local",
 }
 
 KV_SCOPE_PREFIXES: Tuple[tuple, ...] = (

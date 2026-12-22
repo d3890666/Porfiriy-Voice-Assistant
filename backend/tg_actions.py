@@ -30,6 +30,8 @@ class TelegramActionManager:
         self.register_handler("add_todo", self._handle_add_todo)
         self.register_handler("remind_later", self._handle_remind_later)
         self.register_handler("extract_recipe", self._handle_extract_recipe)
+        self.register_handler("wizard_toggle", self._handle_wizard_toggle)
+        self.register_handler("wizard_run", self._handle_wizard_run)
 
     def register_handler(self, action_type: str, handler: ActionHandler) -> None:
         key = (action_type or "").strip()
@@ -117,6 +119,20 @@ class TelegramActionManager:
             one_shot=False,
         )
         return "Радар цены создан (проверка раз в 6 ч)"
+
+    async def _handle_wizard_toggle(self, payload: Dict[str, Any], ctx: Dict[str, Any]) -> str:
+        try:
+            from .search_wizard import handle_wizard_toggle
+        except ImportError:
+            from search_wizard import handle_wizard_toggle
+        return await handle_wizard_toggle(payload, ctx)
+
+    async def _handle_wizard_run(self, payload: Dict[str, Any], ctx: Dict[str, Any]) -> str:
+        try:
+            from .search_wizard import handle_wizard_run
+        except ImportError:
+            from search_wizard import handle_wizard_run
+        return await handle_wizard_run(payload, ctx)
 
     async def _handle_extract_recipe(self, payload: Dict[str, Any], ctx: Dict[str, Any]) -> str:
         import re as _re
@@ -289,11 +305,19 @@ class TelegramActionManager:
         try:
             result_text = await handler(
                 item.get("payload") or {},
-                {"item": item, "chat_id": chat_id, "from_id": from_id, "ha_api": ha_api, "db": db_singleton},
+                {
+                    "item": item,
+                    "chat_id": chat_id,
+                    "from_id": from_id,
+                    "ha_api": ha_api,
+                    "db": db_singleton,
+                    "bot_token": bot_token,
+                    "message_id": message_id,
+                },
             )
             if (item.get("payload") or {}).get("one_shot", True):
                 db_singleton.mark_tg_card_action_done(action_id)
-            await self._answer_cb(bot_token, cb_id, (result_text or "Готово")[:180], show_alert=False)
+            await self._answer_cb(bot_token, cb_id, (result_text or "")[:180], show_alert=False)
             if result_text and chat_id:
                 await self._send_reply(bot_token, chat_id, f"✅ {result_text}", reply_to_message_id=message_id)
         except Exception as e:
