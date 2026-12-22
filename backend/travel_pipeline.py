@@ -879,8 +879,8 @@ async def run_travel_agent(
         f"- search_activities: city, query, date_from, date_to, persons, limit (10).\n\n"
         f"ПРАВИЛА:\n"
         f"1. Если нужный месяц уже прошёл в текущем году — ставь следующий год.\n"
-        f"2. `date_to` — это ПОСЛЕДНЯЯ ДАТА ВЫЛЕТА, а НЕ дата возвращения! Если пользователь указал «прилёт до DD.MM включительно, N ночей», вычитай N дней (например, прилёт до 08.03, 6 ночей -> `date_to = \"2027-03-02\"`). Если названа конкретная дата вылета («на 27-е», «вылет 27 февраля») — ставь `date_from = date_to = \"2027-02-27\"`. Для search_tours/search_hotels всегда ставь `limit=20`, `adults=2` и `departure_city=\"Москва\"` (если город вылета не указан явно). Для бухт/районов (Макади, Сахл Хашиш, Эль-Гуна, Сома Бэй) оставляй `resort=\"Хургада\"`.\n"
-        f"3. Если в истории или запросе перечислены конкретные отели — перенеси ВСЕ их названия латиницей в `hotels`.\n"
+        f"2. `date_to` — это ПОСЛЕДНЯЯ ДАТА ВЫЛЕТА, а НЕ дата возвращения! Если пользователь указал «прилёт до DD.MM включительно, N ночей», вычитай N дней (например, прилёт до 08.03, 6 ночей -> `date_to = \"2027-03-02\"`). Если названа конкретная дата вылета («на 27-е», «вылет 27 февраля») — ставь `date_from = date_to = \"2027-02-27\"`. Для search_tours/search_hotels всегда ставь `limit=20`, `adults=2` и `departure_city=\"Москва\"` (если город вылета не указан явно). Для бухт/районов (Макади Бэй, Сахл Хашиш, Эль-Гуна, Сома Бэй, Наама Бэй, Шаркс Бэй) используй формат `resort=\"Регион: Район\"` (например, `\"Хургада: Макади Бэй\"` или `\"Хургада: Сахл Хашиш\"`), а в `fallback_args` ставь общий `resort=\"Хургада\"`.\n"
+        f"3. НЕ придумывай длинные списки отелей для `hotels`! Передавай `hotels` (не более 5 названий латиницей) ТОЛЬКО если пользователь сам явно назвал конкретные отели для сравнения.\n"
         f"4. Для «лучший/хороший отель» или бюджета >=120000₽ ставь stars_min=5 и для пляжных стран (Египет/Турция/ОАЭ) meal=\"AI\".\n"
         f"5. Заполни `fallback_args` (чуть шире даты или без price_max/stars_min=4), если основной запрос может вернуть пусто.\n\n"
         f"Верни СТРОГО валидный JSON без markdown:\n"
@@ -921,6 +921,11 @@ async def run_travel_agent(
     fallback_args = _sanitize_travel_dates(tool_name, plan.get("fallback_args") or {}) if isinstance(plan.get("fallback_args"), dict) and plan.get("fallback_args") else None
     if fallback_args and tool_name in ("search_tours", "search_hotels", "get_cheapest_travelata_tours") and not str(fallback_args.get("departure_city") or "").strip():
         fallback_args["departure_city"] = "Москва"
+    if isinstance(args.get("hotels"), list) and len(args["hotels"]) > 6:
+        logger.info(f"[TRAVEL-AGENT] Dropping overly long hotels list ({len(args['hotels'])}) to avoid empty MCP response")
+        args.pop("hotels", None)
+    if fallback_args and isinstance(fallback_args.get("hotels"), list) and len(fallback_args["hotels"]) > 6:
+        fallback_args.pop("hotels", None)
 
     logger.info(f"[TRAVEL-AGENT] Planned tool={tool_name} args={json.dumps(args, ensure_ascii=False)}")
 
