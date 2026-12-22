@@ -55,13 +55,23 @@ def _build_tool_catalog(
         if name in allowed_names:
             continue
         allowed_names.append(name)
-        desc = str(spec.get("description") or "").replace("\n", " ").strip()[:140]
         schema = spec.get("inputSchema") or spec.get("parameters") or {}
         props = schema.get("properties") if isinstance(schema, dict) else {}
-        params = ", ".join(list(props.keys())[:12]) if isinstance(props, dict) else ""
-        lines.append(f"- `{name}`({params}): {desc}")
+        param_keys = list(props.keys()) if isinstance(props, dict) else []
+        lines.append((name, param_keys, str(spec.get("description") or "").replace("\n", " ").strip()))
 
-    catalog = "\n".join(lines) if lines else "(инструменты MCP не найдены)"
+    compact = len(allowed_names) > 30
+    formatted: List[str] = []
+    for name, param_keys, raw_desc in lines:
+        if compact:
+            params = ", ".join(param_keys[:6])
+            desc = raw_desc[:55]
+        else:
+            params = ", ".join(param_keys[:12])
+            desc = raw_desc[:140]
+        formatted.append(f"- `{name}`({params}): {desc}")
+
+    catalog = "\n".join(formatted) if formatted else "(инструменты MCP не найдены)"
     return allowed_names, catalog
 
 

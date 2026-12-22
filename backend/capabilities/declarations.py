@@ -560,7 +560,7 @@ def build_all_tool_declarations(
             )
         )
 
-    # Wrap low-level mcp.marketplaces product tools behind the single 3-stage shop_search agent (keep cian_search/cian_card)
+    # Wrap ALL low-level mcp.marketplaces tools (120+) behind shop_search (keep cian_search/cian_card for realty_search)
     if "compare_prices" in declared_names:
         _shop_keep = {"cian_search", "cian_card"}
         _shop_raw_prefixes = (
@@ -568,18 +568,37 @@ def build_all_tool_declarations(
             "avito_", "taobao_", "megamarket_", "lamoda_", "dns_",
             "citilink_", "aliexpress_", "marketplace_", "compare_",
         )
+        _mp_cached_names = set()
+        try:
+            from db import db_singleton as _mp_db
+            _mp_prov = _mp_db.get_provider("mcp.marketplaces", mask_secrets=False)
+            if _mp_prov:
+                for _t in _mp_prov.get("cached_tools") or []:
+                    _tn = str(_t.get("name") or "").strip()
+                    if _tn and _tn not in _shop_keep:
+                        _mp_cached_names.add(_tn)
+        except Exception:
+            pass
         base_decls = [
             d for d in base_decls
             if getattr(d, "name", "") in _shop_keep
-            or not str(getattr(d, "name", "")).startswith(_shop_raw_prefixes)
+            or (
+                getattr(d, "name", "") not in _mp_cached_names
+                and not str(getattr(d, "name", "")).startswith(_shop_raw_prefixes)
+            )
         ]
         base_decls.append(
             _make_decl(
                 name="shop_search",
                 description=(
-                    "Smart marketplace search & price comparison across Ozon, Wildberries, Yandex Market, DNS, Citilink, Lamoda, Avito "
-                    "(uses history, Ozon priority when <10% diff, card/wallet prices, optional reviews check, sends up to 5 best items to Telegram). "
-                    "ALWAYS call this for ANY product/price/shopping request or follow-up ('покажи ещё варианты')."
+                    "Smart ReAct shopping search across 50+ Russian stores: "
+                    "marketplaces (Ozon, Wildberries, Yandex Market, Avito, Lamoda, AliExpress), "
+                    "DIY & tools (Лемана ПРО / Леруа, ВсеИнструменты, Петрович, Бауцентр, Максидом), "
+                    "electronics & PC (DNS, Citilink, М.Видео, Эльдорадо, ОнлайнТрейд, Regard), "
+                    "groceries (ВкусВилл, Яндекс Лавка/Еда, Пятёрочка, Перекрёсток, Лента, Магнит, Ашан, Метро, Глобус, Азбука Вкуса), "
+                    "pharmacies (Ютека, Еаптека, Аптека.ру, Здравсити), cosmetics (Золотое Яблоко), books (Читай-город), "
+                    "and basket/price-history comparisons. "
+                    "ALWAYS call this for ANY product/grocery/medicine/DIY/price/shopping request or follow-up."
                 ),
                 parameters=types.Schema(
                     type=types.Type.OBJECT,
