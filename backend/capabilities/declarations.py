@@ -597,8 +597,9 @@ def build_all_tool_declarations(
                     "electronics & PC (DNS, Citilink, М.Видео, Эльдорадо, ОнлайнТрейд, Regard), "
                     "groceries (ВкусВилл, Яндекс Лавка/Еда, Пятёрочка, Перекрёсток, Лента, Магнит, Ашан, Метро, Глобус, Азбука Вкуса), "
                     "pharmacies (Ютека, Еаптека, Аптека.ру, Здравсити), cosmetics (Золотое Яблоко), books (Читай-город), "
+                    "digital goods, subscriptions, keys & accounts (Plati.Market, FunPay, GGSel, Playerok, WMCentre), "
                     "and basket/price-history comparisons. "
-                    "ALWAYS call this for ANY product/grocery/medicine/DIY/price/shopping request or follow-up."
+                    "ALWAYS call this for ANY product, subscription, digital key/account, grocery, medicine, DIY, or price/shopping request or follow-up — NEVER substitute generic web_search when the user asks to find/buy something on marketplaces!"
                 ),
                 parameters=types.Schema(
                     type=types.Type.OBJECT,
