@@ -208,23 +208,7 @@ class StationDuckingManager:
 
         if state_norm in ("playing", "active", "1"):
             dev["airplay_state"] = "playing"
-            if self.is_airplay_player(player):
-                return {"success": True, "action": "skipped_airplay_player", "player": player}
-            if player and self.ha_api:
-                try:
-                    entity_state = await self.ha_api.get_entity_state(player)
-                    curr_state = entity_state.get("state") if isinstance(entity_state, dict) else ""
-                    if curr_state == "playing":
-                        logger.info(f"[MUTUAL PLAYBACK] AirPlay started on {dev.get('name', mac)} -> Pausing Squeezelite ({player})")
-                        await self.ha_api.call_service("media_player", "media_pause", {"entity_id": player})
-                        return {"success": True, "action": "paused_squeezelite", "player": player}
-                    else:
-                        logger.debug(f"[MUTUAL PLAYBACK] AirPlay started on {dev.get('name', mac)}, Squeezelite ({player}) is {curr_state}")
-                        return {"success": True, "action": "squeezelite_not_playing", "player": player, "state": curr_state}
-                except Exception as e:
-                    logger.error(f"[MUTUAL PLAYBACK] Error pausing {player}: {e}")
-                    return {"success": False, "error": str(e)}
-            return {"success": True, "action": "no_player"}
+            return {"success": True, "action": "airplay_playing", "player": player}
         else:
             dev["airplay_state"] = "idle"
             return {"success": True, "action": "airplay_idle"}

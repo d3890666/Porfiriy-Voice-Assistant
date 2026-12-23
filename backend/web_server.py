@@ -323,19 +323,6 @@ class WebServer(
         except Exception as e:
             logger.warning(f"[PRESENCE] HA state hook error for {entity_id}: {e}")
 
-        if new_state != "playing":
-            return
-
-        opts = self.options_callback() if self.options_callback else {}
-        for dev in self.device_manager.get_all_devices():
-            if dev.get("device_type") == "yandex_station":
-                player = StationDuckingManager.resolve_station_player(dev, opts)
-                if player and player == entity_id and not StationDuckingManager.is_airplay_player(player):
-                    ip = dev.get("ip") or dev.get("config", {}).get("ip")
-                    if ip and ip != "---":
-                        logger.info(f"[MUTUAL PLAYBACK] Squeezelite player {player} started playing -> checking/stopping active AirPlay on {ip}")
-                        await self.quasar_manager.stop_station_airplay_if_playing(ip)
-
     async def start(self):
         # Отключаем спам в системный журнал HA от периодического поллинга /api/ww_monitor
         runner = web.AppRunner(self.app, access_log=None)
