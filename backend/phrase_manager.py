@@ -16,16 +16,12 @@ logger = logging.getLogger("phrases")
 
 FALLBACK_PHRASE_CATALOG: Dict[str, List[str]] = {
     "thinking": [
-        "Надо уточнить.",
-        "Сейчас уточню.",
-        "Посмотрю в интернете.",
-        "Секунду, проверю в сети.",
-        "Сейчас посмотрю.",
-        "Момент, уточняю.",
+        "Секунду, гляну.",
+        "Сейчас проверю.",
+        "Момент, посмотрю.",
         "Сейчас найду.",
-        "Проверю в интернете.",
-        "Секунду, загляну в сеть.",
-        "Уточняю информацию.",
+        "Посмотрю в сети.",
+        "Секунду, проверю.",
     ],
     "network_error": ["Канал отвалился.", "Облако молчит.", "Связь пропала."],
     "device_error": ["Железо не отвечает.", "Устройство зависло.", "Сбой команды."],
@@ -42,7 +38,7 @@ Generate a JSON dictionary of short spoken Russian phrases that you will speak a
 
 CATEGORIES:
 1. "thinking" (Generate 10 DISTINCT, varied variants): Spoken when looking up information online or running a web search/tool call.
-   Context: Simple, natural, calm everyday Russian phrases meaning "I need to check / look this up online" (e.g. "Надо уточнить.", "Сейчас уточню.", "Посмотрю в интернете.", "Секунду, проверю в сети."). Strictly NO cringe, NO jokes, NO sci-fi clichés, NO sarcasm or pretentious metaphors. Keep each phrase 2 to 4 words (< 1.3 seconds).
+   Context: Simple, natural, calm everyday Russian phrases meaning "I need to check / look this up online" (e.g. "Секунду, гляну.", "Сейчас проверю.", "Момент, посмотрю.", "Сейчас найду."). Strictly NO cringe, NO jokes, NO sci-fi clichés, NO sarcasm or pretentious metaphors. Keep each phrase 2 to 4 words (< 1.3 seconds).
 2. "network_error" (Generate 3 unique variants): Spoken when the external Google Live API or network connection drops, times out, or fails.
    Context: Cynical reaction to the failure of external channels or cloud infrastructure.
 3. "device_error" (Generate 3 unique variants): Spoken when a physical smart home device (switch, cover, light) fails to respond in Home Assistant.
