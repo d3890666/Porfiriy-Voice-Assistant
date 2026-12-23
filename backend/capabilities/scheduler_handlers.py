@@ -184,13 +184,19 @@ async def handle_scheduler_and_bus(call: ToolExecutionCall) -> Dict[str, Any]:
         )
 
     if name == "schedule_create":
+        caller_mac = str((dev or {}).get("mac") or "").strip()
+        if caller_mac.startswith("sched_"):
+            tool_logger.warning(f"[SCHEDULER TOOL] Blocked recursive schedule_create from scheduled job {caller_mac}")
+            return {
+                "status": "error",
+                "error": "Запрещено создавать новые расписания изнутри уже запущенной фоновой задачи. Выполни саму проверку/действие прямо сейчас!",
+            }
         try:
             from scheduler import scheduler_singleton, format_iso_local
         except ImportError:
             from .scheduler import scheduler_singleton, format_iso_local
         trig, act = _build_schedule_trigger_and_action(args, dev=dev)
         title = str(args.get("title") or "").strip()
-        caller_mac = (dev or {}).get("mac", "")
         default_owner = caller_mac[3:] if caller_mac.startswith("tg_") and len(caller_mac) > 3 else "family"
         owner = str(args.get("owner_user_id") or default_owner).strip() or "family"
         notify_ch = str(args.get("notify_channel") or "").strip()
