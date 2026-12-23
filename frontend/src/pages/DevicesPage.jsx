@@ -154,7 +154,6 @@ export function DevicesPage({ devices, options, onSaveGlobal, onRefreshDevices, 
                 {d.device_type === 'yandex_station' && (
                   <div class="row">
                     {d.airplay_running && <span class="badge accent">AirPlay</span>}
-                    {d.squeezelite_running && <span class="badge accent">Squeezelite</span>}
                   </div>
                 )}
               </div>
@@ -329,7 +328,6 @@ export function DevicesPage({ devices, options, onSaveGlobal, onRefreshDevices, 
                     <button type="button" class="btn sm primary" onClick={() => stationControl('deploy')}>⚡ Deploy stationd</button>
                     <button type="button" class="btn sm" onClick={() => stationControl('restart')}>↻ Restart</button>
                     <button type="button" class="btn sm" onClick={() => stationMediaControl('airplay', 'restart')}>↻ AirPlay</button>
-                    <button type="button" class="btn sm" onClick={() => stationMediaControl('squeezelite', 'restart')}>↻ Squeezelite</button>
                   </div>
                 </div>
 
