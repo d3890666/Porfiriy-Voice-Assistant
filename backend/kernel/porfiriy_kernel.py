@@ -575,7 +575,17 @@ class PorfiriyKernel:
                     if not got_any:
                         break
 
-            await asyncio.wait_for(_consume(), timeout=req.timeout_s)
+            try:
+                await asyncio.wait_for(_consume(), timeout=req.timeout_s)
+            except Exception as consume_exc:
+                if turn_state.get("card_sent_in_same_chat"):
+                    logger.info(
+                        f"[KERNEL] Live session closed ({consume_exc}) after card already sent to same chat; "
+                        "finishing turn cleanly without retry"
+                    )
+                    early_terminated = True
+                else:
+                    raise
 
         raw_reply = "".join(output_parts).strip()
         final_reply = raw_reply
