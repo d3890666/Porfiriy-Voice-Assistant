@@ -25,6 +25,17 @@ from travel_pipeline import _extract_mcp_json, _strip_code_fence
 logger = logging.getLogger("smart_search")
 
 
+def _normalize_card_html(html: str) -> str:
+    s = (html or "").strip()
+    if not s:
+        return s
+    s = _re.sub(r"<br\s*/?>", "\n", s, flags=_re.IGNORECASE)
+    s = s.replace("\\n", "\n")
+    s = _re.sub(r"(?<!\n)\s+(?=(?:[2-9]|1\d)\.\s+(?:<a |<b>))", "\n\n", s)
+    s = _re.sub(r"\n{3,}", "\n\n", s)
+    return s.strip()
+
+
 def _build_tool_catalog(
     prov: Dict[str, Any],
     tool_filter: Optional[Callable[[str], bool]] = None,
@@ -281,6 +292,18 @@ async def run_smart_search(
 
     hint_block = f"\nПРАВИЛА ПРОВАЙДЕРА ({prov_title}):\n{prompt_hint}\n" if prompt_hint else ""
     extra_block = f"\nДОПОЛНИТЕЛЬНЫЕ ПРАВИЛА:\n{extra_rules}\n" if extra_rules else ""
+    card_format_rules = (
+        f"ШАБЛОН ФИНАЛЬНОЙ КАРТОЧКИ (СТРОГО Telegram HTML: только <b>, <i>, <a href=\"URL\">, <code>; БЕЗ Markdown; & как &amp;; цены строго цифрами):\n"
+        f"<b>{card_title_prefix}: {query[:80]}</b>\n\n"
+        f"1. <a href=\"URL\">Короткое название</a> — <b>ЦЕНА ₽</b> (площадка, рейтинг/отзывы)\n"
+        f"   <i>1 короткая строка: условия, срок, плюсы или подвохи</i>\n\n"
+        f"2. <a href=\"URL\">Короткое название</a> — <b>ЦЕНА ₽</b> (площадка, рейтинг/отзывы)\n"
+        f"   <i>1 короткая строка: условия, срок, плюсы или подвохи</i>\n\n"
+        f"💡 <b>Вывод:</b> 1–2 предложения, что лучше взять и на что обратить внимание.\n\n"
+        f"ОБЯЗАТЕЛЬНО:\n"
+        f"- Делай название КАЖДОГО пункта кликабельной ссылкой <a href=\"URL\">...</a>, беря реальный URL из полей url/link/item_url/product_url в данных MCP (если URL отсутствует — пиши без тега <a>).\n"
+        f"- Обязательно разделяй пункты пустой строкой (\\n\\n) для читаемости!\n"
+    )
 
     for step in range(1, max_steps + 1):
         if _time.monotonic() >= deadline:
@@ -300,8 +323,7 @@ async def run_smart_search(
             f"ОБЯЗАТЕЛЬНЫЕ ПРАВИЛА:\n"
             f"- Если запрос широкий или содержит качественные пожелания — сначала используй `web_research` (Serper), чтобы понять конкретные модели/критерии, затем пробивай их в MCP.\n"
             f"- НИКОГДА не выдумывай цены, ссылки, наличие или характеристики.\n"
-            f"- Формат финальной карточки — СТРОГО **Telegram HTML** (только `<b>`, `<i>`, `<a href=\"URL\">`, `<code>`; без Markdown; `&` как `&amp;`; все цены строго цифрами).\n"
-            f"- Заголовок финальной карточки начинай с: <b>{card_title_prefix}: {query[:80]}</b>\n\n"
+            f"{card_format_rules}\n"
             f"РЕЗУЛЬТАТЫ ПРЕДЫДУЩИХ ШАГОВ:\n{scratch_txt}\n\n"
             f"Верни СТРОГО валидный JSON без markdown:\n"
             f"- Вызвать инструменты: {{\"action\": \"call_tools\", \"status\": \"короткий статус\", \"calls\": [{{\"tool\": \"...\", \"args\": {{...}}}}]}}\n"
@@ -362,10 +384,8 @@ async def run_smart_search(
 
     if not card_html and scratchpad_parts:
         synth_prompt = (
-            f"Сформируй итоговую честную карточку строго в формате **Telegram HTML** "
-            f"(только `<b>`, `<i>`, `<a href=\"URL\">`, `<code>`, без Markdown, `&` как `&amp;`, цены строго цифрами) "
-            f"по запросу: {query}\n"
-            f"Заголовок: <b>{card_title_prefix}: {query[:80]}</b>\n"
+            f"Сформируй итоговую честную карточку по запросу: {query}\n"
+            f"{card_format_rules}\n"
             f"{hint_block}{extra_block}\n"
             f"Используй ТОЛЬКО реальные данные ниже:\n" + "\n\n".join(scratchpad_parts)[-55000:]
         )
@@ -379,6 +399,7 @@ async def run_smart_search(
     if not card_html:
         return {"status": "error", "error": f"Не удалось сформировать подборку через {prov_title}."}
 
+    card_html = _normalize_card_html(card_html)
     plain_summary = _re.sub(r"<[^>]+>", "", card_html)
     tg_target = mac[3:] if mac.startswith("tg_") and len(mac) > 3 else "family"
     tg_sent = False
