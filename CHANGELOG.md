@@ -1,5 +1,16 @@
 # Журнал изменений (Changelog)
 
+## 1.0.0.65
+- **Коннектор к автономному агенту Antigravity CLI (`agy_agent`) и единое управление MCP (Москва + Дача)**:
+  - Новый тип провайдера `agy_agent` (`backend/storage/providers_repo.py`, `backend/storage/scopes.py`, `sync_scope="shared"` по умолчанию для авто-синхронизации между Москвой и Дачей).
+  - Новый сервис-мост `tools/agy_bridge/server.py` (порт `8790`, Bearer-авторизация, `/health`, `/mcp/sync` с защитой ручных MCP префиксом `porfiriy_`, асинхронная очередь задач `/jobs` с `Semaphore(2)`, `/jobs/{id}/cancel`, автозапуск `install_windows_task.ps1`).
+  - Новый клиент и персистентный вотчер `backend/agy_agent_client.py` (`AgyJobWatcher` на `PersistentWatcherBase`, локальный ключ `agy_active_jobs` в `KV_SCOPE_REGISTRY`, восстановление при старте в `backend/main.py`, HTML-отчёты в Telegram).
+  - Опция `agent_only` у `mcp_http` провайдеров: такие MCP не грузятся в Gemini Live (`get_active_tool_specs`, `get_active_prompt_sections`, `get_domain_instructions`), но выгружаются в `agy` при синхронизации.
+  - Инструменты `agent_run_task` (`research`/`plan` сразу; `code` строго через `tg_approvals`), `agent_task_status`, `agent_cancel_task`.
+  - HTTP API: `POST /api/providers/{id}/test`, `POST /api/providers/{id}/sync_mcp`, `GET /api/agent/jobs`, `POST /api/agent/jobs/{id}/cancel` и авто-синк MCP при сохранении.
+  - Обновлён Web UI (`frontend/src/pages/PluginsPage.jsx` → `backend/static/`): кнопка `+ Добавить Агента (agy)`, чекбоксы привязки MCP к агенту, тумблер «Только для агента agy», селектор `sync_scope`, проверка связи, синхронизация MCP и список задач агента.
+  - Добавлен тест `tests/test_12_agy_agent.py`.
+
 ## 0.0.270
 - **Исправление `[WARM]` прогрева и точный триггер фраз уточнения (`backend/main.py`)**:
   - Синхронизированы `station_ctx` и `dev` между `_prewarm_session` и `_run_gemini_session` — теперь хэш промпта совпадает и прогретая сессия подхватывается как `[WARM]` (`connect=0.00s`).

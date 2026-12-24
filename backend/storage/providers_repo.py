@@ -111,14 +111,21 @@ class ProvidersRepoMixin:
         cached_tools: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         clean_kind = (kind or "").strip()
-        if clean_kind not in ("builtin", "mcp_http", "mcp_stdio", "llm_delegate"):
+        if clean_kind not in ("builtin", "mcp_http", "mcp_stdio", "llm_delegate", "agy_agent"):
             raise ValueError(f"Unsupported provider kind: {clean_kind}")
         clean_title = (title or "").strip()
         if not clean_title:
             raise ValueError("Название провайдера не может быть пустым")
         pid = (provider_id or "").strip()
         if not pid:
-            prefix = "mcp" if clean_kind.startswith("mcp") else ("llm" if clean_kind == "llm_delegate" else "custom")
+            if clean_kind.startswith("mcp"):
+                prefix = "mcp"
+            elif clean_kind == "llm_delegate":
+                prefix = "llm"
+            elif clean_kind == "agy_agent":
+                prefix = "agent"
+            else:
+                prefix = "custom"
             pid = f"{prefix}.{_slugify(clean_title, prefix=prefix)}"
         now = _now_iso()
 

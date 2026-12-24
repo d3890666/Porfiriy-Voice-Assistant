@@ -32,6 +32,7 @@ KV_SCOPE_REGISTRY: Dict[str, str] = {
     "intercom_active_watch": "local",
     "scenarios_v1": "local",
     "search_wizards_v1": "local",
+    "agy_active_jobs": "local",
 }
 
 KV_SCOPE_PREFIXES: Tuple[tuple, ...] = (
@@ -97,6 +98,8 @@ def resolve_provider_sync_scope(provider_id: str, kind: str = "builtin", config:
         return "shared"
     if isinstance(config, dict) and config.get("sync_scope") in ("shared", "local"):
         return str(config["sync_scope"])
+    if k == "agy_agent":
+        return "shared"
     return "local"
 
 

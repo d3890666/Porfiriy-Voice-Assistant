@@ -12,7 +12,11 @@ export function PluginsPage({ providers, options, initialProviderId, initialTab,
   const [provTitle, setProvTitle] = useState('');
   const [maPlayers, setMaPlayers] = useState([]);
   const [mcpAddOpen, setMcpAddOpen] = useState(false);
-  const [newMcp, setNewMcp] = useState({ id: 'mcp.', title: '', url: '', prompt_hint: '' });
+  const [newMcp, setNewMcp] = useState({ id: 'mcp.', title: '', url: '', prompt_hint: '', agent_only: false, sync_scope: 'shared' });
+  const [agyAddOpen, setAgyAddOpen] = useState(false);
+  const [newAgy, setNewAgy] = useState({ id: 'agent.pc_agy', title: 'PC agy Агент', url: 'http://192.168.110.x:8790', api_token: '', model: '', timeout_s: 600, workdir: '', sync_scope: 'shared', prompt_hint: '', mcp_ids: [] });
+  const [agentJobs, setAgentJobs] = useState([]);
+  const [agentJobsErr, setAgentJobsErr] = useState('');
 
   // Telegram Hooks
   const [hooksDraft, setHooksDraft] = useState({ tg_video_downloader_enabled: options?.tg_video_downloader_enabled !== false });
@@ -81,13 +85,29 @@ export function PluginsPage({ providers, options, initialProviderId, initialTab,
     if (tab === 'schedules') loadSchedules();
   }, [tab]);
 
+  const loadAgentJobs = async (pid = '') => {
+    try {
+      const qs = pid ? `?provider_id=${encodeURIComponent(pid)}` : '';
+      const r = await api.get(`api/agent/jobs${qs}`);
+      setAgentJobs(r.jobs || []);
+      setAgentJobsErr(r.bridge_error || '');
+    } catch (e) {
+      setAgentJobsErr(e.message || 'Ошибка загрузки задач');
+    }
+  };
+
   const openProvider = (p) => {
     setSelectedProv(p);
     setProvTitle(p.title || p.id);
     setProvConfigJson(JSON.stringify(p.config || {}, null, 2));
     setMaPlayers([]);
+    setAgentJobs([]);
+    setAgentJobsErr('');
     if (p.kind === 'mcp_http' && (p.cached_tools || []).some((t) => t.name === 'get_players')) {
       api.get(`api/providers/${encodeURIComponent(p.id)}/ma_players`).then((r) => setMaPlayers(r.players || [])).catch(() => {});
+    }
+    if (p.kind === 'agy_agent') {
+      loadAgentJobs(p.id);
     }
   };
 
@@ -120,18 +140,22 @@ export function PluginsPage({ providers, options, initialProviderId, initialTab,
     }
   };
 
-  const testProvider = async (pid) => {
+  const testProvider = async (pid, kind) => {
     const map = {
       'builtin.telegram_bot': () => api.post('api/providers/builtin.telegram_bot/test', { text: 'Тест из нового Web UI Порфирия' }),
       'builtin.keenetic': () => api.post('api/providers/builtin.keenetic/test', {}),
       'builtin.yandex_maps': () => api.post('api/providers/builtin.yandex_maps/test', {}),
       'builtin.homelab': () => api.post('api/providers/builtin.homelab/test', {}),
     };
-    const fn = map[pid];
+    const fn = map[pid] || (kind === 'agy_agent' ? () => api.post(`api/providers/${encodeURIComponent(pid)}/test`, {}) : null);
     if (!fn) return;
     try {
       const r = await fn();
-      onNotify(r.success || r.status === 'ok' ? 'Тест пройден!' : (r.error || 'Ошибка теста'), (r.success || r.status === 'ok') ? 'ok' : 'err');
+      const ok = Boolean(r.success || r.status === 'ok' || r.ok);
+      const msg = ok
+        ? (kind === 'agy_agent' ? `Связь OK • agy ${r.agy_version || ''}, MCP: ${(r.managed_mcps || []).length}` : 'Тест пройден!')
+        : (r.error || 'Ошибка теста');
+      onNotify(msg, ok ? 'ok' : 'err');
     } catch (e) {
       onNotify(e.message, 'err');
     }
@@ -149,9 +173,12 @@ export function PluginsPage({ providers, options, initialProviderId, initialTab,
 
       {tab === 'plugins' && (
         <div class="grid" style={{ gap: 12 }}>
-          <div class="row" style={{ justifyContent: 'space-between' }}>
-            <div class="muted">11 встроенных плагинов + внешние Streamable HTTP MCP-серверы</div>
-            <button type="button" class="btn sm primary" onClick={() => setMcpAddOpen(true)}>+ Добавить MCP</button>
+          <div class="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+            <div class="muted">Встроенные плагины, внешние MCP-серверы и автономные агенты (agy)</div>
+            <div class="row" style={{ gap: 8 }}>
+              <button type="button" class="btn sm" onClick={() => setAgyAddOpen(true)}>🤖 + Добавить Агента (agy)</button>
+              <button type="button" class="btn sm primary" onClick={() => setMcpAddOpen(true)}>+ Добавить MCP</button>
+            </div>
           </div>
           <div class="grid grid-3">
             {providers.map((p) => (
@@ -166,8 +193,18 @@ export function PluginsPage({ providers, options, initialProviderId, initialTab,
                     <span class="switch-track" />
                   </label>
                 </div>
-                <div class="row" style={{ justifyContent: 'space-between' }}>
-                  <span class={`badge ${p.kind === 'mcp_http' ? 'accent' : ''}`}>{p.kind}</span>
+                <div class="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+                  <div class="row" style={{ gap: 6 }}>
+                    <span class={`badge ${p.kind === 'mcp_http' ? 'accent' : (p.kind === 'agy_agent' ? 'ok' : '')}`}>
+                      {p.kind === 'agy_agent' ? '🤖 agy_agent' : p.kind}
+                    </span>
+                    {p.kind === 'mcp_http' && Boolean(p.config?.agent_only) && (
+                      <span class="badge">только agy</span>
+                    )}
+                    {p.sync_scope === 'shared' && (p.kind === 'mcp_http' || p.kind === 'agy_agent') && (
+                      <span class="badge">общий</span>
+                    )}
+                  </div>
                   <button type="button" class="btn sm" onClick={() => openProvider(p)}>Настроить →</button>
                 </div>
               </div>
@@ -341,8 +378,19 @@ export function PluginsPage({ providers, options, initialProviderId, initialTab,
                     ↻ Sync Tools
                   </button>
                 )}
-                {['builtin.telegram_bot', 'builtin.keenetic', 'builtin.yandex_maps', 'builtin.homelab'].includes(selectedProv.id) && (
-                  <button type="button" class="btn sm" onClick={() => testProvider(selectedProv.id)}>🧪 Тест</button>
+                {selectedProv.kind === 'agy_agent' && (
+                  <button
+                    type="button"
+                    class="btn sm"
+                    onClick={() => api.post(`api/providers/${encodeURIComponent(selectedProv.id)}/sync_mcp`, {}).then((r) => { onNotify(`MCP синхронизированы: ${(r.managed_mcps || []).length}`, 'ok'); }).catch((e) => onNotify(e.message, 'err'))}
+                  >
+                    🔄 Синхронизировать MCP с agy
+                  </button>
+                )}
+                {(['builtin.telegram_bot', 'builtin.keenetic', 'builtin.yandex_maps', 'builtin.homelab'].includes(selectedProv.id) || selectedProv.kind === 'agy_agent') && (
+                  <button type="button" class="btn sm" onClick={() => testProvider(selectedProv.id, selectedProv.kind)}>
+                    {selectedProv.kind === 'agy_agent' ? '🔌 Проверить связь' : '🧪 Тест'}
+                  </button>
                 )}
               </div>
               <div class="row">
@@ -384,7 +432,164 @@ export function PluginsPage({ providers, options, initialProviderId, initialTab,
                 </div>
               );
             })()}
-            {selectedProv.kind !== 'builtin' && selectedProv.id !== 'mcp.travel' && (() => {
+            {selectedProv.kind === 'mcp_http' && (() => {
+              let parsed = {};
+              try { parsed = JSON.parse(provConfigJson || '{}'); } catch {}
+              const patchCfg = (patch) => setProvConfigJson(JSON.stringify({ ...parsed, ...patch }, null, 2));
+              return (
+                <details class="accordion" open>
+                  <summary>
+                    <span>⚙️ Маршрутизация MCP и кластер</span>
+                    <span>▾</span>
+                  </summary>
+                  <div class="accordion-body">
+                    <div class="field-row">
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ fontWeight: 600 }}>Только для агента agy (не грузить в Gemini Live)</div>
+                        <div class="field-hint">Позволяет подключать тяжёлые MCP в веб-морде Порфирия, не раздувая контекст голосовой модели.</div>
+                      </div>
+                      <label class="switch">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(parsed.agent_only)}
+                          onChange={(e) => patchCfg({ agent_only: e.currentTarget.checked })}
+                        />
+                        <span class="switch-track" />
+                      </label>
+                    </div>
+                    <div class="field" style={{ marginTop: 8 }}>
+                      <label class="field-label">Область синхронизации кластера (sync_scope)</label>
+                      <select
+                        class="select"
+                        value={parsed.sync_scope || selectedProv.sync_scope || 'local'}
+                        onChange={(e) => patchCfg({ sync_scope: e.currentTarget.value })}
+                      >
+                        <option value="shared">shared — общий (Москва + Дача)</option>
+                        <option value="local">local — только этот дом</option>
+                      </select>
+                    </div>
+                  </div>
+                </details>
+              );
+            })()}
+            {selectedProv.kind === 'agy_agent' && (() => {
+              let parsed = {};
+              try { parsed = JSON.parse(provConfigJson || '{}'); } catch {}
+              const patchCfg = (patch) => setProvConfigJson(JSON.stringify({ ...parsed, ...patch }, null, 2));
+              const mcpProviders = providers.filter((pr) => pr.kind === 'mcp_http');
+              const selectedMcps = new Set(Array.isArray(parsed.mcp_ids) ? parsed.mcp_ids : []);
+              const toggleMcp = (mid, on) => {
+                const next = new Set(selectedMcps);
+                if (on) next.add(mid);
+                else next.delete(mid);
+                patchCfg({ mcp_ids: Array.from(next) });
+              };
+              return (
+                <>
+                  <details class="accordion" open>
+                    <summary>
+                      <span>🤖 Настройки моста Antigravity CLI (agy)</span>
+                      <span>▾</span>
+                    </summary>
+                    <div class="accordion-body">
+                      <div class="field">
+                        <label class="field-label">URL моста PorfiriyAgyBridge</label>
+                        <input class="input" value={parsed.url || ''} placeholder="http://192.168.110.x:8790" onInput={(e) => patchCfg({ url: e.currentTarget.value })} />
+                      </div>
+                      <div class="field">
+                        <label class="field-label">Bearer-токен (api_token)</label>
+                        <input class="input" type="password" value={parsed.api_token || ''} placeholder="Вставьте токен из config.json моста" onInput={(e) => patchCfg({ api_token: e.currentTarget.value })} />
+                      </div>
+                      <div class="grid-2" style={{ gap: 10 }}>
+                        <div class="field">
+                          <label class="field-label">Модель (опц.)</label>
+                          <input class="input" value={parsed.model || ''} placeholder="По умолчанию из agy" onInput={(e) => patchCfg({ model: e.currentTarget.value })} />
+                        </div>
+                        <div class="field">
+                          <label class="field-label">Таймаут (сек)</label>
+                          <input class="input" type="number" min="30" max="3600" value={parsed.timeout_s ?? 600} onInput={(e) => patchCfg({ timeout_s: Math.max(30, Number(e.currentTarget.value) || 600) })} />
+                        </div>
+                      </div>
+                      <div class="field">
+                        <label class="field-label">Рабочая папка на ПК (workdir, опц.)</label>
+                        <input class="input" value={parsed.workdir || ''} placeholder="C:\Users\...\project" onInput={(e) => patchCfg({ workdir: e.currentTarget.value })} />
+                      </div>
+                      <div class="field">
+                        <label class="field-label">Область синхронизации кластера</label>
+                        <select class="select" value={parsed.sync_scope || selectedProv.sync_scope || 'shared'} onChange={(e) => patchCfg({ sync_scope: e.currentTarget.value })}>
+                          <option value="shared">shared — общий (Москва + Дача)</option>
+                          <option value="local">local — только этот дом</option>
+                        </select>
+                      </div>
+                      <div class="field">
+                        <label class="field-label">Доп. подсказка для Порфирия (prompt_hint)</label>
+                        <textarea class="textarea" rows={3} value={parsed.prompt_hint || ''} onInput={(e) => patchCfg({ prompt_hint: e.currentTarget.value })} />
+                      </div>
+                    </div>
+                  </details>
+                  <details class="accordion" open>
+                    <summary>
+                      <span>🔗 Привязанные MCP-серверы ({selectedMcps.size} / {mcpProviders.length})</span>
+                      <span>▾</span>
+                    </summary>
+                    <div class="accordion-body">
+                      {mcpProviders.length === 0 && <div class="muted">Нет добавленных mcp_http провайдеров.</div>}
+                      {mcpProviders.map((mp) => (
+                        <div class="field-row" key={mp.id}>
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div class="row" style={{ gap: 6 }}>
+                              <strong>{mp.title || mp.id}</strong>
+                              {Boolean(mp.config?.agent_only) && <span class="badge">только agy</span>}
+                            </div>
+                            <div class="mono muted">{mp.id}</div>
+                          </div>
+                          <label class="switch">
+                            <input type="checkbox" checked={selectedMcps.has(mp.id)} onChange={(e) => toggleMcp(mp.id, e.currentTarget.checked)} />
+                            <span class="switch-track" />
+                          </label>
+                        </div>
+                      ))}
+                      <div class="field-hint" style={{ marginTop: 6 }}>При сохранении или нажатии «Синхронизировать MCP с agy» выбранные серверы автоматически выгружаются в agy (ручные MCP на ПК не затрагиваются).</div>
+                    </div>
+                  </details>
+                  <details class="accordion" open>
+                    <summary>
+                      <span>📋 Задачи агента ({agentJobs.length})</span>
+                      <span>▾</span>
+                    </summary>
+                    <div class="accordion-body">
+                      <div class="row" style={{ justifyContent: 'flex-end', marginBottom: 6 }}>
+                        <button type="button" class="btn sm" onClick={() => loadAgentJobs(selectedProv.id)}>↻ Обновить</button>
+                      </div>
+                      {agentJobsErr && <div class="muted" style={{ color: 'var(--danger, #e5534b)', marginBottom: 6 }}>{agentJobsErr}</div>}
+                      {agentJobs.length === 0 && !agentJobsErr && <div class="muted">Задач пока нет.</div>}
+                      {agentJobs.slice(0, 10).map((j) => (
+                        <div class="field-row" key={j.job_id}>
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div class="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                              <span class={`badge ${j.status === 'done' ? 'ok' : (j.status === 'error' ? 'err' : 'accent')}`}>{j.status}</span>
+                              <span class="mono muted">{j.job_id}</span>
+                              <span class="badge">{j.mode}</span>
+                            </div>
+                            <div class="muted" style={{ marginTop: 2 }}>{String(j.prompt || '').slice(0, 120)}</div>
+                          </div>
+                          {['queued', 'running'].includes(j.status) && (
+                            <button
+                              type="button"
+                              class="btn sm danger"
+                              onClick={() => api.post(`api/agent/jobs/${encodeURIComponent(j.job_id)}/cancel`, { provider_id: selectedProv.id }).then(() => { onNotify('Задача отменена', 'ok'); loadAgentJobs(selectedProv.id); }).catch((e) => onNotify(e.message, 'err'))}
+                            >
+                              Стоп
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </details>
+                </>
+              );
+            })()}
+            {selectedProv.kind !== 'builtin' && selectedProv.kind !== 'agy_agent' && selectedProv.id !== 'mcp.travel' && (() => {
               let parsed = {};
               try { parsed = JSON.parse(provConfigJson || '{}'); } catch {}
               const isMarket = selectedProv.id === 'mcp.marketplaces';
@@ -536,6 +741,23 @@ export function PluginsPage({ providers, options, initialProviderId, initialTab,
           <label class="field-label">Подсказка для модели (prompt_hint)</label>
           <textarea class="textarea" rows={4} value={newMcp.prompt_hint} onInput={(e) => setNewMcp({ ...newMcp, prompt_hint: e.currentTarget.value })} />
         </div>
+        <div class="field-row">
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div style={{ fontWeight: 600 }}>Только для агента agy (не грузить в Gemini Live)</div>
+            <div class="field-hint">Не раздувает контекст голосовой модели.</div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" checked={Boolean(newMcp.agent_only)} onChange={(e) => setNewMcp({ ...newMcp, agent_only: e.currentTarget.checked })} />
+            <span class="switch-track" />
+          </label>
+        </div>
+        <div class="field">
+          <label class="field-label">Область синхронизации кластера</label>
+          <select class="select" value={newMcp.sync_scope} onChange={(e) => setNewMcp({ ...newMcp, sync_scope: e.currentTarget.value })}>
+            <option value="shared">shared — общий (Москва + Дача)</option>
+            <option value="local">local — только этот дом</option>
+          </select>
+        </div>
         <button
           type="button"
           class="btn primary"
@@ -546,11 +768,78 @@ export function PluginsPage({ providers, options, initialProviderId, initialTab,
                 kind: 'mcp_http',
                 title: newMcp.title.trim() || newMcp.id.trim(),
                 enabled: true,
-                config: { url: newMcp.url.trim(), prompt_hint: newMcp.prompt_hint },
+                config: {
+                  url: newMcp.url.trim(),
+                  prompt_hint: newMcp.prompt_hint,
+                  agent_only: Boolean(newMcp.agent_only),
+                  sync_scope: newMcp.sync_scope || 'shared',
+                },
               });
               setMcpAddOpen(false);
               onRefreshProviders();
               onNotify('MCP-сервер добавлен', 'ok');
+            } catch (e) {
+              onNotify(e.message, 'err');
+            }
+          }}
+        >
+          Добавить
+        </button>
+      </Drawer>
+
+      {/* Add agy Agent Drawer */}
+      <Drawer open={agyAddOpen} title="Добавить агента Antigravity CLI (agy)" onClose={() => setAgyAddOpen(false)}>
+        <div class="field">
+          <label class="field-label">ID провайдера</label>
+          <input class="input" value={newAgy.id} onInput={(e) => setNewAgy({ ...newAgy, id: e.currentTarget.value })} placeholder="agent.pc_agy" />
+        </div>
+        <div class="field">
+          <label class="field-label">Название</label>
+          <input class="input" value={newAgy.title} onInput={(e) => setNewAgy({ ...newAgy, title: e.currentTarget.value })} placeholder="PC agy Агент" />
+        </div>
+        <div class="field">
+          <label class="field-label">URL моста PorfiriyAgyBridge</label>
+          <input class="input" value={newAgy.url} onInput={(e) => setNewAgy({ ...newAgy, url: e.currentTarget.value })} placeholder="http://192.168.110.x:8790" />
+        </div>
+        <div class="field">
+          <label class="field-label">Bearer-токен (api_token)</label>
+          <input class="input" type="password" value={newAgy.api_token} onInput={(e) => setNewAgy({ ...newAgy, api_token: e.currentTarget.value })} />
+        </div>
+        <div class="field">
+          <label class="field-label">Рабочая папка на ПК (workdir, опц.)</label>
+          <input class="input" value={newAgy.workdir} onInput={(e) => setNewAgy({ ...newAgy, workdir: e.currentTarget.value })} />
+        </div>
+        <div class="field">
+          <label class="field-label">Область синхронизации кластера</label>
+          <select class="select" value={newAgy.sync_scope} onChange={(e) => setNewAgy({ ...newAgy, sync_scope: e.currentTarget.value })}>
+            <option value="shared">shared — общий (Москва + Дача)</option>
+            <option value="local">local — только этот дом</option>
+          </select>
+        </div>
+        <button
+          type="button"
+          class="btn primary"
+          onClick={async () => {
+            try {
+              await api.post('api/providers', {
+                id: newAgy.id.trim() || 'agent.pc_agy',
+                kind: 'agy_agent',
+                title: newAgy.title.trim() || newAgy.id.trim(),
+                enabled: true,
+                config: {
+                  url: newAgy.url.trim(),
+                  api_token: newAgy.api_token.trim(),
+                  model: newAgy.model.trim(),
+                  timeout_s: Number(newAgy.timeout_s) || 600,
+                  workdir: newAgy.workdir.trim(),
+                  sync_scope: newAgy.sync_scope || 'shared',
+                  prompt_hint: newAgy.prompt_hint,
+                  mcp_ids: newAgy.mcp_ids || [],
+                },
+              });
+              setAgyAddOpen(false);
+              onRefreshProviders();
+              onNotify('Агент agy добавлен', 'ok');
             } catch (e) {
               onNotify(e.message, 'err');
             }

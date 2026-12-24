@@ -73,6 +73,9 @@
 | POST | `/api/providers` | `handle_save_provider` |
 | POST | `/api/providers/{provider_id}/toggle` | `handle_toggle_provider` |
 | POST | `/api/providers/{provider_id}/sync_tools` | `handle_sync_provider_tools` |
+| POST | `/api/providers/{provider_id}/sync_mcp` | `handle_sync_provider_mcp` |
+| GET | `/api/agent/jobs` | `handle_get_agent_jobs` |
+| POST | `/api/agent/jobs/{job_id}/cancel` | `handle_cancel_agent_job` |
 | GET | `/api/providers/{provider_id}/ma_players` | `handle_provider_ma_players` |
 | POST | `/api/providers/builtin.telegram_bot/test` | `handle_test_telegram_bot` |
 | POST | `/api/providers/builtin.telegram_userbot/accounts/{account_id}/auth/start` | `handle_tg_userbot_auth_start` |
@@ -86,6 +89,7 @@
 | POST | `/api/providers/builtin.kinowatch/folders` | `handle_kinowatch_folders` |
 | POST | `/api/providers/builtin.yandex_maps/test` | `handle_test_yandex_maps` |
 | POST | `/api/providers/builtin.homelab/test` | `handle_test_homelab` |
+| POST | `/api/providers/{provider_id}/test` | `handle_test_provider` |
 | POST | `/api/providers/builtin.max_userbot/qr` | `handle_max_qr_auth` |
 | POST | `/api/providers/{provider_id}/accounts` | `handle_save_provider_account` |
 | DELETE | `/api/providers/accounts/{account_id}` | `handle_delete_provider_account` |
@@ -113,12 +117,16 @@
 | GET | `/api/activity/feed` | `handle_activity_feed` |
 | GET | `/api/big_models/status` | `handle_big_models_status` |
 | POST | `/api/big_models/unban` | `handle_big_models_unban` |
+| POST | `/api/big_models/auto_pick` | `handle_big_models_auto_pick` |
 | POST | `/api/cluster/sync_now` | `handle_cluster_sync_now` |
 | POST | `/api/cluster/set_user_home` | `handle_cluster_set_user_home` |
 | GET | `/api/cluster/health` | `handle_cluster_p2p_health` |
 | POST | `/api/cluster/sync` | `handle_cluster_p2p_sync` |
 | POST | `/api/cluster/delegate` | `handle_cluster_p2p_delegate` |
 | POST | `/api/cluster/tg_message` | `handle_cluster_p2p_tg_message` |
+| GET | `/api/scenarios` | `handle_get_scenarios` |
+| POST | `/api/scenarios` | `handle_save_scenario` |
+| DELETE | `/api/scenarios/{scenario_id}` | `handle_delete_scenario` |
 | GET | `/api/memory` | `handle_get_memory` |
 | POST | `/api/memory` | `handle_add_memory` |
 | POST | `/api/memory/cleanup` | `handle_cleanup_memory` |

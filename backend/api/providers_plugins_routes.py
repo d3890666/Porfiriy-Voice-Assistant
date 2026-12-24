@@ -75,6 +75,19 @@ class ProvidersAndPluginsRoutesMixin:
                     cluster_manager_singleton.reload_config()
                 except Exception:
                     pass
+            # Best-effort MCP sync for agy_agent or linked mcp_http
+            if prov.get("kind") == "agy_agent":
+                try:
+                    from agy_agent_client import sync_agent_mcps_for_provider
+                    asyncio.create_task(sync_agent_mcps_for_provider(get_db(), prov["id"]))
+                except Exception:
+                    pass
+            elif prov.get("kind") == "mcp_http":
+                try:
+                    from agy_agent_client import sync_linked_agents_for_mcp
+                    asyncio.create_task(sync_linked_agents_for_mcp(get_db(), prov["id"]))
+                except Exception:
+                    pass
             return web.json_response({"success": True, "provider": prov})
         except ValueError as e:
             return web.json_response({"success": False, "error": str(e)}, status=400)
@@ -408,3 +421,70 @@ class ProvidersAndPluginsRoutesMixin:
             "error": res.get("error", ""),
         }
         return web.json_response(payload, status=200 if payload["success"] else 400)
+
+    async def handle_test_provider(self, request):
+        pid = request.match_info.get("provider_id", "").strip()
+        prov = get_db().get_provider(pid, mask_secrets=False)
+        if not prov:
+            return web.json_response({"success": False, "error": "Провайдер не найден"}, status=404)
+        if prov.get("kind") == "agy_agent":
+            from agy_agent_client import AgyAgentClient, agy_agent_client_singleton
+            cfg = AgyAgentClient._cfg_from_provider(prov)
+            res = await agy_agent_client_singleton.health(cfg["url"], api_token=cfg["api_token"])
+            return web.json_response(res, status=200 if res.get("success") else 502)
+        return web.json_response({"success": False, "error": f"Тест не поддерживается для kind={prov.get('kind')}"}, status=400)
+
+    async def handle_sync_provider_mcp(self, request):
+        pid = request.match_info.get("provider_id", "").strip()
+        prov = get_db().get_provider(pid, mask_secrets=False)
+        if not prov:
+            return web.json_response({"success": False, "error": "Провайдер не найден"}, status=404)
+        if prov.get("kind") != "agy_agent":
+            return web.json_response({"success": False, "error": "Синхронизация MCP поддерживается только для agy_agent"}, status=400)
+        from agy_agent_client import sync_agent_mcps_for_provider
+        res = await sync_agent_mcps_for_provider(get_db(), pid)
+        return web.json_response(res, status=200 if res.get("success") else 502)
+
+    async def handle_get_agent_jobs(self, request):
+        from agy_agent_client import AgyAgentClient, agy_agent_client_singleton, agy_job_watcher_singleton
+        pid = str(request.query.get("provider_id") or "").strip()
+        jobs_out: List[Dict[str, Any]] = []
+        bridge_error = ""
+        agents = [
+            p for p in get_db().list_providers(mask_secrets=False, enabled_only=False)
+            if p.get("kind") == "agy_agent" and (not pid or p.get("id") == pid)
+        ]
+        for ag in agents:
+            cfg = AgyAgentClient._cfg_from_provider(ag)
+            if not cfg["url"]:
+                continue
+            r = await agy_agent_client_singleton.list_jobs(cfg["url"], api_token=cfg["api_token"], timeout_s=6.0)
+            if r.get("success"):
+                for j in (r.get("jobs") or []):
+                    if isinstance(j, dict):
+                        jobs_out.append({"provider_id": ag["id"], **j})
+            else:
+                bridge_error = str(r.get("error") or "")
+        return web.json_response({
+            "success": True,
+            "jobs": jobs_out,
+            "tracked_local": list(agy_job_watcher_singleton.list_active_jobs().values()),
+            "bridge_error": bridge_error,
+        })
+
+    async def handle_cancel_agent_job(self, request):
+        jid = request.match_info.get("job_id", "").strip()
+        try:
+            data = await request.json()
+        except Exception:
+            data = {}
+        pid = str((data or {}).get("provider_id") or request.query.get("provider_id") or "").strip()
+        from agy_agent_client import agy_agent_client_singleton, agy_job_watcher_singleton, resolve_default_agy_provider, AgyAgentClient
+        prov = resolve_default_agy_provider(get_db(), pid)
+        if not prov:
+            return web.json_response({"success": False, "error": "Активный провайдер agy_agent не найден"}, status=404)
+        cfg = AgyAgentClient._cfg_from_provider(prov)
+        res = await agy_agent_client_singleton.cancel_job(cfg["url"], jid, api_token=cfg["api_token"])
+        if res.get("success"):
+            agy_job_watcher_singleton.unregister_job(jid)
+        return web.json_response(res, status=200 if res.get("success") else 502)

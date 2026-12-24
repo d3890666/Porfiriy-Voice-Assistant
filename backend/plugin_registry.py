@@ -141,7 +141,75 @@ class PluginRegistry:
                         continue
                     new_map[name] = pid
                     specs.append(spec)
+            elif kind == "agy_agent":
+                agy_specs = [
+                    {
+                        "name": "agent_run_task",
+                        "description": (
+                            "Делегировать сложную многошаговую задачу автономному агенту Antigravity CLI (agy) на Windows-ПК "
+                            "(глубокий ресёрч с MCP, анализ данных, подготовка плана или доработка кода/файлов). "
+                            "Выполняется асинхронно: сразу возвращает job_id, а готовый отчёт приходит в Telegram. "
+                            "Для mode='code' (изменение файлов/кода/команды) автоматически запрашивается подтверждение кнопкой в Telegram."
+                        ),
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "prompt": {
+                                    "type": "string",
+                                    "description": "Подробная постановка задачи для агента agy.",
+                                },
+                                "mode": {
+                                    "type": "string",
+                                    "enum": ["research", "plan", "code"],
+                                    "description": "research — чтение/поиск/MCP; plan — только план без правок; code — правки файлов/команды (требует апрув в Telegram).",
+                                },
+                                "timeout_s": {
+                                    "type": "integer",
+                                    "description": "Опциональный таймаут выполнения в секундах (по умолчанию из настроек агента).",
+                                },
+                            },
+                            "required": ["prompt"],
+                        },
+                    },
+                    {
+                        "name": "agent_task_status",
+                        "description": "Проверить статус задачи, запущенной через agent_run_task.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "job_id": {
+                                    "type": "string",
+                                    "description": "ID задачи (job_id), полученный от agent_run_task.",
+                                },
+                            },
+                            "required": ["job_id"],
+                        },
+                    },
+                    {
+                        "name": "agent_cancel_task",
+                        "description": "Отменить выполняющуюся или поставленную в очередь задачу агента agy.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "job_id": {
+                                    "type": "string",
+                                    "description": "ID задачи (job_id) для отмены.",
+                                },
+                            },
+                            "required": ["job_id"],
+                        },
+                    },
+                ]
+                for spec in agy_specs:
+                    name = (spec.get("name") or "").strip()
+                    if not name or name in new_map or name in disabled_set:
+                        continue
+                    new_map[name] = pid
+                    specs.append(spec)
             else:
+                # mcp_http с agent_only=True доступен только агенту agy и не раздувает контекст Gemini Live
+                if kind == "mcp_http" and bool(cfg.get("agent_only")):
+                    continue
                 # mcp_http / mcp_stdio / llm_delegate — инструменты из кэшированной схемы
                 whitelist = cfg.get("enabled_tools") or []
                 if isinstance(whitelist, str):
@@ -182,8 +250,25 @@ class PluginRegistry:
                 except Exception as e:
                     logger.warning(f"Plugin {pid} get_prompt_snippet error: {e}")
                     continue
+            elif kind == "agy_agent":
+                cfg = prov.get("config") or {}
+                hint = (cfg.get("prompt_hint") or "").strip()
+                attached = cfg.get("mcp_ids") or []
+                if isinstance(attached, str):
+                    attached = [x.strip() for x in attached.split(",") if x.strip()]
+                mcp_note = f" Attached MCPs: {', '.join(str(x) for x in attached)}." if attached else ""
+                base_agy = (
+                    f"### AUTONOMOUS AGENT ({title}, `agent_run_task`)\n"
+                    "- For heavy multi-step research, cross-MCP tasks, code/file edits, or long reports, call `agent_run_task(prompt, mode='research'|'plan'|'code')`.\n"
+                    "- It runs asynchronously on the Windows PC and sends the full report to Telegram; reply briefly right after submitting.\n"
+                    "- `mode='code'` automatically asks for Telegram approval before running."
+                    f"{mcp_note}"
+                )
+                snippet = f"{base_agy}\n{hint}".strip() if hint else base_agy
             else:
                 cfg = prov.get("config") or {}
+                if kind == "mcp_http" and bool(cfg.get("agent_only")):
+                    continue
                 hint = (cfg.get("prompt_hint") or "").strip()
                 parts_ext = []
                 if hint:
@@ -230,6 +315,9 @@ class PluginRegistry:
         providers = self.db.list_providers(mask_secrets=False, enabled_only=True)
         matched = None
         for prov in providers:
+            p_cfg = prov.get("config") or {}
+            if prov.get("kind") == "mcp_http" and bool(p_cfg.get("agent_only")):
+                continue
             pid = str(prov["id"]).lower()
             title = str(prov.get("title") or "").lower()
             tool_names = [str(t.get("name") or "").lower() for t in (prov.get("cached_tools") or [])]
@@ -674,6 +762,132 @@ class PluginRegistry:
                             }
 
                 return res if isinstance(res, dict) else {"status": "ok", "result": res}
+
+            if prov["kind"] == "agy_agent":
+                try:
+                    from .agy_agent_client import (
+                        AgyAgentClient,
+                        agy_agent_client_singleton,
+                        agy_job_watcher_singleton,
+                    )
+                except ImportError:
+                    from agy_agent_client import (
+                        AgyAgentClient,
+                        agy_agent_client_singleton,
+                        agy_job_watcher_singleton,
+                    )
+                cfg = AgyAgentClient._cfg_from_provider(prov)
+                tg_target = mac[3:] if mac.startswith("tg_") and len(mac) > 3 else "denis"
+
+                if tool_name == "agent_task_status":
+                    jid = str(clean_args.get("job_id") or "").strip()
+                    if not jid:
+                        return {"status": "error", "error": "Укажите job_id"}
+                    res = await agy_agent_client_singleton.get_job(cfg["url"], jid, api_token=cfg["api_token"])
+                    if not res.get("success"):
+                        status = "error"
+                        error_text = str(res.get("error") or "")
+                        return {"status": "error", "error": error_text}
+                    return {"status": "ok", **(res.get("job") if isinstance(res.get("job"), dict) else res)}
+
+                if tool_name == "agent_cancel_task":
+                    jid = str(clean_args.get("job_id") or "").strip()
+                    if not jid:
+                        return {"status": "error", "error": "Укажите job_id"}
+                    res = await agy_agent_client_singleton.cancel_job(cfg["url"], jid, api_token=cfg["api_token"])
+                    if res.get("success"):
+                        agy_job_watcher_singleton.unregister_job(jid)
+                        return {"status": "ok", "job_id": jid, "cancelled": True}
+                    status = "error"
+                    error_text = str(res.get("error") or "")
+                    return {"status": "error", "error": error_text}
+
+                if tool_name == "agent_run_task":
+                    task_prompt = str(clean_args.get("prompt") or "").strip()
+                    if not task_prompt:
+                        return {"status": "error", "error": "Укажите prompt для задачи агента"}
+                    mode = str(clean_args.get("mode") or "research").strip().lower()
+                    if mode not in ("research", "plan", "code"):
+                        mode = "research"
+                    t_out = int(clean_args.get("timeout_s") or cfg["timeout_s"] or 600)
+                    opts = ctx_dict.get("options") or {}
+                    origin_site = str(opts.get("cluster_site_id") or "").strip()
+
+                    async def _do_submit() -> Dict[str, Any]:
+                        sub = await agy_agent_client_singleton.submit_job(
+                            cfg["url"],
+                            prompt=task_prompt,
+                            mode=mode,
+                            model=cfg["model"],
+                            timeout_s=t_out,
+                            workdir=cfg["workdir"],
+                            origin_site=origin_site,
+                            api_token=cfg["api_token"],
+                        )
+                        if not sub.get("success"):
+                            return {"status": "error", "error": str(sub.get("error") or "Ошибка запуска задачи"), "unreachable": bool(sub.get("unreachable"))}
+                        jid = str(sub.get("job_id") or "").strip()
+                        if jid:
+                            agy_job_watcher_singleton.register_job(
+                                jid,
+                                provider_id=pid,
+                                provider_title=str(prov.get("title") or pid),
+                                prompt=task_prompt,
+                                mode=mode,
+                                tg_target=tg_target,
+                                timeout_s=t_out,
+                            )
+                        return {
+                            "status": "ok",
+                            "job_id": jid,
+                            "mode": mode,
+                            "job_status": sub.get("status", "queued"),
+                            "instruction": "Кратко сообщи пользователю, что задача передана агенту и готовый отчёт придёт в Telegram.",
+                        }
+
+                    if mode == "code":
+                        try:
+                            from .tg_approvals import approval_manager
+                        except ImportError:
+                            from tg_approvals import approval_manager
+
+                        async def _on_approve() -> str:
+                            r = await _do_submit()
+                            if r.get("status") == "ok":
+                                return f"Задача запущена (job_id={r.get('job_id')}). Отчёт придёт в Telegram."
+                            return f"Не удалось запустить задачу: {r.get('error')}"
+
+                        appr = await approval_manager.request_approval(
+                            title="🤖 Подтверждение запуска agy (mode=code)",
+                            details_text=(
+                                f"Агент: {prov.get('title') or pid}\n"
+                                f"Режим: code (разрешены правки файлов и команды)\n\n"
+                                f"Задача:\n{task_prompt[:1500]}"
+                            ),
+                            on_approve=_on_approve,
+                            target_user_id="denis",
+                            confirm_label="✅ Запустить",
+                            cancel_label="❌ Отмена",
+                            db=self.db,
+                        )
+                        if not appr.get("success"):
+                            status = "error"
+                            error_text = str(appr.get("error") or "Не удалось запросить подтверждение в Telegram")
+                            return {"status": "error", "error": error_text}
+                        return {
+                            "status": "ok",
+                            "approval_required": True,
+                            "action_id": appr.get("action_id"),
+                            "instruction": "Кратко скажи, что запрос на запуск агента в режиме правок кода отправлен Денису в Telegram на подтверждение.",
+                        }
+
+                    res_sub = await _do_submit()
+                    if res_sub.get("status") != "ok":
+                        status = "error"
+                        error_text = str(res_sub.get("error") or "")
+                    else:
+                        res_summary = f" -> job={res_sub.get('job_id')}({mode})"
+                    return res_sub
 
             status = "not_implemented"
             error_text = f"External runner ({prov['kind']}) is not supported yet"

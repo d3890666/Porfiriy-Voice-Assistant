@@ -2,6 +2,12 @@
 
 ## Хронология и верификация этапов
 
+### 2026-12-24 — Коннектор `agy_agent` (Antigravity CLI) + `agent_only` MCP (`v1.0.0.65`)
+- Добавлен тип провайдера `agy_agent` (`sync_scope="shared"` по умолчанию) + локальный `agy_active_jobs` в `KV_SCOPE_REGISTRY`.
+- Реализован Windows-мост `tools/agy_bridge/server.py` (порт `8790`, Bearer auth, `/health`, `/mcp/sync` с префиксом `porfiriy_`, `/jobs`).
+- Реализованы `backend/agy_agent_client.py` (`AgyAgentClient`, `AgyJobWatcher` на `PersistentWatcherBase`), маршрутизация в `plugin_registry.py` (`agent_only` MCP скрываются от Gemini Live, `mode="code"` идёт строго через `tg_approvals`), HTTP API в `api/providers_plugins_routes.py` и Web UI в `frontend/src/pages/PluginsPage.jsx` (`npm run build` OK).
+- Добавлен `tests/test_12_agy_agent.py`; пересобран `docs/kb/kb_manifest.json`; проверены `py_compile`, AST-гейты и поведенческий smoke-тест (`SMOKE 1/2/3 OK`).
+
 ### 2026-12-18 — Подготовка и Аудит `v0.0.351`
 - **Двухпроходный аудит кодовой базы**: 100% файлов проекта (56 Python-модулей / 52 класса / 966 функций + прошивки/клиенты) прогнаны в 2 прохода через кластер `mac-offload` (155 вызовов кластера). Артефакты: `docs/CURRENT_ARCHITECTURE.md`, `docs/CURRENT_CONTRACTS_AND_INVENTORY.md`.
 - **Горячий бэкап боевых узлов**:

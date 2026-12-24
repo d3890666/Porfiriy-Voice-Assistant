@@ -1,6 +1,74 @@
 {
  "modules": [
   {
+   "path": "backend/agy_agent_client.py",
+   "lines": 432,
+   "doc": "Client & restart-surviving job watcher for Antigravity CLI (`agy`) Bridge (`agy_agent`).",
+   "classes": [
+    {
+     "name": "AgyAgentClient",
+     "line": 36,
+     "methods": [
+      "_cfg_from_provider",
+      "_request",
+      "health",
+      "sync_mcp",
+      "submit_job",
+      "get_job",
+      "list_jobs",
+      "cancel_job"
+     ]
+    },
+    {
+     "name": "AgyJobWatcher",
+     "line": 277,
+     "methods": [
+      "__init__",
+      "_load_jobs",
+      "_save_jobs",
+      "register_job",
+      "unregister_job",
+      "list_active_jobs",
+      "_ensure_loop",
+      "restore_if_active",
+      "_send_report",
+      "poll_once",
+      "_poll_loop"
+     ]
+    }
+   ],
+   "functions": [
+    {
+     "name": "_join_url",
+     "line": 24
+    },
+    {
+     "name": "_auth_headers",
+     "line": 28
+    },
+    {
+     "name": "build_managed_mcps_for_agent",
+     "line": 158
+    },
+    {
+     "name": "format_agy_report_html",
+     "line": 198
+    },
+    {
+     "name": "resolve_default_agy_provider",
+     "line": 233
+    },
+    {
+     "name": "sync_agent_mcps_for_provider",
+     "line": 245
+    },
+    {
+     "name": "sync_linked_agents_for_mcp",
+     "line": 259
+    }
+   ]
+  },
+  {
    "path": "backend/api/__init__.py",
    "lines": 14,
    "doc": "Modular HTTP API route mixins for `WebServer`.",
@@ -137,7 +205,7 @@
   },
   {
    "path": "backend/api/providers_plugins_routes.py",
-   "lines": 410,
+   "lines": 490,
    "doc": "Builtin Plugins, External MCP Servers, OAuth/QR Flows, BigModelPool & WebSearch Testing, and Tool Audit Routes.",
    "classes": [
     {
@@ -167,7 +235,11 @@
       "handle_max_account_auth_status",
       "handle_max_qr_auth",
       "handle_test_big_model",
-      "handle_test_web_search"
+      "handle_test_web_search",
+      "handle_test_provider",
+      "handle_sync_provider_mcp",
+      "handle_get_agent_jobs",
+      "handle_cancel_agent_job"
      ]
     }
    ],
@@ -175,7 +247,7 @@
   },
   {
    "path": "backend/api/system_cluster_schedules_routes.py",
-   "lines": 948,
+   "lines": 1021,
    "doc": "Global Options, Phrases, Memory, Persistent Schedules, Intercom Watch, Quiet Mode, Logs, Camera, Backup & Multi-Home Cluster P2P Routes.",
    "classes": [
     {
@@ -212,6 +284,7 @@
       "handle_backup_download",
       "handle_backup_restore",
       "handle_big_models_status",
+      "handle_big_models_auto_pick",
       "handle_big_models_unban",
       "handle_system_self_check",
       "handle_activity_feed",
@@ -222,7 +295,10 @@
       "handle_cluster_p2p_sync",
       "handle_cluster_p2p_delegate",
       "handle_cluster_p2p_tg_message",
-      "handle_camera_snapshot"
+      "handle_camera_snapshot",
+      "handle_get_scenarios",
+      "handle_save_scenario",
+      "handle_delete_scenario"
      ]
     }
    ],
@@ -382,7 +458,7 @@
   },
   {
    "path": "backend/big_models.py",
-   "lines": 610,
+   "lines": 799,
    "doc": "",
    "classes": [
     {
@@ -394,12 +470,15 @@
       "_persist_state",
       "get_health_map",
       "unban_model",
+      "_compute_ban_duration_s",
       "_record_health",
       "get_api_keys",
       "_call_live_model",
       "_call_single_model",
       "test_model",
       "run_text_task",
+      "_score_model_for_pool",
+      "auto_discover_and_build_pool",
       "run_vision_task",
       "run_health_check_once",
       "start_periodic_health_check"
@@ -447,7 +526,7 @@
   },
   {
    "path": "backend/capabilities/declarations.py",
-   "lines": 455,
+   "lines": 718,
    "doc": "Unified Gemini Live FunctionDeclarations builder for all native, plugin, and MCP capabilities.",
    "classes": [],
    "functions": [
@@ -459,7 +538,7 @@
   },
   {
    "path": "backend/capabilities/ha_music_handlers.py",
-   "lines": 321,
+   "lines": 349,
    "doc": "",
    "classes": [],
    "functions": [
@@ -471,12 +550,12 @@
   },
   {
    "path": "backend/capabilities/registry.py",
-   "lines": 196,
+   "lines": 204,
    "doc": "Unified CapabilityRegistry — single source of truth for all Native, Plugin, and MCP capabilities.",
    "classes": [
     {
      "name": "CapabilityRegistry",
-     "line": 58,
+     "line": 66,
      "methods": [
       "__init__",
       "build_declarations",
@@ -494,7 +573,7 @@
   },
   {
    "path": "backend/capabilities/scheduler_handlers.py",
-   "lines": 314,
+   "lines": 353,
    "doc": "",
    "classes": [],
    "functions": [
@@ -510,7 +589,7 @@
   },
   {
    "path": "backend/capabilities/search_bigmodel_handlers.py",
-   "lines": 349,
+   "lines": 561,
    "doc": "",
    "classes": [],
    "functions": [
@@ -545,7 +624,7 @@
   },
   {
    "path": "backend/channels/station_ws.py",
-   "lines": 1601,
+   "lines": 1613,
    "doc": "Native Yandex Station 2 (`porfiriy_stationd`) WebSocket audio channel adapter.",
    "classes": [],
    "functions": [
@@ -611,7 +690,7 @@
   },
   {
    "path": "backend/channels/telegram/gateway.py",
-   "lines": 745,
+   "lines": 751,
    "doc": "Telegram Bot Gateway Channel Adapter (`TelegramBotGateway`).",
    "classes": [
     {
@@ -680,29 +759,37 @@
   },
   {
    "path": "backend/channels/telegram/video_downloader_hook.py",
-   "lines": 136,
+   "lines": 404,
    "doc": "Telegram Content Hook: download short social videos (Instagram Reels, TikTok, YouTube Shorts, VK Clips) via yt-dlp.",
    "classes": [],
    "functions": [
     {
      "name": "extract_supported_video_url",
-     "line": 34
+     "line": 37
+    },
+    {
+     "name": "_resolve_share_redirect",
+     "line": 44
     },
     {
      "name": "is_video_download_request",
-     "line": 41
+     "line": 63
     },
     {
      "name": "_send_tg_video",
-     "line": 49
+     "line": 71
     },
     {
      "name": "download_video_via_ytdlp",
-     "line": 72
+     "line": 97
+    },
+    {
+     "name": "extract_recipe_from_video",
+     "line": 177
     },
     {
      "name": "handle_video_download_hook",
-     "line": 117
+     "line": 307
     }
    ]
   },
@@ -731,6 +818,22 @@
     {
      "name": "handle_ws_connection",
      "line": 13
+    }
+   ]
+  },
+  {
+   "path": "backend/cian_pipeline.py",
+   "lines": 293,
+   "doc": "3-stage real estate search pipeline (`realty_search`) on top of `mcp.marketplaces` Cian tools.",
+   "classes": [],
+   "functions": [
+    {
+     "name": "_extract_cian_items",
+     "line": 27
+    },
+    {
+     "name": "run_cian_agent",
+     "line": 35
     }
    ]
   },
@@ -821,12 +924,12 @@
   },
   {
    "path": "backend/device_manager.py",
-   "lines": 895,
+   "lines": 897,
    "doc": "",
    "classes": [
     {
      "name": "DeviceManager",
-     "line": 72,
+     "line": 74,
      "methods": [
       "__init__",
       "_load",
@@ -1053,7 +1156,7 @@
   },
   {
    "path": "backend/kernel/porfiriy_kernel.py",
-   "lines": 604,
+   "lines": 614,
    "doc": "Unified 2-Model Entry Point (`PorfiriyKernel.run_turn`) for Porfiriy Voice Assistant.",
    "classes": [
     {
@@ -1085,7 +1188,7 @@
   },
   {
    "path": "backend/main.py",
-   "lines": 277,
+   "lines": 288,
    "doc": "Porfiriy Voice Assistant — Application Bootstrap & AppContext Wiring.",
    "classes": [],
    "functions": [
@@ -1231,13 +1334,25 @@
    ]
   },
   {
+   "path": "backend/personal_search_pipeline.py",
+   "lines": 231,
+   "doc": "3-stage cross-source personal search pipeline (`personal_search`) across Mail IMAP, Telegram, and MAX.",
+   "classes": [],
+   "functions": [
+    {
+     "name": "run_personal_search_agent",
+     "line": 25
+    }
+   ]
+  },
+  {
    "path": "backend/phrase_manager.py",
-   "lines": 432,
+   "lines": 428,
    "doc": "",
    "classes": [
     {
      "name": "PhraseManager",
-     "line": 66,
+     "line": 62,
      "methods": [
       "__init__",
       "_hash_persona",
@@ -1255,13 +1370,13 @@
    "functions": [
     {
      "name": "build_generation_prompt",
-     "line": 36
+     "line": 32
     }
    ]
   },
   {
    "path": "backend/playback_watcher.py",
-   "lines": 614,
+   "lines": 659,
    "doc": "Multi-zone PlaybackStateWatcher & unified media_control router.",
    "classes": [
     {
@@ -1298,7 +1413,7 @@
   },
   {
    "path": "backend/plugin_registry.py",
-   "lines": 668,
+   "lines": 930,
    "doc": "",
    "classes": [
     {
@@ -1583,7 +1698,7 @@
   },
   {
    "path": "backend/plugins/memory.py",
-   "lines": 271,
+   "lines": 287,
    "doc": "",
    "classes": [
     {
@@ -1622,7 +1737,7 @@
   },
   {
    "path": "backend/plugins/telegram_bot.py",
-   "lines": 394,
+   "lines": 396,
    "doc": "",
    "classes": [
     {
@@ -1750,7 +1865,7 @@
   },
   {
    "path": "backend/prompt_builder.py",
-   "lines": 348,
+   "lines": 360,
    "doc": "",
    "classes": [],
    "functions": [
@@ -1861,8 +1976,36 @@
    ]
   },
   {
+   "path": "backend/scenarios_manager.py",
+   "lines": 228,
+   "doc": "Fast structured home scenarios (`run_scenario` / `manage_scenario`).",
+   "classes": [
+    {
+     "name": "ScenariosManager",
+     "line": 23,
+     "methods": [
+      "__init__",
+      "_get_db",
+      "list_scenarios",
+      "_save_all",
+      "save_scenario",
+      "delete_scenario",
+      "find_scenario",
+      "execute_scenario",
+      "format_prompt_block"
+     ]
+    }
+   ],
+   "functions": [
+    {
+     "name": "_norm",
+     "line": 19
+    }
+   ]
+  },
+  {
    "path": "backend/scheduler.py",
-   "lines": 1485,
+   "lines": 1507,
    "doc": "",
    "classes": [
     {
@@ -1936,6 +2079,46 @@
    ]
   },
   {
+   "path": "backend/search_wizard.py",
+   "lines": 421,
+   "doc": "Interactive Telegram Search Wizard (Constructor) for travel_search & shop_search.",
+   "classes": [],
+   "functions": [
+    {
+     "name": "_load_wizards",
+     "line": 30
+    },
+    {
+     "name": "_save_wizards",
+     "line": 41
+    },
+    {
+     "name": "_detect_date_range_anomaly",
+     "line": 50
+    },
+    {
+     "name": "_is_obviously_concrete",
+     "line": 72
+    },
+    {
+     "name": "_build_wizard_keyboard",
+     "line": 91
+    },
+    {
+     "name": "maybe_start_search_wizard",
+     "line": 135
+    },
+    {
+     "name": "handle_wizard_toggle",
+     "line": 308
+    },
+    {
+     "name": "handle_wizard_run",
+     "line": 354
+    }
+   ]
+  },
+  {
    "path": "backend/serper_search.py",
    "lines": 219,
    "doc": "",
@@ -1956,8 +2139,76 @@
    "functions": []
   },
   {
+   "path": "backend/shop_pipeline.py",
+   "lines": 546,
+   "doc": "3-stage smart marketplace search pipeline (`shop_search`) on top of `mcp.marketplaces`.",
+   "classes": [],
+   "functions": [
+    {
+     "name": "_match_sources_in_text",
+     "line": 49
+    },
+    {
+     "name": "_detect_explicit_only_sources",
+     "line": 61
+    },
+    {
+     "name": "_strip_marketplace_mentions",
+     "line": 69
+    },
+    {
+     "name": "_fallback_clean_query",
+     "line": 87
+    },
+    {
+     "name": "_detect_mentioned_extra_sources",
+     "line": 93
+    },
+    {
+     "name": "_has_offers",
+     "line": 98
+    },
+    {
+     "name": "_sanitize_sources",
+     "line": 112
+    },
+    {
+     "name": "_extract_candidate_review_calls",
+     "line": 124
+    },
+    {
+     "name": "_shop_arg_sanitizer",
+     "line": 161
+    },
+    {
+     "name": "run_shop_agent",
+     "line": 184
+    }
+   ]
+  },
+  {
+   "path": "backend/smart_search_engine.py",
+   "lines": 492,
+   "doc": "Universal ReAct Smart Search Engine for any MCP provider.",
+   "classes": [],
+   "functions": [
+    {
+     "name": "_normalize_card_html",
+     "line": 28
+    },
+    {
+     "name": "_build_tool_catalog",
+     "line": 39
+    },
+    {
+     "name": "run_smart_search",
+     "line": 89
+    }
+   ]
+  },
+  {
    "path": "backend/station_ducking.py",
-   "lines": 230,
+   "lines": 214,
    "doc": "",
    "classes": [
     {
@@ -1977,6 +2228,28 @@
       "finish_speech",
       "is_airplay_player",
       "on_airplay_state"
+     ]
+    }
+   ],
+   "functions": []
+  },
+  {
+   "path": "backend/station_health_watcher.py",
+   "lines": 180,
+   "doc": "Server-side health watcher for Yandex Station 2 (`porfiriy-stationd`).",
+   "classes": [
+    {
+     "name": "StationHealthWatcher",
+     "line": 22,
+     "methods": [
+      "__init__",
+      "configure",
+      "_entry",
+      "on_station_connected",
+      "on_station_disconnected",
+      "start",
+      "_recover_station",
+      "_send_tg_alert"
      ]
     }
    ],
@@ -2041,7 +2314,7 @@
   },
   {
    "path": "backend/storage/memory_repo.py",
-   "lines": 640,
+   "lines": 648,
    "doc": "",
    "classes": [
     {
@@ -2066,7 +2339,7 @@
   },
   {
    "path": "backend/storage/providers_repo.py",
-   "lines": 469,
+   "lines": 476,
    "doc": "",
    "classes": [
     {
@@ -2138,49 +2411,49 @@
   },
   {
    "path": "backend/storage/scopes.py",
-   "lines": 196,
+   "lines": 201,
    "doc": "",
    "classes": [],
    "functions": [
     {
      "name": "resolve_kv_scope",
-     "line": 71
+     "line": 74
     },
     {
      "name": "resolve_provider_sync_scope",
-     "line": 89
+     "line": 92
     },
     {
      "name": "resolve_memory_sync_scope",
-     "line": 101
+     "line": 106
     },
     {
      "name": "resolve_job_sync_scope",
-     "line": 109
+     "line": 114
     },
     {
      "name": "_now_iso",
-     "line": 149
+     "line": 154
     },
     {
      "name": "_default_db_path",
-     "line": 153
+     "line": 158
     },
     {
      "name": "_is_secret_key",
-     "line": 159
-    },
-    {
-     "name": "_mask_dict",
      "line": 164
     },
     {
+     "name": "_mask_dict",
+     "line": 169
+    },
+    {
      "name": "_merge_preserving_secrets",
-     "line": 178
+     "line": 183
     },
     {
      "name": "_slugify",
-     "line": 190
+     "line": 195
     }
    ]
   },
@@ -2256,7 +2529,7 @@
   },
   {
    "path": "backend/tg_actions.py",
-   "lines": 248,
+   "lines": 381,
    "doc": "",
    "classes": [
     {
@@ -2267,6 +2540,9 @@
       "register_handler",
       "build_keyboard",
       "_handle_watch_price",
+      "_handle_wizard_toggle",
+      "_handle_wizard_run",
+      "_handle_extract_recipe",
       "_handle_save_memory",
       "_handle_add_todo",
       "_handle_remind_later",
@@ -2316,6 +2592,82 @@
     }
    ],
    "functions": []
+  },
+  {
+   "path": "backend/travel_pipeline.py",
+   "lines": 1721,
+   "doc": "Expert multi-step tour search pipeline for mcp.travel (`search_tours`).",
+   "classes": [],
+   "functions": [
+    {
+     "name": "_resolve_flight_destination",
+     "line": 23
+    },
+    {
+     "name": "_extract_mcp_json",
+     "line": 48
+    },
+    {
+     "name": "_build_leveltravel_direct_url",
+     "line": 79
+    },
+    {
+     "name": "_extract_url",
+     "line": 107
+    },
+    {
+     "name": "_fmt_leg",
+     "line": 118
+    },
+    {
+     "name": "_summarize_tour_details",
+     "line": 140
+    },
+    {
+     "name": "_score_offer",
+     "line": 273
+    },
+    {
+     "name": "run_expert_tour_pipeline",
+     "line": 284
+    },
+    {
+     "name": "_sanitize_travel_dates",
+     "line": 814
+    },
+    {
+     "name": "_pick_light_model",
+     "line": 866
+    },
+    {
+     "name": "_normalize_hotel_tokens",
+     "line": 887
+    },
+    {
+     "name": "_fuzzy_match_hotel",
+     "line": 896
+    },
+    {
+     "name": "_parse_direct_flights",
+     "line": 917
+    },
+    {
+     "name": "_sort_direct_flights",
+     "line": 984
+    },
+    {
+     "name": "_strip_code_fence",
+     "line": 999
+    },
+    {
+     "name": "_run_travel_react_loop",
+     "line": 1008
+    },
+    {
+     "name": "run_travel_agent",
+     "line": 1527
+    }
+   ]
   },
   {
    "path": "backend/voiceprint.py",
@@ -2422,7 +2774,7 @@
   },
   {
    "path": "backend/web_server.py",
-   "lines": 361,
+   "lines": 356,
    "doc": "HTTP API & Ingress Web Server (`WebServer`).",
    "classes": [
     {
@@ -2898,6 +3250,12 @@
   },
   {
    "method": "POST",
+   "path": "/api/big_models/auto_pick",
+   "handler": "handle_big_models_auto_pick",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
    "path": "/api/cluster/sync_now",
    "handler": "handle_cluster_sync_now",
    "file": "backend/web_server.py"
@@ -3023,9 +3381,45 @@
    "file": "backend/web_server.py"
   },
   {
+   "method": "POST",
+   "path": "/api/providers/{provider_id}/sync_mcp",
+   "handler": "handle_sync_provider_mcp",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/agent/jobs",
+   "handler": "handle_get_agent_jobs",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/agent/jobs/{job_id}/cancel",
+   "handler": "handle_cancel_agent_job",
+   "file": "backend/web_server.py"
+  },
+  {
    "method": "GET",
    "path": "/api/providers/{provider_id}/ma_players",
    "handler": "handle_provider_ma_players",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
+   "path": "/api/scenarios",
+   "handler": "handle_get_scenarios",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/scenarios",
+   "handler": "handle_save_scenario",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/scenarios/{scenario_id}",
+   "handler": "handle_delete_scenario",
    "file": "backend/web_server.py"
   },
   {
@@ -3098,6 +3492,12 @@
    "method": "POST",
    "path": "/api/providers/builtin.homelab/test",
    "handler": "handle_test_homelab",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/providers/{provider_id}/test",
+   "handler": "handle_test_provider",
    "file": "backend/web_server.py"
   },
   {
@@ -3252,8 +3652,8 @@
   }
  ],
  "stats": {
-  "modules": 82,
-  "routes": 130,
-  "lines": 35190
+  "modules": 91,
+  "routes": 138,
+  "lines": 41422
  }
 }
