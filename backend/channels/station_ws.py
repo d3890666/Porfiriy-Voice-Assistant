@@ -74,6 +74,11 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
     speaker_ip = reg_data.get("ip") or dev_config.get("ip") or ""
 
     logger.info(f"[YANDEX-WS] {client_mac} connected (porfiriy-stationd). ip={speaker_ip}")
+    try:
+        from station_health_watcher import station_health_watcher_singleton
+        station_health_watcher_singleton.on_station_connected(client_mac, speaker_ip, name=reg_data.get("name") or "")
+    except Exception:
+        pass
     device_manager.set_device_state(client_mac, "idle")
     try:
         _sync_cfg = dict(device_manager.get_device_config(client_mac) or {})
@@ -1601,3 +1606,8 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
         if audio_queue:
             audio_queue.put_nowait(None)
         device_manager.set_device_offline(client_mac, ws=websocket)
+        try:
+            from station_health_watcher import station_health_watcher_singleton
+            station_health_watcher_singleton.on_station_disconnected(client_mac, speaker_ip)
+        except Exception:
+            pass

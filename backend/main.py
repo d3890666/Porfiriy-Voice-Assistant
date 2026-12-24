@@ -224,6 +224,12 @@ async def main():
         asyncio.create_task(cluster_manager_singleton.start())
     except Exception as e_cl:
         logger.warning(f"Failed to start ClusterManager: {e_cl}")
+    try:
+        from station_health_watcher import station_health_watcher_singleton
+        station_health_watcher_singleton.configure(device_manager=device_manager, db=db_singleton, ha_api=ha_api_singleton)
+        asyncio.create_task(station_health_watcher_singleton.start())
+    except Exception as e_sw:
+        logger.warning(f"Failed to start StationHealthWatcher: {e_sw}")
 
     # 1. Инициализация серверного WakeWordEngine (LiveKit v2 / openWakeWord ONNX)
     sync_ww_engine(options)
