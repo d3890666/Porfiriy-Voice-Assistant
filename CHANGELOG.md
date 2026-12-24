@@ -1,5 +1,9 @@
 # Журнал изменений (Changelog)
 
+## 1.0.0.73
+- **Бесплатный аудит логов раз в 6 часов → `agy` с готовым промптом для исправления**:
+  - Новый инструмент `homelab_audit_logs_to_agy` (`backend/plugins/homelab.py`): сканирует `/data/logs/porfiriy.log` (0 токенов LLM), группирует `ERROR`/`CRITICAL`/`Traceback`/`WARNING` за последние N ч и отправляет их в `agy` **только при наличии проблем** (read-only в локальном репозитории `Porfiriy-Voice-Assistant`, с живым прогрессом в Telegram и готовым промптом в блоке кода для копирования одним тапом).
+
 ## 1.0.0.72
 - **`agy_agent`: живой прогресс выполнения в одном редактируемом сообщении Telegram**:
   - `PorfiriyAgyBridge`: переведён с `--output-format json` на `--output-format stream-json`, маппинг `step_update` в понятный русский статус (`progress_text`, `steps_count`).

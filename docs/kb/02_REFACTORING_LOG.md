@@ -2,6 +2,9 @@
 
 ## Хронология и верификация этапов
 
+### 2026-12-24 — Бесплатный аудит логов → `agy` (`v1.0.0.73`)
+- `backend/plugins/homelab.py`: добавлен `homelab_audit_logs_to_agy` и `_collect_recent_log_issues` (0 токенов при отсутствии ошибок; read-only разбор в локальном репозитории и готовый промпт фикса в Telegram).
+
 ### 2026-12-24 — `agy_agent`: `stream-json` прогресс в одном сообщении Telegram (`v1.0.0.72`)
 - `tools/agy_bridge/server.py`: `--output-format stream-json` + `_map_step_progress` → `progress_text` / `steps_count`.
 - `backend/plugins/telegram_bot.py` + `agy_agent_client.py` + `plugin_registry.py`: `edit_message` + throttled (8s) редактирование стартовой плашки `status_msg_id` в `AgyJobWatcher`.

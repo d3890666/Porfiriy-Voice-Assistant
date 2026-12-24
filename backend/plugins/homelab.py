@@ -156,6 +156,31 @@ class HomelabPlugin(PorfiriyPlugin):
                 ),
                 "parameters": {"type": "object", "properties": {}},
             },
+            {
+                "name": "homelab_audit_logs_to_agy",
+                "description": (
+                    "Бесплатная (0 токенов) проверка лога Порфирия за последние N часов на ERROR/CRITICAL/Traceback/WARNING. "
+                    "Если ошибок нет — молчит. Если есть — отправляет выжимку в agy (read-only в локальном репозитории) "
+                    "для разбора причины и генерации готового промпта для исправления в Telegram."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "hours": {
+                            "type": "integer",
+                            "description": "Глубина проверки лога в часах (по умолчанию 6).",
+                        },
+                        "force": {
+                            "type": "boolean",
+                            "description": "Отправить в agy даже если серьёзных ошибок не найдено (по умолчанию false).",
+                        },
+                        "target": {
+                            "type": "string",
+                            "description": "Получатель отчёта в Telegram (по умолчанию 'denis').",
+                        },
+                    },
+                },
+            },
         ]
 
     def get_prompt_snippet(self, db: PorfiriyDB, provider: Dict[str, Any], options: Dict[str, Any]) -> str:
@@ -413,11 +438,208 @@ class HomelabPlugin(PorfiriyPlugin):
             "sent_to_telegram": tg_sent,
         }
 
+    @staticmethod
+    def _collect_recent_log_issues(hours: int = 6, max_chars: int = 6000) -> Dict[str, Any]:
+        """Scans porfiriy.log for ERROR/CRITICAL/Traceback/WARNING entries within the last `hours` hours."""
+        import datetime as _dt
+        log_candidates = [
+            "/data/logs/porfiriy.log",
+            os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "logs", "porfiriy.log"),
+        ]
+        log_path = next((p for p in log_candidates if os.path.exists(p)), "")
+        if not log_path:
+            return {"log_path": "", "issues_count": 0, "error_count": 0, "warning_count": 0, "digest": ""}
+
+        cutoff = _dt.datetime.now() - _dt.timedelta(hours=max(1, int(hours or 6)))
+        ts_re = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})")
+        noise_markers = (
+            "message is not modified",
+            "turn cancelled by",
+            "connectionclosedok",
+            "client disconnected cleanly",
+        )
+        entries: List[str] = []
+        error_count = 0
+        warning_count = 0
+        in_recent = False
+        collecting_tb = False
+        cur_block: List[str] = []
+
+        def _flush_block() -> None:
+            nonlocal cur_block
+            if cur_block:
+                entries.append("\n".join(cur_block)[:900])
+                cur_block = []
+
+        try:
+            with open(log_path, "r", encoding="utf-8", errors="replace") as f:
+                lines = f.readlines()[-4000:]
+        except Exception as exc:
+            return {"log_path": log_path, "issues_count": 0, "error_count": 0, "warning_count": 0, "digest": "", "error": str(exc)}
+
+        for raw in lines:
+            line = raw.rstrip("\r\n")
+            m = ts_re.match(line)
+            if m:
+                _flush_block()
+                collecting_tb = False
+                try:
+                    dt = _dt.datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S")
+                    in_recent = dt >= cutoff
+                except Exception:
+                    in_recent = False
+                if not in_recent:
+                    continue
+                low = line.lower()
+                if any(nm in low for nm in noise_markers):
+                    continue
+                if " - ERROR - " in line or " - CRITICAL - " in line:
+                    error_count += 1
+                    cur_block = [line]
+                    collecting_tb = True
+                elif " - WARNING - " in line:
+                    warning_count += 1
+                    cur_block = [line]
+            elif in_recent and (collecting_tb or line.startswith("Traceback ") or line.startswith("  ")):
+                cur_block.append(line)
+                if len(cur_block) >= 18:
+                    _flush_block()
+                    collecting_tb = False
+        _flush_block()
+
+        # Deduplicate repeated entries (ignoring timestamp prefix)
+        grouped: Dict[str, Dict[str, Any]] = {}
+        for ent in entries:
+            sig = ts_re.sub("", ent, count=1).strip()[:220]
+            if sig in grouped:
+                grouped[sig]["count"] += 1
+            else:
+                grouped[sig] = {"count": 1, "sample": ent}
+
+        out_lines: List[str] = []
+        total_len = 0
+        for g in grouped.values():
+            prefix = f"[x{g['count']}] " if g["count"] > 1 else ""
+            chunk = prefix + g["sample"]
+            if total_len + len(chunk) > max_chars:
+                break
+            out_lines.append(chunk)
+            total_len += len(chunk) + 2
+
+        return {
+            "log_path": log_path,
+            "hours": max(1, int(hours or 6)),
+            "issues_count": error_count + warning_count,
+            "unique_count": len(grouped),
+            "error_count": error_count,
+            "warning_count": warning_count,
+            "digest": "\n\n".join(out_lines),
+        }
+
     async def execute_tool(self, tool_name: str, args: Dict[str, Any], ctx: Dict[str, Any]) -> Dict[str, Any]:
         db = ctx.get("db")
         prov = ctx.get("provider") or {}
         cfg = dict(prov.get("config") or {})
         opts = ctx.get("options") or {}
+
+        if tool_name == "homelab_audit_logs_to_agy":
+            hours = max(1, int(args.get("hours") or 6))
+            force = bool(args.get("force", False))
+            target = str(args.get("target") or "denis").strip() or "denis"
+            scan = self._collect_recent_log_issues(hours=hours)
+            if not scan.get("issues_count") and not force:
+                return {
+                    "status": "ok",
+                    "skipped_agy": True,
+                    "hours": hours,
+                    "issues_count": 0,
+                    "summary": f"За последние {hours} ч ошибок и предупреждений не найдено.",
+                }
+            try:
+                from ..agy_agent_client import (
+                    AgyAgentClient,
+                    agy_agent_client_singleton,
+                    agy_job_watcher_singleton,
+                    resolve_default_agy_provider,
+                )
+            except ImportError:
+                from agy_agent_client import (
+                    AgyAgentClient,
+                    agy_agent_client_singleton,
+                    agy_job_watcher_singleton,
+                    resolve_default_agy_provider,
+                )
+            ag_prov = resolve_default_agy_provider(db)
+            if not ag_prov:
+                return {"status": "error", "error": "Активный провайдер agy_agent не найден", **scan}
+            ag_cfg = AgyAgentClient._cfg_from_provider(ag_prov)
+            digest = scan.get("digest") or "(Ошибок не найдено — запрошена ручная проверка.)"
+            repo_dir = r"C:\Users\denis\.gemini\antigravity\scratch\Porfiriy-Voice-Assistant"
+            audit_prompt = (
+                f"Строго READ-ONLY аудит логов Порфирия за последние {hours} ч "
+                f"(errors={scan.get('error_count', 0)}, warnings={scan.get('warning_count', 0)}, unique={scan.get('unique_count', 0)}).\n"
+                f"НЕ редактируй файлы, НЕ делай git push и НЕ перезапускай сервисы.\n"
+                f"Открой нужные файлы прямо в существующем локальном репозитории `{repo_dir}` и найди первопричины.\n\n"
+                "Формат ответа (компактно для Telegram):\n"
+                "1. **Что случилось и почему** (1–3 конкретных пункта с файлами/функциями; отдели реальные баги от безобидного сетевого шума).\n"
+                "2. **Критичность:** низкая / средняя / высокая.\n"
+                "3. **Готовый промпт для исправления** — строго одним блоком ``` ... ``` (чтобы скопировать одним тапом и передать разработчику/Antigravity).\n\n"
+                f"ВЫЖИМКА ЛОГА:\n{digest}"
+            )
+            sub = await agy_agent_client_singleton.submit_job(
+                ag_cfg["url"],
+                prompt=audit_prompt,
+                mode="research",
+                model=ag_cfg["model_balanced"],
+                fallback_model=ag_cfg["fallback_model"],
+                min_quota_pct=ag_cfg["min_quota_pct"],
+                timeout_s=300,
+                workdir=repo_dir,
+                origin_site=str(opts.get("cluster_site_id") or "").strip(),
+                api_token=ag_cfg["api_token"],
+            )
+            if not sub.get("success") or not sub.get("job_id"):
+                return {"status": "error", "error": str(sub.get("error") or "Ошибка отправки в agy"), **scan}
+            jid = str(sub["job_id"])
+            status_msg_id = None
+            tg_prov = db.get_provider("builtin.telegram_bot", mask_secrets=False)
+            if tg_prov and tg_prov.get("enabled"):
+                try:
+                    b_res = await TelegramBotPlugin.send_message(
+                        db=db,
+                        provider=tg_prov,
+                        ha_api=ctx.get("ha_api"),
+                        target=target,
+                        text=(
+                            f"🚀 <b>Аудит логов за {hours} ч запущен</b> (<code>{jid}</code>)\n"
+                            f"Найдено: {scan.get('error_count', 0)} error, {scan.get('warning_count', 0)} warning"
+                        ),
+                        parse_mode="HTML",
+                        disable_web_page_preview=True,
+                    )
+                    if isinstance(b_res, dict) and b_res.get("status") == "ok":
+                        status_msg_id = b_res.get("message_id")
+                except Exception:
+                    pass
+            agy_job_watcher_singleton.register_job(
+                jid,
+                provider_id=ag_prov["id"],
+                provider_title="Аудит логов (agy)",
+                prompt=f"Аудит логов Порфирия за {hours} ч",
+                mode="research",
+                tg_target=target,
+                timeout_s=300,
+                status_msg_id=status_msg_id,
+                model_used=str(sub.get("model_used") or ag_cfg["model_balanced"]),
+            )
+            return {
+                "status": "ok",
+                "job_id": jid,
+                "hours": hours,
+                "error_count": scan.get("error_count", 0),
+                "warning_count": scan.get("warning_count", 0),
+                "unique_count": scan.get("unique_count", 0),
+            }
 
         if tool_name == "homelab_status":
             scope = str(args.get("scope") or "all").strip().lower()

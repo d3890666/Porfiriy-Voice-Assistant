@@ -1526,7 +1526,7 @@
   },
   {
    "path": "backend/plugins/homelab.py",
-   "lines": 652,
+   "lines": 874,
    "doc": "",
    "classes": [
     {
@@ -1538,6 +1538,7 @@
       "_supervisor_get",
       "_collect_status",
       "_diagnose_internet",
+      "_collect_recent_log_issues",
       "execute_tool"
      ]
     }
@@ -3716,6 +3717,6 @@
  "stats": {
   "modules": 91,
   "routes": 140,
-  "lines": 42431
+  "lines": 42653
  }
 }
