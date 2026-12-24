@@ -76,6 +76,34 @@ def _extract_mcp_json(res: Any) -> Dict[str, Any]:
     return res
 
 
+def _build_leveltravel_direct_url(offer: Dict[str, Any], strict_direct: bool) -> str:
+    """Build a direct Level.Travel hotel URL with `&offer_flight=direct_flight` when possible."""
+    if not strict_direct or not isinstance(offer, dict):
+        return ""
+    oid = str(offer.get("offer_id") or "").strip()
+    if not oid.startswith("leveltravel:"):
+        return ""
+    import re as _re
+    tail = oid[len("leveltravel:"):]
+    if ":" not in tail:
+        return ""
+    after_b64 = tail.split(":", 1)[1]
+    if "?" in after_b64:
+        hotel_id, qs = after_b64.split("?", 1)
+    else:
+        hotel_id, qs = after_b64, ""
+    hotel_id = hotel_id.strip()
+    if not hotel_id.isdigit():
+        return ""
+    slug = _re.sub(r"[^A-Za-z0-9]+", "_", str(offer.get("hotel") or "")).strip("_")
+    path = f"{hotel_id}-{slug}" if slug else hotel_id
+    if qs:
+        if "offer_flight=" not in qs:
+            qs = f"{qs}&offer_flight=direct_flight"
+        return f"https://level.travel/hotels/{path}?{qs}"
+    return f"https://level.travel/hotels/{path}?offer_flight=direct_flight"
+
+
 def _extract_url(offer: Dict[str, Any], details: Dict[str, Any]) -> str:
     for src in (details, offer):
         if not isinstance(src, dict):
@@ -1203,22 +1231,28 @@ async def _run_travel_react_loop(
                     norm_kw = _re.sub(r"(?i)pickalbatros", "Albatros", kw)
                     if norm_kw != kw:
                         variants.append(norm_kw)
+                    resorts_to_try = [h_args.get("resort")]
+                    if isinstance(h_args.get("resort"), str) and ":" in h_args["resort"]:
+                        resorts_to_try.append(h_args["resort"].split(":", 1)[0].strip())
                     for vk in variants:
-                        pa = dict(h_args)
-                        pa["hotels"] = [vk]
-                        pa["limit"] = 10
-                        try:
-                            pr = await asyncio.wait_for(
-                                mcp_client.call_tool(url, "search_hotels", pa, api_token=api_token, timeout_s=20.0, extra_headers=extra_headers),
-                                timeout=21.0,
-                            )
-                            pd = _extract_mcp_json(pr)
-                            got = (pd.get("offers") or pd.get("hotels") or pd.get("results") or []) if isinstance(pd, dict) else []
-                            out_items.extend(got)
-                            if got:
-                                break
-                        except Exception:
-                            pass
+                        for rs in resorts_to_try:
+                            pa = dict(h_args)
+                            if rs:
+                                pa["resort"] = rs
+                            pa["hotels"] = [vk]
+                            pa["limit"] = 10
+                            try:
+                                pr = await asyncio.wait_for(
+                                    mcp_client.call_tool(url, "search_hotels", pa, api_token=api_token, timeout_s=20.0, extra_headers=extra_headers),
+                                    timeout=21.0,
+                                )
+                                pd = _extract_mcp_json(pr)
+                                got = (pd.get("offers") or pd.get("hotels") or pd.get("results") or []) if isinstance(pd, dict) else []
+                                out_items.extend(got)
+                                if got:
+                                    return out_items
+                            except Exception:
+                                pass
                     return out_items
                 probe_batches = await asyncio.gather(*[_kw_probe(kw) for kw in missing_kws[:3]])
                 for pb in probe_batches:
@@ -1340,9 +1374,13 @@ async def _run_travel_react_loop(
                         mcp_client.call_tool(url, "get_tour_details", {"offer_id": str(off["offer_id"])}, api_token=api_token, timeout_s=15.0, extra_headers=extra_headers),
                         timeout=16.0,
                     )
-                    return _summarize_tour_details(off, _extract_mcp_json(dr))
+                    summary = _summarize_tour_details(off, _extract_mcp_json(dr))
                 except Exception:
-                    return _summarize_tour_details(off, {})
+                    summary = _summarize_tour_details(off, {})
+                direct_lt_url = _build_leveltravel_direct_url(off, strict_direct)
+                if direct_lt_url:
+                    summary["url"] = direct_lt_url
+                return summary
 
         detailed = await asyncio.gather(*[_det(o) for o in uniq])
         if strict_direct:
