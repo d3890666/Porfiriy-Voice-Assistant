@@ -508,13 +508,54 @@ class AgyBridgeServer:
                     errors.append({"name": m_name, "op": "remove", "error": res.get("stderr") or res.get("stdout")})
 
         save_managed_mcps(next_managed)
+        agents_md_path = self._write_workspace_agents_md(mcps)
         return web.json_response({
             "ok": True,
             "managed_mcps": sorted(set(next_managed)),
             "added_or_updated": added,
             "removed": removed,
             "errors": errors,
+            "agents_md": agents_md_path,
         })
+
+    @staticmethod
+    def _write_workspace_agents_md(mcps: List[Dict[str, Any]]) -> str:
+        """Auto-generates workspace/AGENTS.md from Porfiriy MCP prompt_hints so agy always sees them."""
+        WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
+        out_path = WORKSPACE_DIR / "AGENTS.md"
+        sections: List[str] = [
+            "# Porfiriy agy Agent — MCP Rules & Hints",
+            "",
+            "Этот файл автоматически синхронизируется из Web UI Порфирия (`POST /mcp/sync`).",
+            "Обязательно учитывай все правила ниже при вызове соответствующих MCP-инструментов.",
+        ]
+        has_travel = False
+        for item in mcps:
+            if not isinstance(item, dict) or not bool(item.get("enabled", True)):
+                continue
+            raw_id = str(item.get("id") or item.get("name") or "").strip()
+            name = str(item.get("name") or raw_id).strip()
+            hint = str(item.get("prompt_hint") or "").strip()
+            m_name = _slugify_mcp_name(raw_id)
+            if "travel" in raw_id.lower() or "travel" in name.lower():
+                has_travel = True
+            if not hint:
+                continue
+            sections.extend([
+                "",
+                f"## {name} (`{raw_id}` / `{m_name}`)",
+                hint,
+            ])
+        if has_travel:
+            sections.extend([
+                "",
+                "## Level.Travel & Travelata Expert Hints",
+                "- Если в `offer_id` от Level.Travel есть формат `leveltravel:...:<hotel_id>?<query>`, можно собрать прямую ссылку с фильтром прямых рейсов: `https://level.travel/hotels/<hotel_id>-<Hotel_Slug>?<query>&filter_flight=direct_flight`.",
+                "- Для GDS-офферов Travelata всегда проверяй `get_tour_details`, чтобы увидеть реальные прямые сегменты, багаж, `oil_tax` и наличие `transfer`.",
+                "- При сравнении цен проверяй не только Travelata, но и Level.Travel — прямые перелёты на странице Level.Travel часто выходят дешевле GDS-доплат Travelata.",
+            ])
+        out_path.write_text("\n".join(sections).strip() + "\n", encoding="utf-8")
+        return str(out_path)
 
     def _pick_model(self, requested: str, fallback: str, usage: Dict[str, Any], min_quota_pct: int) -> Tuple[Optional[str], bool, str]:
         """Returns (model_to_use, used_fallback, reason). None means all pools exhausted."""

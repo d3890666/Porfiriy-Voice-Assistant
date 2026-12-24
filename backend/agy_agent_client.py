@@ -353,6 +353,7 @@ def build_managed_mcps_for_agent(
                 "url": url,
                 "api_token": str(p_cfg.get("api_token") or "").strip(),
                 "headers": headers,
+                "prompt_hint": str(p_cfg.get("prompt_hint") or "").strip(),
                 "enabled": bool(prov.get("enabled", True)),
             }
         )

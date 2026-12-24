@@ -45,6 +45,21 @@ def _build_schedule_trigger_and_action(
 
     if args.get("trigger_type"):
         trig["type"] = str(args["trigger_type"]).strip().lower()
+    elif args.get("cron_expr"):
+        trig["type"] = "cron"
+    elif args.get("every_minutes") is not None:
+        trig["type"] = "interval"
+    elif args.get("run_at") or args.get("delay_seconds") is not None:
+        trig["type"] = "once"
+    if trig.get("type") == "cron":
+        for stale in ("every_minutes", "run_at", "delay_seconds", "jitter_minutes"):
+            trig.pop(stale, None)
+    elif trig.get("type") == "interval":
+        for stale in ("expr", "run_at", "delay_seconds"):
+            trig.pop(stale, None)
+    elif trig.get("type") == "once":
+        for stale in ("expr", "every_minutes"):
+            trig.pop(stale, None)
     if args.get("delay_seconds") is not None:
         trig["delay_seconds"] = args["delay_seconds"]
     if args.get("run_at"):

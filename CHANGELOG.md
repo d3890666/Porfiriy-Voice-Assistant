@@ -1,5 +1,11 @@
 # Журнал изменений (Changelog)
 
+## 1.0.0.71
+- **Авто-переключение типа триггера в `schedule_manage(operation="update")`**:
+  - При передаче `cron_expr` тип автоматически переключается на `cron` (устаревшие `every_minutes`/`run_at` очищаются), при передаче `every_minutes` — на `interval`, при `run_at`/`delay_seconds` — на `once`.
+- **Авто-синхронизация `prompt_hint` всех MCP в `workspace/AGENTS.md` для `agy`**:
+  - `build_managed_mcps_for_agent` передаёт `prompt_hint` в `POST /mcp/sync`; `PorfiriyAgyBridge` автоматически генерирует `workspace/AGENTS.md` с правилами `mcp.marketplaces`, `mcp.travel` и экспертными хинтами Level.Travel / Travelata.
+
 ## 1.0.0.70
 - **`agy_agent`: выбор моделей по сложности (`fast`/`balanced`/`deep`) из живого списка `agy models`, самоупаковка отслеживания и умные кнопки в Telegram**:
   - `PorfiriyAgyBridge`: добавлен эндпоинт `GET /models` (живой список из `agy models`, кэш 600с).

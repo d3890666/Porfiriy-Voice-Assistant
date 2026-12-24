@@ -2,6 +2,10 @@
 
 ## Хронология и верификация этапов
 
+### 2026-12-24 — Фикс триггеров планировщика + авто-синк `prompt_hint` в `workspace/AGENTS.md` (`v1.0.0.71`)
+- `backend/capabilities/scheduler_handlers.py`: авто-переключение `type` (`cron`/`interval`/`once`) и очистка устаревших полей в `_build_schedule_trigger_and_action`.
+- `backend/agy_agent_client.py` + `tools/agy_bridge/server.py`: передача `prompt_hint` в `POST /mcp/sync` и авто-генерация `workspace/AGENTS.md` с правилами MCP и хинтами Level.Travel / Travelata.
+
 ### 2026-12-24 — `agy_agent`: модели по сложности, `GET /models`, самоупаковка радаров и кнопки (`v1.0.0.70`)
 - `tools/agy_bridge/server.py`: добавлен `GET /models` (`agy models`, кэш 600с).
 - `backend/agy_agent_client.py` + `plugin_registry.py` + `tg_actions.py` + `api/providers_plugins_routes.py`: `resolve_model_for_complexity`, `extract_agent_suggested_actions`, `agy_watch_prepare`/`select`/`confirm`/`cancel`, `agy_followup`, явный триггер вызова агента для любых задач.

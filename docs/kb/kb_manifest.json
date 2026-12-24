@@ -2,7 +2,7 @@
  "modules": [
   {
    "path": "backend/agy_agent_client.py",
-   "lines": 792,
+   "lines": 793,
    "doc": "Client & restart-surviving job watcher for Antigravity CLI (`agy`) Bridge (`agy_agent`).",
    "classes": [
     {
@@ -34,7 +34,7 @@
     },
     {
      "name": "AgyJobWatcher",
-     "line": 566,
+     "line": 567,
      "methods": [
       "__init__",
       "_load_jobs",
@@ -81,27 +81,27 @@
     },
     {
      "name": "markdown_to_telegram_html",
-     "line": 362
+     "line": 363
     },
     {
      "name": "split_telegram_html_chunks",
-     "line": 461
+     "line": 462
     },
     {
      "name": "format_agy_report_html",
-     "line": 485
+     "line": 486
     },
     {
      "name": "resolve_default_agy_provider",
-     "line": 522
+     "line": 523
     },
     {
      "name": "sync_agent_mcps_for_provider",
-     "line": 534
+     "line": 535
     },
     {
      "name": "sync_linked_agents_for_mcp",
-     "line": 548
+     "line": 549
     }
    ]
   },
@@ -612,7 +612,7 @@
   },
   {
    "path": "backend/capabilities/scheduler_handlers.py",
-   "lines": 353,
+   "lines": 368,
    "doc": "",
    "classes": [],
    "functions": [
@@ -622,7 +622,7 @@
     },
     {
      "name": "handle_scheduler_and_bus",
-     "line": 151
+     "line": 166
     }
    ]
   },
@@ -3715,6 +3715,6 @@
  "stats": {
   "modules": 91,
   "routes": 140,
-  "lines": 42306
+  "lines": 42322
  }
 }
