@@ -554,6 +554,14 @@ class AgyBridgeServer:
                 "- Для GDS-офферов Travelata всегда проверяй `get_tour_details`, чтобы увидеть реальные прямые сегменты, багаж, `oil_tax` и наличие `transfer`.",
                 "- При сравнении цен проверяй не только Travelata, но и Level.Travel — прямые перелёты на странице Level.Travel часто выходят дешевле GDS-доплат Travelata.",
             ])
+        infra_path = WORKSPACE_DIR / "INFRA_RULES.md"
+        if infra_path.exists():
+            try:
+                infra_txt = infra_path.read_text(encoding="utf-8-sig").strip()
+                if infra_txt:
+                    sections.extend(["", infra_txt])
+            except Exception:
+                pass
         out_path.write_text("\n".join(sections).strip() + "\n", encoding="utf-8")
         return str(out_path)
 
