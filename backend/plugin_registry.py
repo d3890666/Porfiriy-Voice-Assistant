@@ -296,11 +296,36 @@ class PluginRegistry:
                 if isinstance(attached, str):
                     attached = [x.strip() for x in attached.split(",") if x.strip()]
                 mcp_note = f" Attached MCPs: {', '.join(str(x) for x in attached)}." if attached else ""
+                active_jobs_line = "ACTIVE AGY JOBS RIGHT NOW: NONE (0). Any earlier 'searching/waiting/agent working' message in chat history is ALREADY FINISHED — NEVER claim a task is still running; ALWAYS call `agent_run_task` to run a new or repeated search."
+                try:
+                    try:
+                        from .agy_agent_client import agy_job_watcher_singleton
+                    except ImportError:
+                        from agy_agent_client import agy_job_watcher_singleton
+                    cur_jobs = [
+                        j for j in (agy_job_watcher_singleton.list_active_jobs() or {}).values()
+                        if isinstance(j, dict) and (not j.get("provider_id") or j.get("provider_id") == pid)
+                    ]
+                    if cur_jobs:
+                        now_ts = time.time()
+                        items_txt = []
+                        for j in cur_jobs[:5]:
+                            elapsed = max(0, int(now_ts - float(j.get("created_at") or now_ts)))
+                            pr_short = str(j.get("prompt") or "")[:80].replace("\n", " ")
+                            items_txt.append(f"{j.get('job_id')} ({elapsed}s, \"{pr_short}\")")
+                        active_jobs_line = (
+                            f"ACTIVE AGY JOBS RIGHT NOW: {', '.join(items_txt)}. "
+                            "If the user asks about progress, call `agent_task_status(job_id=...)`. "
+                            "Only claim a job is running if it is listed here."
+                        )
+                except Exception:
+                    pass
                 base_agy = (
                     f"### AUTONOMOUS AGENT ({title}, `agent_run_task`)\n"
                     "- For heavy multi-step research, cross-MCP tasks, code/file edits, or long reports, call `agent_run_task(prompt, mode='research'|'plan'|'code')`.\n"
                     "- It runs asynchronously on the Windows PC and sends the full report to Telegram; reply briefly right after submitting.\n"
-                    "- `mode='code'` automatically asks for Telegram approval before running."
+                    "- `mode='code'` automatically asks for Telegram approval before running.\n"
+                    f"- {active_jobs_line}"
                     f"{mcp_note}"
                 )
                 snippet = f"{base_agy}\n{hint}".strip() if hint else base_agy
@@ -885,6 +910,7 @@ class PluginRegistry:
                             }
                         agy_availability_cache.mark_available(pid)
                         jid = str(sub.get("job_id") or "").strip()
+                        model_used = str(sub.get("model_used") or cfg.get("model") or "agy").strip()
                         if jid:
                             agy_job_watcher_singleton.register_job(
                                 jid,
@@ -896,14 +922,38 @@ class PluginRegistry:
                                 timeout_s=t_out,
                                 conversation_id=conv_id,
                             )
-                        return {
+                        badge_sent = False
+                        if jid and mac.startswith("tg_"):
+                            try:
+                                try:
+                                    from .plugins.telegram_bot import TelegramBotPlugin
+                                except ImportError:
+                                    from plugins.telegram_bot import TelegramBotPlugin
+                                tg_prov = self.db.get_provider("builtin.telegram_bot", mask_secrets=False)
+                                if tg_prov and tg_prov.get("enabled"):
+                                    b_res = await TelegramBotPlugin.send_message(
+                                        db=self.db,
+                                        provider=tg_prov,
+                                        ha_api=ctx_dict.get("ha_api"),
+                                        target=tg_target,
+                                        text=f"🚀 Агент agy запущен (<code>{jid}</code> • {model_used})",
+                                        parse_mode="HTML",
+                                        disable_web_page_preview=True,
+                                    )
+                                    badge_sent = isinstance(b_res, dict) and b_res.get("status") == "ok"
+                            except Exception as exc_b:
+                                logger.warning(f"Failed to send agy launch badge: {exc_b}")
+                        out_res = {
                             "status": "ok",
                             "job_id": jid,
                             "mode": mode,
-                            "model_used": sub.get("model_used", ""),
+                            "model_used": model_used,
                             "job_status": sub.get("status", "queued"),
                             "instruction": "Кратко сообщи пользователю, что задача передана агенту и готовый отчёт придёт в Telegram.",
                         }
+                        if badge_sent:
+                            out_res["card_sent_in_same_chat"] = True
+                        return out_res
 
                     if mode == "code":
                         try:

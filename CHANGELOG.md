@@ -1,5 +1,10 @@
 # Журнал изменений (Changelog)
 
+## 1.0.0.67
+- **`agy_agent`: живой статус активных задач в промпте + системная плашка запуска в Telegram**:
+  - В `PluginRegistry.get_active_prompt_sections()` инжектится `ACTIVE AGY JOBS RIGHT NOW` напрямую из `AgyJobWatcher` (`NONE (0)` или список `job_id`, время и превью), чтобы Gemini Live не гадал по истории чата.
+  - При реальном запуске `agent_run_task` из Telegram бэкенд сразу отправляет системное подтверждение `🚀 Агент agy запущен (<code>job_id</code> • model)` и ставит `card_sent_in_same_chat=True`.
+
 ## 1.0.0.66
 - **`agy_agent`: полный доступ к MCP, мониторинг квот, двойной фолбэк (Gemini → Claude → классический Порфирий) и ветки Telegram Reply**:
   - `PorfiriyAgyBridge` (`tools/agy_bridge/server.py`): запуск с `--mode auto --dangerously-skip-permissions` в выделенной песочнице `%LOCALAPPDATA%\PorfiriyAgyBridge\workspace`, поддержка `-r <conversation_id>`, эндпоинт `GET /usage` (`agy usage --json`, кэш 120с), авто-переключение на `fallback_model` (Claude) при лимите Gemini и HTTP `429` `quota_exhausted` при исчерпании обоих пулов, ночная очистка `agy conversations clean` в `04:00`.

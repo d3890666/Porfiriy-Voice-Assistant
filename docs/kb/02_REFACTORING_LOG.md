@@ -2,6 +2,9 @@
 
 ## Хронология и верификация этапов
 
+### 2026-12-24 — `agy_agent`: `ACTIVE AGY JOBS` в промпте и системная плашка старта (`v1.0.0.67`)
+- `backend/plugin_registry.py`: инжекция живого состояния `AgyJobWatcher.list_active_jobs()` в `get_active_prompt_sections()` и отправка системной плашки `🚀 Агент agy запущен (job_id • model)` при старте задачи из Telegram.
+
 ### 2026-12-24 — `agy_agent`: полный MCP, квоты, двойной фолбэк и Telegram Reply-ветки (`v1.0.0.66`)
 - `tools/agy_bridge/server.py`: `--mode auto --dangerously-skip-permissions`, выделенный `workspace`, `GET /usage`, `-r <conversation_id>`, двойной фолбэк Gemini → Claude → `429 quota_exhausted`, ночной `agy conversations clean`.
 - `backend/agy_agent_client.py` + `plugin_registry.py` + `storage/scopes.py` + `channels/telegram/gateway.py`: `AgyAvailabilityCache`, `agy_threads` (`shared`), `routing_mode` (`live`/`agy_with_fallback`/`agy_only`), прямое продолжение веток по Reply в Telegram, `GET /api/providers/{id}/usage`.
