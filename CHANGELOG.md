@@ -1,5 +1,9 @@
 # Журнал изменений (Changelog)
 
+## 1.0.0.68
+- **`agy_agent`: инструмент `agent_get_status()` (полная карточка агента для Порфирия)**:
+  - Возвращает в одном вызове доступность моста, версию `agy`, подключённые MCP, живые квоты Gemini/Claude (5ч, неделя, время сброса), `model`/`fallback_model`/`min_quota_pct`, активные и последние задачи.
+
 ## 1.0.0.67
 - **`agy_agent`: живой статус активных задач в промпте + системная плашка запуска в Telegram**:
   - В `PluginRegistry.get_active_prompt_sections()` инжектится `ACTIVE AGY JOBS RIGHT NOW` напрямую из `AgyJobWatcher` (`NONE (0)` или список `job_id`, время и превью), чтобы Gemini Live не гадал по истории чата.

@@ -238,6 +238,27 @@ class PluginRegistry:
                             "required": ["job_id"],
                         },
                     },
+                    {
+                        "name": "agent_get_status",
+                        "description": (
+                            "Получить полный живой статус агента agy (всё, что выводится в его карточке Web UI): "
+                            "доступность моста, версия agy, подключённые MCP, текущие квоты/лимиты Gemini и Claude "
+                            "(5ч и неделя, время сброса), активные и последние задачи, текущие model/fallback_model/min_quota_pct."
+                        ),
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "force_usage": {
+                                    "type": "boolean",
+                                    "description": "Принудительно обновить квоты (по умолчанию false).",
+                                },
+                                "include_jobs": {
+                                    "type": "boolean",
+                                    "description": "Включить список активных и последних задач (по умолчанию true).",
+                                },
+                            },
+                        },
+                    },
                 ]
                 for spec in agy_specs:
                     name = (spec.get("name") or "").strip()
@@ -321,9 +342,9 @@ class PluginRegistry:
                 except Exception:
                     pass
                 base_agy = (
-                    f"### AUTONOMOUS AGENT ({title}, `agent_run_task`)\n"
+                    f"### AUTONOMOUS AGENT ({title}, `agent_run_task` / `agent_get_status`)\n"
                     "- For heavy multi-step research, cross-MCP tasks, code/file edits, or long reports, call `agent_run_task(prompt, mode='research'|'plan'|'code')`.\n"
-                    "- It runs asynchronously on the Windows PC and sends the full report to Telegram; reply briefly right after submitting.\n"
+                    "- For quotas, limits, bridge health, version, attached MCPs, or active/recent jobs, call `agent_get_status()`.\n"
                     "- `mode='code'` automatically asks for Telegram approval before running.\n"
                     f"- {active_jobs_line}"
                     f"{mcp_note}"
@@ -841,6 +862,64 @@ class PluginRegistry:
                     )
                 cfg = AgyAgentClient._cfg_from_provider(prov)
                 tg_target = mac[3:] if mac.startswith("tg_") and len(mac) > 3 else "denis"
+
+                if tool_name == "agent_get_status":
+                    import asyncio as _asyncio
+                    try:
+                        from .agy_agent_client import agy_availability_cache
+                    except ImportError:
+                        from agy_agent_client import agy_availability_cache
+                    force_u = bool(clean_args.get("force_usage", False))
+                    inc_jobs = bool(clean_args.get("include_jobs", True))
+                    coros = [
+                        agy_agent_client_singleton.health(cfg["url"], api_token=cfg["api_token"], timeout_s=8.0),
+                        agy_agent_client_singleton.usage(cfg["url"], api_token=cfg["api_token"], force=force_u, timeout_s=15.0),
+                    ]
+                    if inc_jobs:
+                        coros.append(agy_agent_client_singleton.list_jobs(cfg["url"], api_token=cfg["api_token"], timeout_s=8.0))
+                    results = await _asyncio.gather(*coros, return_exceptions=True)
+                    h_res = results[0] if isinstance(results[0], dict) else {"success": False, "error": str(results[0])}
+                    u_res = results[1] if isinstance(results[1], dict) else {"success": False, "error": str(results[1])}
+                    j_res = (results[2] if len(results) > 2 and isinstance(results[2], dict) else {})
+                    if h_res.get("success"):
+                        agy_availability_cache.mark_available(pid, u_res.get("usage") if isinstance(u_res.get("usage"), dict) else None)
+                    else:
+                        agy_availability_cache.mark_unavailable(pid, str(h_res.get("error") or ""), retry_after_s=120.0)
+                    compact_jobs = []
+                    for j in (j_res.get("jobs") or [])[:10]:
+                        if isinstance(j, dict):
+                            compact_jobs.append({
+                                "job_id": j.get("job_id"),
+                                "status": j.get("status"),
+                                "mode": j.get("mode"),
+                                "model_used": j.get("model_used") or j.get("model"),
+                                "duration_s": j.get("duration_s"),
+                                "prompt": str(j.get("prompt") or "")[:120],
+                                "error": str(j.get("error") or "")[:200],
+                            })
+                    return {
+                        "status": "ok" if (h_res.get("success") or u_res.get("success")) else "error",
+                        "provider_id": pid,
+                        "online": bool(h_res.get("success")),
+                        "health": {
+                            "agy_version": h_res.get("agy_version"),
+                            "active_jobs": h_res.get("active_jobs"),
+                            "queued_jobs": h_res.get("queued_jobs"),
+                            "managed_mcps": h_res.get("managed_mcps"),
+                            "auto_update_hour": h_res.get("auto_update_hour"),
+                            "last_update_at": h_res.get("last_update_at"),
+                            "error": h_res.get("error") if not h_res.get("success") else "",
+                        },
+                        "usage": u_res.get("usage") if isinstance(u_res.get("usage"), dict) else {},
+                        "config_summary": {
+                            "model": cfg.get("model"),
+                            "fallback_model": cfg.get("fallback_model"),
+                            "min_quota_pct": cfg.get("min_quota_pct"),
+                            "timeout_s": cfg.get("timeout_s"),
+                        },
+                        "jobs": compact_jobs,
+                        "tracked_local": list((agy_job_watcher_singleton.list_active_jobs() or {}).values()),
+                    }
 
                 if tool_name == "agent_task_status":
                     jid = str(clean_args.get("job_id") or "").strip()

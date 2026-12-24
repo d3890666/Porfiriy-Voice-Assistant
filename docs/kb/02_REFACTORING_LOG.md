@@ -2,6 +2,9 @@
 
 ## Хронология и верификация этапов
 
+### 2026-12-24 — `agy_agent`: инструмент `agent_get_status()` (`v1.0.0.68`)
+- `backend/plugin_registry.py`: добавлен инструмент `agent_get_status()` (health + usage + config_summary + jobs + tracked_local) и упрощён промпт `agy_agent`.
+
 ### 2026-12-24 — `agy_agent`: `ACTIVE AGY JOBS` в промпте и системная плашка старта (`v1.0.0.67`)
 - `backend/plugin_registry.py`: инжекция живого состояния `AgyJobWatcher.list_active_jobs()` в `get_active_prompt_sections()` и отправка системной плашки `🚀 Агент agy запущен (job_id • model)` при старте задачи из Telegram.
 

@@ -1434,7 +1434,7 @@
   },
   {
    "path": "backend/plugin_registry.py",
-   "lines": 1040,
+   "lines": 1119,
    "doc": "",
    "classes": [
     {
@@ -3686,6 +3686,6 @@
  "stats": {
   "modules": 91,
   "routes": 139,
-  "lines": 41744
+  "lines": 41823
  }
 }
