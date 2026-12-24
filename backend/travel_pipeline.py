@@ -851,9 +851,8 @@ def _pick_light_model(options: Dict[str, Any]) -> str:
 
 
 _HOTEL_FILLER_TOKENS = {
-    "hotel", "resort", "spa", "beach", "aqua", "park", "hurghada", "makadi",
-    "bay", "sahl", "hasheesh", "sharm", "el", "sheikh", "grand", "select",
-    "club", "suites", "palace", "egypt", "by", "the", "and", "adults", "only",
+    "hotel", "resort", "spa", "beach", "bay", "by", "the", "and",
+    "egypt", "hurghada", "sharm", "el", "sheikh", "adults", "only",
 }
 
 
@@ -1199,18 +1198,28 @@ async def _run_travel_react_loop(
                     missing_kws.append(kw)
             if missing_kws:
                 async def _kw_probe(kw: str) -> List[Dict[str, Any]]:
-                    pa = dict(h_args)
-                    pa["hotels"] = [kw]
-                    pa["limit"] = 10
-                    try:
-                        pr = await asyncio.wait_for(
-                            mcp_client.call_tool(url, "search_hotels", pa, api_token=api_token, timeout_s=20.0, extra_headers=extra_headers),
-                            timeout=21.0,
-                        )
-                        pd = _extract_mcp_json(pr)
-                        return (pd.get("offers") or pd.get("hotels") or pd.get("results") or []) if isinstance(pd, dict) else []
-                    except Exception:
-                        return []
+                    out_items: List[Dict[str, Any]] = []
+                    variants = [kw]
+                    norm_kw = _re.sub(r"(?i)pickalbatros", "Albatros", kw)
+                    if norm_kw != kw:
+                        variants.append(norm_kw)
+                    for vk in variants:
+                        pa = dict(h_args)
+                        pa["hotels"] = [vk]
+                        pa["limit"] = 10
+                        try:
+                            pr = await asyncio.wait_for(
+                                mcp_client.call_tool(url, "search_hotels", pa, api_token=api_token, timeout_s=20.0, extra_headers=extra_headers),
+                                timeout=21.0,
+                            )
+                            pd = _extract_mcp_json(pr)
+                            got = (pd.get("offers") or pd.get("hotels") or pd.get("results") or []) if isinstance(pd, dict) else []
+                            out_items.extend(got)
+                            if got:
+                                break
+                        except Exception:
+                            pass
+                    return out_items
                 probe_batches = await asyncio.gather(*[_kw_probe(kw) for kw in missing_kws[:3]])
                 for pb in probe_batches:
                     for h in pb:
@@ -1281,6 +1290,7 @@ async def _run_travel_react_loop(
 
     async def _tool_check_package_tours(targs: Dict[str, Any]) -> Dict[str, Any]:
         c_args = _sanitize_travel_dates("search_tours", dict(targs))
+        hotel_keywords = [str(x).strip() for x in (c_args.pop("hotel_keywords", None) or []) if str(x).strip()]
         c_args.setdefault("departure_city", "Москва")
         c_args.setdefault("limit", 20)
         try:
@@ -1302,7 +1312,25 @@ async def _run_travel_react_loop(
             if hk and hk not in seen_h:
                 seen_h.add(hk)
                 uniq.append(off)
-        uniq = uniq[:5]
+        if hotel_keywords:
+            filtered = [o for o in uniq if _fuzzy_match_hotel(str(o.get("hotel") or ""), hotel_keywords)]
+            if not filtered:
+                norm_kws = [_re.sub(r"(?i)pickalbatros", "Albatros", kw) for kw in hotel_keywords[:3]]
+                pa = dict(c_args)
+                pa["hotels"] = norm_kws
+                pa["limit"] = 10
+                try:
+                    pr = await asyncio.wait_for(
+                        mcp_client.call_tool(url, "search_tours", pa, api_token=api_token, timeout_s=min(30.0, timeout_s), extra_headers=extra_headers),
+                        timeout=31.0,
+                    )
+                    pd = _extract_mcp_json(pr)
+                    p_offs = list(pd.get("offers") or []) if isinstance(pd.get("offers"), list) else []
+                    filtered = [o for o in p_offs if isinstance(o, dict) and o.get("offer_id")]
+                except Exception:
+                    filtered = []
+            uniq = filtered
+        uniq = uniq[:8]
         sem = asyncio.Semaphore(5)
 
         async def _det(off: Dict[str, Any]) -> Dict[str, Any]:
@@ -1375,7 +1403,7 @@ async def _run_travel_react_loop(
             f"1. `web_research`: {{\"queries\": [\"...\"]}} — поиск в Google (Serper) до 3 запросов за шаг (списки новых отелей 2022–2026, проверка года постройки/реновации, бухты, подогрев бассейнов).\n"
             f"2. `find_direct_flights`: {{\"origin\": \"Москва\", \"destination\": \"Хургада\", \"depart_dates\": [\"YYYY-MM-DD\"], \"nights\": 6, \"adults\": 2}} — прямые рейсы туда-обратно.\n"
             f"3. `find_hotels_with_direct`: {{\"country\": \"Египет\", \"resort\": \"Хургада\", \"date_from\": \"YYYY-MM-DD\", \"date_to\": \"YYYY-MM-DD\", \"nights_min\": 6, \"nights_max\": 6, \"adults\": 2, \"meal\": \"AI\", \"stars_min\": 5, \"price_max\": 200000, \"hotel_keywords\": [], \"ignore_budget\": false, \"limit\": 100}} — сканирует до 100 отелей, делает мягкий fuzzy-поиск по `hotel_keywords` и складывает с лучшим прямым рейсом.\n"
-            f"4. `check_package_tours`: {{departure_city, country, resort, date_from, date_to, nights_min, nights_max, adults, meal, stars_min, price_max}} — готовые пакетные туры.\n"
+            f"4. `check_package_tours`: {{departure_city, country, resort, date_from, date_to, nights_min, nights_max, adults, meal, stars_min, price_max, hotel_keywords: []}} — готовые пакетные туры (передавай `hotel_keywords`, если пользователь назвал конкретный отель!).\n"
             f"5. `other_travel_tool`: {{\"tool_name\": \"search_flights\"|\"search_train_tickets\"|\"search_activities\", \"args\": {{...}}}}.\n\n"
             f"ПРАВИЛА:\n"
             f"- `date_to` это ПОСЛЕДНЯЯ ДАТА ВЫЛЕТА (если возврат до 08.03 и 6 ночей -> `date_to=\"2027-03-02\"`).\n"
@@ -1408,6 +1436,12 @@ async def _run_travel_react_loop(
 
         action = str(decision.get("action") or "").strip().lower()
         if action == "final" and (decision.get("card_html") or "").strip():
+            if not scratchpad_parts:
+                scratchpad_parts.append(
+                    "ОШИБКА: ты ещё не вызвал ни одного инструмента! "
+                    "ОБЯЗАТЕЛЬНО вызови `find_hotels_with_direct` и/или `check_package_tours` сейчас."
+                )
+                continue
             card_html = _strip_code_fence(str(decision["card_html"]))
             break
 
