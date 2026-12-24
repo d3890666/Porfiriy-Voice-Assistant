@@ -1,5 +1,10 @@
 # Журнал изменений (Changelog)
 
+## 1.0.0.69
+- **`agy_agent`: красивый рендер Markdown → Telegram HTML, авто-разбивка длинных отчётов и фикс Reply**:
+  - `backend/agy_agent_client.py`: конвертер `markdown_to_telegram_html` (заголовки, жирный/курсив, `code`/`pre`, кликабельные ссылки, цитаты, преобразование Markdown-таблиц в мобильные списки) + `split_telegram_html_chunks` без потери конца отчёта.
+  - `backend/channels/telegram/gateway.py`: убран лишний `parse_mode` в `_send_tg_text` при мгновенном подтверждении Reply-ветки агента.
+
 ## 1.0.0.68
 - **`agy_agent`: инструмент `agent_get_status()` (полная карточка агента для Порфирия)**:
   - Возвращает в одном вызове доступность моста, версию `agy`, подключённые MCP, живые квоты Gemini/Claude (5ч, неделя, время сброса), `model`/`fallback_model`/`min_quota_pct`, активные и последние задачи.

@@ -2,12 +2,12 @@
  "modules": [
   {
    "path": "backend/agy_agent_client.py",
-   "lines": 566,
+   "lines": 688,
    "doc": "Client & restart-surviving job watcher for Antigravity CLI (`agy`) Bridge (`agy_agent`).",
    "classes": [
     {
      "name": "AgyAvailabilityCache",
-     "line": 27,
+     "line": 28,
      "methods": [
       "__init__",
       "is_available",
@@ -18,7 +18,7 @@
     },
     {
      "name": "AgyAgentClient",
-     "line": 135,
+     "line": 136,
      "methods": [
       "_cfg_from_provider",
       "_request",
@@ -33,7 +33,7 @@
     },
     {
      "name": "AgyJobWatcher",
-     "line": 396,
+     "line": 516,
      "methods": [
       "__init__",
       "_load_jobs",
@@ -52,39 +52,47 @@
    "functions": [
     {
      "name": "save_agy_thread",
-     "line": 70
+     "line": 71
     },
     {
      "name": "lookup_agy_thread",
-     "line": 106
+     "line": 107
     },
     {
      "name": "_join_url",
-     "line": 123
+     "line": 124
     },
     {
      "name": "_auth_headers",
-     "line": 127
+     "line": 128
     },
     {
      "name": "build_managed_mcps_for_agent",
-     "line": 272
+     "line": 273
+    },
+    {
+     "name": "markdown_to_telegram_html",
+     "line": 313
+    },
+    {
+     "name": "split_telegram_html_chunks",
+     "line": 412
     },
     {
      "name": "format_agy_report_html",
-     "line": 312
+     "line": 436
     },
     {
      "name": "resolve_default_agy_provider",
-     "line": 352
+     "line": 472
     },
     {
      "name": "sync_agent_mcps_for_provider",
-     "line": 364
+     "line": 484
     },
     {
      "name": "sync_linked_agents_for_mcp",
-     "line": 378
+     "line": 498
     }
    ]
   },
@@ -711,7 +719,7 @@
   },
   {
    "path": "backend/channels/telegram/gateway.py",
-   "lines": 808,
+   "lines": 807,
    "doc": "Telegram Bot Gateway Channel Adapter (`TelegramBotGateway`).",
    "classes": [
     {
@@ -3686,6 +3694,6 @@
  "stats": {
   "modules": 91,
   "routes": 139,
-  "lines": 41823
+  "lines": 41944
  }
 }

@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import html
 import logging
+import re
 import time
 from typing import Any, Dict, List, Optional
 
@@ -309,8 +310,131 @@ def build_managed_mcps_for_agent(
     return out
 
 
+def markdown_to_telegram_html(md_text: str) -> str:
+    """Converts Markdown (headings, bold, italic, code, links, tables, quotes) to safe Telegram HTML."""
+    raw = (md_text or "").replace("\r\n", "\n").strip()
+    if not raw:
+        return ""
+
+    # Normalize HTML <br> tags commonly emitted inside Markdown tables
+    raw = re.sub(r"<br\s*/?>", "; ", raw, flags=re.IGNORECASE)
+
+    # Extract fenced code blocks first
+    placeholders: List[str] = []
+
+    def _stash(html_snippet: str) -> str:
+        idx = len(placeholders)
+        placeholders.append(html_snippet)
+        return f"\x00PH{idx}\x00"
+
+    raw = re.sub(
+        r"```[a-zA-Z0-9_-]*\n(.*?)```",
+        lambda m: _stash(f"<pre>{html.escape(m.group(1).strip())}</pre>"),
+        raw,
+        flags=re.DOTALL,
+    )
+
+    def _convert_table_block(lines: List[str]) -> str:
+        rows: List[List[str]] = []
+        for ln in lines:
+            stripped = ln.strip().strip("|")
+            cells = [c.strip() for c in stripped.split("|")]
+            if all(re.match(r"^:?-{2,}:?$", c.replace(" ", "")) for c in cells if c):
+                continue
+            rows.append(cells)
+        if not rows:
+            return ""
+        headers = rows[0] if len(rows) > 1 else []
+        data_rows = rows[1:] if len(rows) > 1 else rows
+        out_lines: List[str] = []
+        for r in data_rows:
+            if not any(c for c in r):
+                continue
+            if headers and len(headers) == len(r):
+                first = r[0]
+                rest = [f"{headers[i]}: {r[i]}" for i in range(1, len(r)) if r[i]]
+                out_lines.append(f"• {first}" + ("\n  " + "\n  ".join(rest) if rest else ""))
+            else:
+                out_lines.append("• " + " — ".join(c for c in r if c))
+        return "\n\n".join(out_lines)
+
+    # Transform Markdown table blocks into mobile-friendly bullet cards
+    src_lines = raw.split("\n")
+    rebuilt: List[str] = []
+    i = 0
+    while i < len(src_lines):
+        ln = src_lines[i]
+        if ln.strip().startswith("|") and ln.strip().endswith("|") and i + 1 < len(src_lines) and re.match(r"^\s*\|[\s:\-\|]+\|\s*$", src_lines[i + 1]):
+            tbl: List[str] = []
+            while i < len(src_lines) and src_lines[i].strip().startswith("|"):
+                tbl.append(src_lines[i])
+                i += 1
+            rebuilt.append(_convert_table_block(tbl))
+            continue
+        rebuilt.append(ln)
+        i += 1
+    raw = "\n".join(rebuilt)
+
+    # Extract inline code and Markdown links before HTML escaping
+    raw = re.sub(
+        r"`([^`\n]+)`",
+        lambda m: _stash(f"<code>{html.escape(m.group(1))}</code>"),
+        raw,
+    )
+    raw = re.sub(
+        r"\[([^\]]+)\]\((https?://[^\s\)]+)\)",
+        lambda m: _stash(f'<a href="{html.escape(m.group(2), quote=True)}">{html.escape(m.group(1))}</a>'),
+        raw,
+    )
+
+    # Escape remaining text
+    txt = html.escape(raw)
+
+    # Horizontal rules
+    txt = re.sub(r"^\s*---+\s*$", "────────", txt, flags=re.MULTILINE)
+    # Headings
+    txt = re.sub(r"^\s*#{1,6}\s+(.+?)\s*$", r"\n<b>\1</b>", txt, flags=re.MULTILINE)
+    # Blockquotes (note '>' was escaped to '&gt;')
+    txt = re.sub(r"^\s*&gt;\s?(.+)$", r"<i>\1</i>", txt, flags=re.MULTILINE)
+    # Bold & Italic
+    txt = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", txt)
+    txt = re.sub(r"(?<!\*)\*([^\*\n]+?)\*(?!\*)", r"<i>\1</i>", txt)
+
+    # Restore placeholders
+    for idx, snippet in enumerate(placeholders):
+        txt = txt.replace(f"\x00PH{idx}\x00", snippet)
+
+    # Collapse excessive blank lines
+    txt = re.sub(r"\n{3,}", "\n\n", txt).strip()
+    return txt
+
+
+def split_telegram_html_chunks(text: str, max_len: int = 3800) -> List[str]:
+    """Splits Telegram HTML text cleanly on line boundaries without cutting mid-tag."""
+    txt = (text or "").strip()
+    if not txt:
+        return []
+    if len(txt) <= max_len:
+        return [txt]
+    chunks: List[str] = []
+    cur: List[str] = []
+    cur_len = 0
+    for line in txt.split("\n"):
+        line_len = len(line) + (1 if cur else 0)
+        if cur and cur_len + line_len > max_len:
+            chunks.append("\n".join(cur).strip())
+            cur = [line]
+            cur_len = len(line)
+        else:
+            cur.append(line)
+            cur_len += line_len
+    if cur:
+        chunks.append("\n".join(cur).strip())
+    return [c for c in chunks if c]
+
+
 def format_agy_report_html(job: Dict[str, Any], meta: Dict[str, Any]) -> str:
-    """Formats a finished agy_agent job into safe Telegram HTML."""
+    """Formats a finished agy_agent job into safe Telegram HTML (no truncation; split on send)."""
     status = str(job.get("status") or "done").lower()
     icon = "✅" if status == "done" else ("🛑" if status == "cancelled" else "⚠️")
     title = html.escape(str(meta.get("provider_title") or "agy Агент"))
@@ -324,18 +448,14 @@ def format_agy_report_html(job: Dict[str, Any], meta: Dict[str, Any]) -> str:
 
     header = f"{icon} <b>{title}</b> (<code>{job_id}</code>, {mode}{dur_txt}{fb_badge})"
     if status == "done":
-        body = html.escape(str(job.get("result_text") or "").strip() or "(пустой ответ)")
+        body = markdown_to_telegram_html(str(job.get("result_text") or "").strip()) or "(пустой ответ)"
     elif status == "cancelled":
         body = "Задача была отменена."
     else:
         body = f"<b>Ошибка:</b> {html.escape(str(job.get('error') or 'неизвестная ошибка'))}"
         partial = str(job.get("result_text") or "").strip()
         if partial:
-            body += "\n\n" + html.escape(partial[:1200])
-
-    max_body = 3200
-    if len(body) > max_body:
-        body = body[:max_body] + "\n…(ответ сокращён)"
+            body += "\n\n" + markdown_to_telegram_html(partial)
 
     parts = [header]
     if prompt_preview:
@@ -491,22 +611,24 @@ class AgyJobWatcher(PersistentWatcherBase):
                 retry_after_s=600.0,
             )
         text_html = format_agy_report_html(job, meta)
+        chunks = split_telegram_html_chunks(text_html, max_len=3800)
         target = str(meta.get("tg_target") or "denis").strip() or "denis"
+        conv_id = str(job.get("conversation_id") or meta.get("conversation_id") or "").strip()
         try:
-            res = await TelegramBotPlugin.send_message(
-                db=db,
-                provider=tg_prov,
-                ha_api=self._ha_api,
-                target=target,
-                text=text_html,
-                parse_mode="HTML",
-                disable_web_page_preview=True,
-                reply_to_msg_id=meta.get("reply_to_msg_id"),
-            )
-            conv_id = str(job.get("conversation_id") or meta.get("conversation_id") or "").strip()
-            msg_id = res.get("message_id") if isinstance(res, dict) else None
-            if msg_id and conv_id:
-                save_agy_thread(db, msg_id, conv_id, str(meta.get("provider_id") or ""), str(meta.get("prompt") or ""))
+            for idx, chunk in enumerate(chunks):
+                res = await TelegramBotPlugin.send_message(
+                    db=db,
+                    provider=tg_prov,
+                    ha_api=self._ha_api,
+                    target=target,
+                    text=chunk,
+                    parse_mode="HTML",
+                    disable_web_page_preview=True,
+                    reply_to_msg_id=meta.get("reply_to_msg_id") if idx == 0 else None,
+                )
+                msg_id = res.get("message_id") if isinstance(res, dict) else None
+                if msg_id and conv_id:
+                    save_agy_thread(db, msg_id, conv_id, str(meta.get("provider_id") or ""), str(meta.get("prompt") or ""))
         except Exception as exc:
             logger.warning(f"[AGY_WATCHER] Failed to send Telegram report for {meta.get('job_id')}: {exc}")
 

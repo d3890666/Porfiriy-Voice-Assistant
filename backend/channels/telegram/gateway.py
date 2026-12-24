@@ -533,8 +533,7 @@ class TelegramBotGateway(TelegramMenusAndTransportMixin):
                                     http_sess,
                                     bot_token,
                                     chat_id,
-                                    f"🤖 Продолжаю ветку агента (<code>{sub['job_id']}</code>)…",
-                                    parse_mode="HTML",
+                                    f"🤖 Продолжаю ветку агента ({sub['job_id']})…",
                                     reply_to_message_id=int(incoming_msg_id) if incoming_msg_id is not None else None,
                                 )
                                 return

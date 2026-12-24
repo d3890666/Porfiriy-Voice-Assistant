@@ -2,6 +2,10 @@
 
 ## Хронология и верификация этапов
 
+### 2026-12-24 — `agy_agent`: Markdown → Telegram HTML, разбивка сообщений, фикс Reply (`v1.0.0.69`)
+- `backend/agy_agent_client.py`: добавлены `markdown_to_telegram_html` и `split_telegram_html_chunks`, отправка всех частей отчёта с привязкой `agy_threads`.
+- `backend/channels/telegram/gateway.py`: удалён лишний `parse_mode="HTML"` при вызове `_send_tg_text` в Reply-ветке.
+
 ### 2026-12-24 — `agy_agent`: инструмент `agent_get_status()` (`v1.0.0.68`)
 - `backend/plugin_registry.py`: добавлен инструмент `agent_get_status()` (health + usage + config_summary + jobs + tracked_local) и упрощён промпт `agy_agent`.
 
