@@ -1318,9 +1318,23 @@ async def _run_travel_react_loop(
 
         detailed = await asyncio.gather(*[_det(o) for o in uniq])
         if strict_direct:
-            detailed = [d for d in detailed if d.get("default_route_is_direct")]
-            if detailed:
+            direct_offers = [d for d in detailed if d.get("default_route_is_direct")]
+            unverified_charter_offers = [
+                d for d in detailed
+                if not d.get("default_route_is_direct") and int(d.get("routes_count") or 0) == 0
+            ]
+            if direct_offers or unverified_charter_offers:
                 state["has_direct_packages"] = True
+            return {
+                "tool": "check_package_tours",
+                "direct_count": len(direct_offers),
+                "offers": direct_offers,
+                "unverified_charter_offers": unverified_charter_offers,
+                "note": (
+                    "У unverified_charter_offers (Level.Travel / чартеры Biblio Globus, ANEX, Coral и т.д.) API не отдаёт детали рейса — "
+                    "на пляжных направлениях это часто прямой чартер, показывай их отдельно с честной пометкой «чартерный пакет — проверьте прямой рейс на сайте»."
+                ),
+            }
         return {"tool": "check_package_tours", "count": len(detailed), "offers": detailed}
 
     async def _tool_other(targs: Dict[str, Any]) -> Dict[str, Any]:
@@ -1367,6 +1381,7 @@ async def _run_travel_react_loop(
             f"- `date_to` это ПОСЛЕДНЯЯ ДАТА ВЫЛЕТА (если возврат до 08.03 и 6 ночей -> `date_to=\"2027-03-02\"`).\n"
             f"- Если пользователь просит «новые / свежие / недавно построенные отели» — СНАЧАЛА через `web_research` найди реальные новинки и/или проверь годы постройки/реновации найденных в бюджете отелей. Если в узкой бухте (Макади Бэй) мало свежих отелей — расширяй `resort` на `\"Хургада\"` (лимит 100).\n"
             f"- Если пользователь дал конкретный список отелей — передай их в `hotel_keywords` и ставь `ignore_budget: true`, чтобы показать реальные прямые цены даже выше старого бюджета (честно помечая, что выше бюджета).\n"
+            f"- Если `check_package_tours` вернул `unverified_charter_offers` (например, Level.Travel / Biblio Globus дешевле DIY-комбинации) — обязательно покажи их отдельным блоком рядом с проверенными прямыми DIY-комбинациями с честной пометкой <i>(чартерный пакет, проверьте галочку «Прямой перелёт» на сайте)</i>.\n"
             f"- НИКОГДА не выдумывай цены, ссылки, рейсы или годы постройки.\n"
             f"- Формат финальной карточки — СТРОГО **Telegram HTML** (только `<b>`, `<i>`, `<a href=\"URL\">`, `<code>`; без Markdown; `&` как `&amp;`; цены строго цифрами).\n\n"
             f"РЕЗУЛЬТАТЫ ПРЕДЫДУЩИХ ШАГОВ:\n{scratch_txt}\n\n"

@@ -146,7 +146,12 @@ def build_all_tool_declarations(
             "delayed Telegram messages ('через 45 секунд напиши в телегу...' -> tool_name='send_to_telegram'), "
             "delayed HA device control ('выключи свет через 10 минут' -> tool_name='call_ha_service'), "
             "recurring price/movie watchers & cron briefings (action_type='ai_prompt'), "
-            "and Home Assistant entity triggers with hold time ('когда Денис придёт домой и не уйдёт 5 минут')."
+            "and Home Assistant entity triggers with hold time ('когда Денис придёт домой и не уйдёт 5 минут'). "
+            "IMPORTANT FOR RECURRING WATCHERS (price/tour/movie tracking): "
+            "(1) ONLY create a watcher when the user EXPLICITLY asks to track/watch ('отслеживай', 'следи за ценой', 'поставь радар'); "
+            "NEVER create one when the user merely asks a question or refines search parameters. "
+            "(2) Before creating, check existing jobs via `schedule_list`; if a similar watcher already exists, update it via `schedule_manage(operation='update')` or ask the user instead of creating duplicates. "
+            "(3) Preserve ALL search details inside `prompt` (full departure date window like 'окно вылета 27.02–02.03, возврат до 08.03 включительно, 6 ночей' — NOT just 'заезд 27.02'; adults, meal, budget, strict direct flights, hotels) and set `allowed_tools` to `['travel_search']` for tours or `['shop_search']` for products."
         ),
         parameters=types.Schema(
             type=types.Type.OBJECT,

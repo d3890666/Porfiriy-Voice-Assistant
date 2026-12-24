@@ -206,6 +206,39 @@ async def handle_scheduler_and_bus(call: ToolExecutionCall) -> Dict[str, Any]:
         one_shot = args.get("one_shot")
         if one_shot is not None:
             one_shot = bool(one_shot)
+
+        if act.get("type") == "ai_prompt" and not one_shot and not args.get("force_new"):
+            import re as _re
+            new_words = {
+                w for w in _re.findall(r"[a-zа-яё0-9]+", f"{title} {act.get('prompt') or ''}".lower())
+                if len(w) >= 4
+            }
+            skip_words = {"отслеживание", "проверь", "цену", "цены", "если", "цена", "телеграм", "telegram", "денису", "отправь", "уведомление", "изменится"}
+            new_words -= skip_words
+            if new_words:
+                for existing in scheduler_singleton.db.list_scheduled_jobs(enabled_only=True):
+                    ex_act = existing.get("action") or {}
+                    if ex_act.get("type") != "ai_prompt":
+                        continue
+                    ex_words = {
+                        w for w in _re.findall(r"[a-zа-яё0-9]+", f"{existing.get('title') or ''} {ex_act.get('prompt') or ''}".lower())
+                        if len(w) >= 4
+                    } - skip_words
+                    if len(new_words & ex_words) >= 2:
+                        tool_logger.info(
+                            f"[SCHEDULER TOOL] Duplicate watcher detected: '{title}' matches existing {existing['id']} ('{existing.get('title')}')"
+                        )
+                        return {
+                            "status": "duplicate_exists",
+                            "existing_job_id": existing["id"],
+                            "existing_title": existing.get("title"),
+                            "existing_prompt": str(ex_act.get("prompt") or "")[:300],
+                            "instruction": (
+                                "У пользователя уже есть похожее активное отслеживание! НЕ создавай дубль: "
+                                f"обнови его через schedule_manage(operation='update', query='{existing['id']}', prompt=...) "
+                                "или уточни у пользователя."
+                            ),
+                        }
         tool_logger.info(f"[SCHEDULER TOOL] schedule_create args={json.dumps(args, ensure_ascii=False)[:400]}")
         job = await scheduler_singleton.create_job(
             title=title,

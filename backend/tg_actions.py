@@ -109,7 +109,27 @@ class TelegramActionManager:
             )
             title = f"Цена: {query[:60]}"
         notify_ch = f"tg_{owner}" if owner != "family" else "tg_family"
+        existing_id = None
+        prefix = "Тур:" if is_travel else "Цена:"
+        try:
+            import re as _re
+            new_kws = {w for w in _re.findall(r"[a-zа-яё0-9]+", query.lower()) if len(w) >= 4}
+            for ex in scheduler_singleton.db.list_scheduled_jobs(enabled_only=True):
+                if (ex.get("owner_user_id") or "family") != owner:
+                    continue
+                if (ex.get("action") or {}).get("type") != "ai_prompt":
+                    continue
+                ex_title = str(ex.get("title") or "")
+                if not ex_title.startswith(prefix):
+                    continue
+                ex_kws = {w for w in _re.findall(r"[a-zа-яё0-9]+", ex_title.lower()) if len(w) >= 4}
+                if len(new_kws & ex_kws) >= 2:
+                    existing_id = ex["id"]
+                    break
+        except Exception:
+            existing_id = None
         await scheduler_singleton.create_job(
+            job_id=existing_id,
             title=title,
             trigger={"type": "interval", "every_minutes": 360, "jitter_minutes": 30},
             action={"type": "ai_prompt", "prompt": prompt, "allowed_tools": allowed_tools},
@@ -118,7 +138,7 @@ class TelegramActionManager:
             quiet_hours="23:00-08:00",
             one_shot=False,
         )
-        return "Радар цены создан (проверка раз в 6 ч)"
+        return "Радар цены обновлён (проверка раз в 6 ч)" if existing_id else "Радар цены создан (проверка раз в 6 ч)"
 
     async def _handle_wizard_toggle(self, payload: Dict[str, Any], ctx: Dict[str, Any]) -> str:
         try:
