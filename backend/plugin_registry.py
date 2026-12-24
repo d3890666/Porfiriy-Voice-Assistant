@@ -94,6 +94,15 @@ def _safe_args_preview(args: Dict[str, Any]) -> str:
         return str(sanitized)[:240]
 
 
+def _resolve_mcp_routing(cfg: Dict[str, Any]) -> str:
+    mode = str((cfg or {}).get("routing_mode") or "").strip().lower()
+    if mode in ("live", "agy_with_fallback", "agy_only"):
+        return mode
+    if bool((cfg or {}).get("agent_only")):
+        return "agy_only"
+    return "live"
+
+
 class PluginRegistry:
     """Единый реестр встроенных плагинов, внешних MCP-серверов и LLM-делегатов."""
 
@@ -111,6 +120,32 @@ class PluginRegistry:
 
     def get_builtin(self, provider_id: str) -> Optional[PorfiriyPlugin]:
         return self._builtins.get((provider_id or "").strip())
+
+    def _should_hide_mcp_from_live(self, prov: Dict[str, Any], providers: List[Dict[str, Any]]) -> bool:
+        """Determines whether an `mcp_http` provider should be hidden from Gemini Live."""
+        if prov.get("kind") != "mcp_http":
+            return False
+        mode = _resolve_mcp_routing(prov.get("config") or {})
+        if mode == "agy_only":
+            return True
+        if mode != "agy_with_fallback":
+            return False
+        # Hide from Gemini Live ONLY while at least one enabled linked agy_agent is available & has quota
+        pid = str(prov.get("id") or "").strip()
+        try:
+            from .agy_agent_client import agy_availability_cache
+        except ImportError:
+            from agy_agent_client import agy_availability_cache
+        for other in providers:
+            if other.get("kind") != "agy_agent" or not other.get("enabled"):
+                continue
+            raw_ids = (other.get("config") or {}).get("mcp_ids") or []
+            if isinstance(raw_ids, str):
+                raw_ids = [x.strip() for x in raw_ids.split(",") if x.strip()]
+            if pid in {str(x).strip() for x in raw_ids}:
+                if agy_availability_cache.is_available(str(other.get("id") or "")):
+                    return True
+        return False
 
     def get_active_tool_specs(self) -> List[Dict[str, Any]]:
         specs: List[Dict[str, Any]] = []
@@ -167,6 +202,10 @@ class PluginRegistry:
                                     "type": "integer",
                                     "description": "Опциональный таймаут выполнения в секундах (по умолчанию из настроек агента).",
                                 },
+                                "conversation_id": {
+                                    "type": "string",
+                                    "description": "Опциональный conversation_id для продолжения существующей ветки агента.",
+                                },
                             },
                             "required": ["prompt"],
                         },
@@ -207,8 +246,8 @@ class PluginRegistry:
                     new_map[name] = pid
                     specs.append(spec)
             else:
-                # mcp_http с agent_only=True доступен только агенту agy и не раздувает контекст Gemini Live
-                if kind == "mcp_http" and bool(cfg.get("agent_only")):
+                # mcp_http с agy_only / agy_with_fallback (при живом agy и наличии квоты) не раздувает контекст Gemini Live
+                if self._should_hide_mcp_from_live(prov, providers):
                     continue
                 # mcp_http / mcp_stdio / llm_delegate — инструменты из кэшированной схемы
                 whitelist = cfg.get("enabled_tools") or []
@@ -267,7 +306,7 @@ class PluginRegistry:
                 snippet = f"{base_agy}\n{hint}".strip() if hint else base_agy
             else:
                 cfg = prov.get("config") or {}
-                if kind == "mcp_http" and bool(cfg.get("agent_only")):
+                if self._should_hide_mcp_from_live(prov, providers):
                     continue
                 hint = (cfg.get("prompt_hint") or "").strip()
                 parts_ext = []
@@ -315,8 +354,7 @@ class PluginRegistry:
         providers = self.db.list_providers(mask_secrets=False, enabled_only=True)
         matched = None
         for prov in providers:
-            p_cfg = prov.get("config") or {}
-            if prov.get("kind") == "mcp_http" and bool(p_cfg.get("agent_only")):
+            if self._should_hide_mcp_from_live(prov, providers):
                 continue
             pid = str(prov["id"]).lower()
             title = str(prov.get("title") or "").lower()
@@ -810,22 +848,42 @@ class PluginRegistry:
                     if mode not in ("research", "plan", "code"):
                         mode = "research"
                     t_out = int(clean_args.get("timeout_s") or cfg["timeout_s"] or 600)
+                    conv_id = str(clean_args.get("conversation_id") or "").strip()
                     opts = ctx_dict.get("options") or {}
                     origin_site = str(opts.get("cluster_site_id") or "").strip()
 
                     async def _do_submit() -> Dict[str, Any]:
+                        try:
+                            from .agy_agent_client import agy_availability_cache
+                        except ImportError:
+                            from agy_agent_client import agy_availability_cache
                         sub = await agy_agent_client_singleton.submit_job(
                             cfg["url"],
                             prompt=task_prompt,
                             mode=mode,
                             model=cfg["model"],
+                            fallback_model=cfg.get("fallback_model", "claude-sonnet-5-5-medium"),
+                            min_quota_pct=int(cfg.get("min_quota_pct", 5)),
+                            conversation_id=conv_id,
                             timeout_s=t_out,
                             workdir=cfg["workdir"],
                             origin_site=origin_site,
                             api_token=cfg["api_token"],
                         )
                         if not sub.get("success"):
-                            return {"status": "error", "error": str(sub.get("error") or "Ошибка запуска задачи"), "unreachable": bool(sub.get("unreachable"))}
+                            if sub.get("quota_exhausted") or sub.get("unreachable"):
+                                agy_availability_cache.mark_unavailable(
+                                    pid,
+                                    str(sub.get("error") or ""),
+                                    retry_after_s=600.0 if sub.get("quota_exhausted") else 180.0,
+                                )
+                            return {
+                                "status": "error",
+                                "error": str(sub.get("error") or "Ошибка запуска задачи"),
+                                "unreachable": bool(sub.get("unreachable")),
+                                "quota_exhausted": bool(sub.get("quota_exhausted")),
+                            }
+                        agy_availability_cache.mark_available(pid)
                         jid = str(sub.get("job_id") or "").strip()
                         if jid:
                             agy_job_watcher_singleton.register_job(
@@ -836,11 +894,13 @@ class PluginRegistry:
                                 mode=mode,
                                 tg_target=tg_target,
                                 timeout_s=t_out,
+                                conversation_id=conv_id,
                             )
                         return {
                             "status": "ok",
                             "job_id": jid,
                             "mode": mode,
+                            "model_used": sub.get("model_used", ""),
                             "job_status": sub.get("status", "queued"),
                             "instruction": "Кратко сообщи пользователю, что задача передана агенту и готовый отчёт придёт в Telegram.",
                         }

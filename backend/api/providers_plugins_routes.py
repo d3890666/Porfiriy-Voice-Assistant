@@ -428,11 +428,30 @@ class ProvidersAndPluginsRoutesMixin:
         if not prov:
             return web.json_response({"success": False, "error": "Провайдер не найден"}, status=404)
         if prov.get("kind") == "agy_agent":
-            from agy_agent_client import AgyAgentClient, agy_agent_client_singleton
+            from agy_agent_client import AgyAgentClient, agy_agent_client_singleton, agy_availability_cache
             cfg = AgyAgentClient._cfg_from_provider(prov)
             res = await agy_agent_client_singleton.health(cfg["url"], api_token=cfg["api_token"])
+            if res.get("success"):
+                agy_availability_cache.mark_available(pid, res.get("usage") if isinstance(res.get("usage"), dict) else None)
+            else:
+                agy_availability_cache.mark_unavailable(pid, str(res.get("error") or ""), retry_after_s=120.0)
             return web.json_response(res, status=200 if res.get("success") else 502)
         return web.json_response({"success": False, "error": f"Тест не поддерживается для kind={prov.get('kind')}"}, status=400)
+
+    async def handle_get_provider_usage(self, request):
+        pid = request.match_info.get("provider_id", "").strip()
+        prov = get_db().get_provider(pid, mask_secrets=False)
+        if not prov or prov.get("kind") != "agy_agent":
+            return web.json_response({"success": False, "error": "Провайдер agy_agent не найден"}, status=404)
+        force = str(request.query.get("force") or "").lower() in ("1", "true", "yes")
+        from agy_agent_client import AgyAgentClient, agy_agent_client_singleton, agy_availability_cache
+        cfg = AgyAgentClient._cfg_from_provider(prov)
+        res = await agy_agent_client_singleton.usage(cfg["url"], api_token=cfg["api_token"], force=force)
+        if res.get("success"):
+            agy_availability_cache.mark_available(pid, res.get("usage") if isinstance(res.get("usage"), dict) else None)
+        else:
+            agy_availability_cache.mark_unavailable(pid, str(res.get("error") or ""), retry_after_s=120.0)
+        return web.json_response(res, status=200 if res.get("success") else 502)
 
     async def handle_sync_provider_mcp(self, request):
         pid = request.match_info.get("provider_id", "").strip()

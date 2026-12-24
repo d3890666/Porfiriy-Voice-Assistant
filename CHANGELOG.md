@@ -1,5 +1,12 @@
 # Журнал изменений (Changelog)
 
+## 1.0.0.66
+- **`agy_agent`: полный доступ к MCP, мониторинг квот, двойной фолбэк (Gemini → Claude → классический Порфирий) и ветки Telegram Reply**:
+  - `PorfiriyAgyBridge` (`tools/agy_bridge/server.py`): запуск с `--mode auto --dangerously-skip-permissions` в выделенной песочнице `%LOCALAPPDATA%\PorfiriyAgyBridge\workspace`, поддержка `-r <conversation_id>`, эндпоинт `GET /usage` (`agy usage --json`, кэш 120с), авто-переключение на `fallback_model` (Claude) при лимите Gemini и HTTP `429` `quota_exhausted` при исчерпании обоих пулов, ночная очистка `agy conversations clean` в `04:00`.
+  - Умная маршрутизация `mcp_http` (`routing_mode`: `live` | `agy_with_fallback` | `agy_only`): при `agy_with_fallback` MCP скрыт от Gemini Live пока `agy` доступен и с квотой, и автоматически возвращается в классического Порфирия при исчерпании лимитов/офлайне.
+  - Ветки диалогов в Telegram (`agy_threads` в `KV_SCOPE_REGISTRY` как `shared`): Reply на отчёт агента продолжает ту же ветку `agy -r <conversation_id>` напрямую.
+  - Web UI (`PluginsPage.jsx`): селектор `routing_mode`, поля `fallback_model`/`min_quota_pct`, отображение живых квот Gemini/Claude.
+
 ## 1.0.0.65
 - **Коннектор к автономному агенту Antigravity CLI (`agy_agent`) и единое управление MCP (Москва + Дача)**:
   - Новый тип провайдера `agy_agent` (`backend/storage/providers_repo.py`, `backend/storage/scopes.py`, `sync_scope="shared"` по умолчанию для авто-синхронизации между Москвой и Дачей).

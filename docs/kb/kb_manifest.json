@@ -2,16 +2,28 @@
  "modules": [
   {
    "path": "backend/agy_agent_client.py",
-   "lines": 432,
+   "lines": 566,
    "doc": "Client & restart-surviving job watcher for Antigravity CLI (`agy`) Bridge (`agy_agent`).",
    "classes": [
     {
+     "name": "AgyAvailabilityCache",
+     "line": 27,
+     "methods": [
+      "__init__",
+      "is_available",
+      "mark_unavailable",
+      "mark_available",
+      "get_state"
+     ]
+    },
+    {
      "name": "AgyAgentClient",
-     "line": 36,
+     "line": 135,
      "methods": [
       "_cfg_from_provider",
       "_request",
       "health",
+      "usage",
       "sync_mcp",
       "submit_job",
       "get_job",
@@ -21,7 +33,7 @@
     },
     {
      "name": "AgyJobWatcher",
-     "line": 277,
+     "line": 396,
      "methods": [
       "__init__",
       "_load_jobs",
@@ -39,32 +51,40 @@
    ],
    "functions": [
     {
+     "name": "save_agy_thread",
+     "line": 70
+    },
+    {
+     "name": "lookup_agy_thread",
+     "line": 106
+    },
+    {
      "name": "_join_url",
-     "line": 24
+     "line": 123
     },
     {
      "name": "_auth_headers",
-     "line": 28
+     "line": 127
     },
     {
      "name": "build_managed_mcps_for_agent",
-     "line": 158
+     "line": 272
     },
     {
      "name": "format_agy_report_html",
-     "line": 198
+     "line": 312
     },
     {
      "name": "resolve_default_agy_provider",
-     "line": 233
+     "line": 352
     },
     {
      "name": "sync_agent_mcps_for_provider",
-     "line": 245
+     "line": 364
     },
     {
      "name": "sync_linked_agents_for_mcp",
-     "line": 259
+     "line": 378
     }
    ]
   },
@@ -205,7 +225,7 @@
   },
   {
    "path": "backend/api/providers_plugins_routes.py",
-   "lines": 490,
+   "lines": 509,
    "doc": "Builtin Plugins, External MCP Servers, OAuth/QR Flows, BigModelPool & WebSearch Testing, and Tool Audit Routes.",
    "classes": [
     {
@@ -237,6 +257,7 @@
       "handle_test_big_model",
       "handle_test_web_search",
       "handle_test_provider",
+      "handle_get_provider_usage",
       "handle_sync_provider_mcp",
       "handle_get_agent_jobs",
       "handle_cancel_agent_job"
@@ -690,7 +711,7 @@
   },
   {
    "path": "backend/channels/telegram/gateway.py",
-   "lines": 751,
+   "lines": 808,
    "doc": "Telegram Bot Gateway Channel Adapter (`TelegramBotGateway`).",
    "classes": [
     {
@@ -1413,7 +1434,7 @@
   },
   {
    "path": "backend/plugin_registry.py",
-   "lines": 930,
+   "lines": 990,
    "doc": "",
    "classes": [
     {
@@ -1428,11 +1449,12 @@
     },
     {
      "name": "PluginRegistry",
-     "line": 97,
+     "line": 106,
      "methods": [
       "__init__",
       "register_builtin",
       "get_builtin",
+      "_should_hide_mcp_from_live",
       "get_active_tool_specs",
       "get_active_prompt_sections",
       "get_domain_instructions",
@@ -1446,6 +1468,10 @@
     {
      "name": "_safe_args_preview",
      "line": 81
+    },
+    {
+     "name": "_resolve_mcp_routing",
+     "line": 97
     }
    ]
   },
@@ -2411,49 +2437,49 @@
   },
   {
    "path": "backend/storage/scopes.py",
-   "lines": 201,
+   "lines": 202,
    "doc": "",
    "classes": [],
    "functions": [
     {
      "name": "resolve_kv_scope",
-     "line": 74
+     "line": 75
     },
     {
      "name": "resolve_provider_sync_scope",
-     "line": 92
+     "line": 93
     },
     {
      "name": "resolve_memory_sync_scope",
-     "line": 106
+     "line": 107
     },
     {
      "name": "resolve_job_sync_scope",
-     "line": 114
+     "line": 115
     },
     {
      "name": "_now_iso",
-     "line": 154
+     "line": 155
     },
     {
      "name": "_default_db_path",
-     "line": 158
+     "line": 159
     },
     {
      "name": "_is_secret_key",
-     "line": 164
+     "line": 165
     },
     {
      "name": "_mask_dict",
-     "line": 169
+     "line": 170
     },
     {
      "name": "_merge_preserving_secrets",
-     "line": 183
+     "line": 184
     },
     {
      "name": "_slugify",
-     "line": 195
+     "line": 196
     }
    ]
   },
@@ -2774,7 +2800,7 @@
   },
   {
    "path": "backend/web_server.py",
-   "lines": 356,
+   "lines": 357,
    "doc": "HTTP API & Ingress Web Server (`WebServer`).",
    "classes": [
     {
@@ -3388,6 +3414,12 @@
   },
   {
    "method": "GET",
+   "path": "/api/providers/{provider_id}/usage",
+   "handler": "handle_get_provider_usage",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
    "path": "/api/agent/jobs",
    "handler": "handle_get_agent_jobs",
    "file": "backend/web_server.py"
@@ -3653,7 +3685,7 @@
  ],
  "stats": {
   "modules": 91,
-  "routes": 138,
-  "lines": 41422
+  "routes": 139,
+  "lines": 41694
  }
 }

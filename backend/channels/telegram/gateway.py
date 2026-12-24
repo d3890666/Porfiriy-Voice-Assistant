@@ -486,6 +486,63 @@ class TelegramBotGateway(TelegramMenusAndTransportMixin):
             )
             is_reply_mode = reply_parent_id is not None
 
+            # Прямое продолжение ветки агента agy по Reply на его отчёт в Telegram
+            if reply_parent_id is not None and text_in and not (is_voice or has_photo or has_video_note or has_video):
+                try:
+                    from agy_agent_client import (
+                        AgyAgentClient,
+                        agy_agent_client_singleton,
+                        agy_availability_cache,
+                        agy_job_watcher_singleton,
+                        lookup_agy_thread,
+                    )
+                    agy_thr = lookup_agy_thread(db, reply_parent_id)
+                    if agy_thr:
+                        ag_pid = str(agy_thr.get("provider_id") or "")
+                        ag_prov = db.get_provider(ag_pid, mask_secrets=False)
+                        if ag_prov and ag_prov.get("enabled") and agy_availability_cache.is_available(ag_pid):
+                            ag_cfg = AgyAgentClient._cfg_from_provider(ag_prov)
+                            opts_now = self.options_callback() if self.options_callback else {}
+                            sub = await agy_agent_client_singleton.submit_job(
+                                ag_cfg["url"],
+                                prompt=text_in,
+                                mode="research",
+                                model=ag_cfg["model"],
+                                fallback_model=ag_cfg.get("fallback_model", "claude-sonnet-5-5-medium"),
+                                min_quota_pct=int(ag_cfg.get("min_quota_pct", 5)),
+                                conversation_id=str(agy_thr["conversation_id"]),
+                                timeout_s=ag_cfg["timeout_s"],
+                                workdir=ag_cfg["workdir"],
+                                origin_site=str(opts_now.get("cluster_site_id") or "").strip(),
+                                api_token=ag_cfg["api_token"],
+                            )
+                            if sub.get("success") and sub.get("job_id"):
+                                agy_availability_cache.mark_available(ag_pid)
+                                agy_job_watcher_singleton.register_job(
+                                    str(sub["job_id"]),
+                                    provider_id=ag_pid,
+                                    provider_title=str(ag_prov.get("title") or ag_pid),
+                                    prompt=text_in,
+                                    mode="research",
+                                    tg_target=str(chat_id),
+                                    timeout_s=ag_cfg["timeout_s"],
+                                    conversation_id=str(agy_thr["conversation_id"]),
+                                    reply_to_msg_id=int(incoming_msg_id) if incoming_msg_id is not None else None,
+                                )
+                                await self._send_tg_text(
+                                    http_sess,
+                                    bot_token,
+                                    chat_id,
+                                    f"🤖 Продолжаю ветку агента (<code>{sub['job_id']}</code>)…",
+                                    parse_mode="HTML",
+                                    reply_to_message_id=int(incoming_msg_id) if incoming_msg_id is not None else None,
+                                )
+                                return
+                            elif sub.get("quota_exhausted") or sub.get("unreachable"):
+                                agy_availability_cache.mark_unavailable(ag_pid, str(sub.get("error") or ""), retry_after_s=300.0)
+                except Exception as exc_thr:
+                    logger.warning(f"[TG-GW] agy thread resume skipped: {exc_thr}")
+
             thread_msgs: List[Dict[str, Any]] = []
             if reply_parent_id is not None:
                 thread_msgs = db.get_reply_thread(

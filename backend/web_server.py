@@ -171,6 +171,7 @@ class WebServer(
         self.app.router.add_post("/api/providers/{provider_id}/toggle", self.handle_toggle_provider)
         self.app.router.add_post("/api/providers/{provider_id}/sync_tools", self.handle_sync_provider_tools)
         self.app.router.add_post("/api/providers/{provider_id}/sync_mcp", self.handle_sync_provider_mcp)
+        self.app.router.add_get("/api/providers/{provider_id}/usage", self.handle_get_provider_usage)
         self.app.router.add_get("/api/agent/jobs", self.handle_get_agent_jobs)
         self.app.router.add_post("/api/agent/jobs/{job_id}/cancel", self.handle_cancel_agent_job)
         self.app.router.add_get("/api/providers/{provider_id}/ma_players", self.handle_provider_ma_players)

@@ -2,9 +2,10 @@
 
 Runtime state & secrets are stored strictly outside git in:
   %LOCALAPPDATA%\\PorfiriyAgyBridge\\
-    config.json        (port, host, bearer token, agy_path)
+    config.json        (port, host, bearer token, agy_path, auto_update_hour)
     managed_mcps.json  (list of MCP names managed by Porfiriy — manual MCPs are untouched)
     jobs.json          (last 50 jobs)
+    workspace\\         (default sandboxed workspace directory for agy)
 """
 from __future__ import annotations
 
@@ -21,19 +22,28 @@ import time
 import uuid
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from aiohttp import web
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 logger = logging.getLogger("agy_bridge")
 
-STATE_DIR = Path(os.environ.get("AGY_BRIDGE_STATE_DIR") or (Path(os.environ.get("LOCALAPPDATA", Path.home())) / "PorfiriyAgyBridge"))
+STATE_DIR = Path(
+    os.environ.get("AGY_BRIDGE_STATE_DIR")
+    or (Path(os.environ.get("LOCALAPPDATA", Path.home())) / "PorfiriyAgyBridge")
+)
+WORKSPACE_DIR = STATE_DIR / "workspace"
 CONFIG_PATH = STATE_DIR / "config.json"
 MANAGED_MCPS_PATH = STATE_DIR / "managed_mcps.json"
 JOBS_PATH = STATE_DIR / "jobs.json"
 MAX_STORED_JOBS = 50
 MAX_CONCURRENT_JOBS = 2
+
+_QUOTA_ERR_RE = re.compile(
+    r"(quota|rate[_\s-]?limit|resource[_\s-]?exhausted|\b429\b|limit\s+exceeded|too\s+many\s+requests)",
+    re.IGNORECASE,
+)
 
 
 def _find_agy_path(configured: str = "") -> str:
@@ -57,8 +67,16 @@ def _slugify_mcp_name(raw_id: str) -> str:
     return clean[:64]
 
 
+def _model_pool(model_name: str) -> str:
+    low = (model_name or "").strip().lower()
+    if any(tok in low for tok in ("claude", "gpt", "opus", "sonnet", "3p")):
+        return "claude"
+    return "gemini"
+
+
 def load_or_init_config() -> Dict[str, Any]:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
+    WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
     cfg: Dict[str, Any] = {}
     if CONFIG_PATH.exists():
         try:
@@ -83,7 +101,6 @@ def load_or_init_config() -> Dict[str, Any]:
         changed = True
     if changed:
         CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-    # Env overrides
     if os.environ.get("AGY_BRIDGE_TOKEN"):
         cfg["token"] = os.environ["AGY_BRIDGE_TOKEN"].strip()
     if os.environ.get("AGY_BRIDGE_HOST"):
@@ -110,19 +127,118 @@ def save_managed_mcps(names: List[str]) -> None:
     MANAGED_MCPS_PATH.write_text(json.dumps(sorted(set(names)), ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def _extract_result_text(stdout_text: str) -> str:
-    txt = (stdout_text or "").strip()
-    if not txt:
-        return ""
+def parse_usage_json(raw_stdout: str, min_quota_pct: int = 5) -> Dict[str, Any]:
+    """Parses `agy usage --json` into a compact quota summary."""
+    summary: Dict[str, Any] = {
+        "ok": False,
+        "gemini_5h_pct": None,
+        "gemini_weekly_pct": None,
+        "gemini_reset_at": None,
+        "gemini_ok": True,
+        "claude_5h_pct": None,
+        "claude_weekly_pct": None,
+        "claude_reset_at": None,
+        "claude_ok": True,
+        "any_quota_ok": True,
+        "fetched_at": time.time(),
+    }
     try:
-        data = json.loads(txt)
-        if isinstance(data, dict):
-            for key in ("response", "result", "text", "output"):
-                if isinstance(data.get(key), str) and data.get(key).strip():
-                    return data[key].strip()
+        data = json.loads((raw_stdout or "").strip())
     except Exception:
-        pass
-    return txt
+        return summary
+    groups = (((data.get("command") or {}).get("data") or {}).get("groups")) or []
+    if not isinstance(groups, list) or not groups:
+        return summary
+    summary["ok"] = True
+    gem_resets: List[str] = []
+    cl_resets: List[str] = []
+    for g in groups:
+        g_name = str(g.get("name") or "").lower()
+        for b in g.get("buckets") or []:
+            bid = str(b.get("id") or "").lower()
+            win = str(b.get("window") or "").lower()
+            frac = b.get("remaining_fraction")
+            pct = round(float(frac) * 100.0, 1) if isinstance(frac, (int, float)) else None
+            reset = str(b.get("reset_time") or "").strip()
+            if bid == "gemini-5h" or ("gemini" in g_name and win == "5h"):
+                summary["gemini_5h_pct"] = pct
+                if reset:
+                    gem_resets.append(reset)
+            elif bid == "gemini-weekly" or ("gemini" in g_name and win == "weekly"):
+                summary["gemini_weekly_pct"] = pct
+                if reset:
+                    gem_resets.append(reset)
+            elif bid == "3p-5h" or (("claude" in g_name or "gpt" in g_name) and win == "5h"):
+                summary["claude_5h_pct"] = pct
+                if reset:
+                    cl_resets.append(reset)
+            elif bid == "3p-weekly" or (("claude" in g_name or "gpt" in g_name) and win == "weekly"):
+                summary["claude_weekly_pct"] = pct
+                if reset:
+                    cl_resets.append(reset)
+
+    if gem_resets:
+        summary["gemini_reset_at"] = sorted(gem_resets)[0]
+    if cl_resets:
+        summary["claude_reset_at"] = sorted(cl_resets)[0]
+
+    def _pool_ok(p5: Optional[float], pw: Optional[float]) -> bool:
+        vals = [v for v in (p5, pw) if v is not None]
+        if not vals:
+            return True
+        return min(vals) > float(min_quota_pct)
+
+    summary["gemini_ok"] = _pool_ok(summary["gemini_5h_pct"], summary["gemini_weekly_pct"])
+    summary["claude_ok"] = _pool_ok(summary["claude_5h_pct"], summary["claude_weekly_pct"])
+    summary["any_quota_ok"] = bool(summary["gemini_ok"] or summary["claude_ok"])
+    return summary
+
+
+def parse_agy_json_output(stdout_text: str, stderr_text: str, returncode: int) -> Tuple[str, str, List[Any], bool, str]:
+    """Returns (response_text, conversation_id, denied_actions, quota_hit, error_msg)."""
+    txt = (stdout_text or "").strip()
+    err_s = (stderr_text or "").strip()
+    conv_id = ""
+    denied: List[Any] = []
+    resp_text = ""
+    err_msg = ""
+    quota_hit = False
+
+    if txt:
+        try:
+            data = json.loads(txt)
+            if isinstance(data, dict):
+                conv_id = str(data.get("conversation_id") or "").strip()
+                raw_denied = data.get("denied_actions")
+                if isinstance(raw_denied, list):
+                    denied = raw_denied
+                for key in ("response", "result", "text", "output"):
+                    if isinstance(data.get(key), str):
+                        resp_text = data[key].strip()
+                        if resp_text:
+                            break
+                if data.get("error"):
+                    err_msg = str(data.get("error"))
+                if str(data.get("status") or "").upper() == "ERROR" and not err_msg:
+                    err_msg = "agy вернул status=ERROR"
+            else:
+                resp_text = txt
+        except Exception:
+            resp_text = txt
+
+    combined_err = f"{err_msg} {err_s}".strip()
+    if _QUOTA_ERR_RE.search(combined_err) or (not resp_text and _QUOTA_ERR_RE.search(txt)):
+        quota_hit = True
+
+    if returncode != 0 and not err_msg:
+        err_msg = (err_s or resp_text or f"Exit code {returncode}")[:1500]
+    if not resp_text and denied and not err_msg:
+        names = ", ".join(str(d.get("display_name") or d.get("action") or d) for d in denied if isinstance(d, dict))
+        err_msg = f"agy заблокировал выполнение действий: {names or denied}"
+    if not resp_text and not err_msg and returncode == 0:
+        err_msg = "agy вернул пустой ответ."
+
+    return resp_text, conv_id, denied, quota_hit, err_msg
 
 
 class AgyBridgeServer:
@@ -136,10 +252,13 @@ class AgyBridgeServer:
         self.last_update_ok: Optional[bool] = None
         self.last_update_output: str = ""
         self._update_task: Optional[asyncio.Task] = None
+        self._usage_cache: Optional[Dict[str, Any]] = None
+        self._usage_fetched_at: float = 0.0
         self._sem = asyncio.Semaphore(MAX_CONCURRENT_JOBS)
         self._jobs: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
         self._procs: Dict[str, asyncio.subprocess.Process] = {}
         self._tasks: Dict[str, asyncio.Task] = {}
+        WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
         self._load_jobs()
 
     def _load_jobs(self) -> None:
@@ -164,18 +283,26 @@ class AgyBridgeServer:
         JOBS_PATH.write_text(json.dumps(list(self._jobs.values()), ensure_ascii=False, indent=2), encoding="utf-8")
 
     async def probe_version(self) -> str:
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                self.agy_path, "--version",
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            out, _ = await asyncio.wait_for(proc.communicate(), timeout=10.0)
-            self.agy_version = out.decode("utf-8", errors="replace").strip().splitlines()[0] if out else ""
-        except Exception as exc:
-            logger.warning(f"Failed to probe agy --version: {exc}")
-            self.agy_version = ""
+        res = await self._run_agy_cmd(["--version"], timeout_s=10.0)
+        if res.get("ok") and res.get("stdout"):
+            self.agy_version = res["stdout"].splitlines()[0].strip()
         return self.agy_version
+
+    async def fetch_usage(self, *, force: bool = False, min_quota_pct: int = 5) -> Dict[str, Any]:
+        now = time.time()
+        if not force and self._usage_cache and (now - self._usage_fetched_at) < 120.0:
+            return self._usage_cache
+        res = await self._run_agy_cmd(["usage", "--json"], timeout_s=20.0)
+        if res.get("ok"):
+            parsed = parse_usage_json(res.get("stdout") or "", min_quota_pct=min_quota_pct)
+            if parsed.get("ok"):
+                self._usage_cache = parsed
+                self._usage_fetched_at = now
+                return parsed
+        return self._usage_cache or parse_usage_json("", min_quota_pct=min_quota_pct)
+
+    def _invalidate_usage_cache(self) -> None:
+        self._usage_fetched_at = 0.0
 
     @web.middleware
     async def auth_middleware(self, request: web.Request, handler):
@@ -186,8 +313,29 @@ class AgyBridgeServer:
                 return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
         return await handler(request)
 
+    async def _run_agy_cmd(self, args: List[str], timeout_s: float = 20.0, cwd: Optional[str] = None) -> Dict[str, Any]:
+        creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        proc = await asyncio.create_subprocess_exec(
+            self.agy_path, *args,
+            cwd=cwd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            creationflags=creationflags,
+        )
+        try:
+            out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            return {"ok": False, "rc": -1, "stdout": "", "stderr": "", "error": "timeout"}
+        return {
+            "ok": proc.returncode == 0,
+            "rc": proc.returncode,
+            "stdout": out.decode("utf-8", errors="replace").strip(),
+            "stderr": err.decode("utf-8", errors="replace").strip(),
+        }
+
     async def run_agy_update(self) -> Dict[str, Any]:
-        # Wait briefly if any agy job is currently running
         for _ in range(60):
             if not any(j.get("status") == "running" for j in self._jobs.values()):
                 break
@@ -197,6 +345,11 @@ class AgyBridgeServer:
         self.last_update_ok = bool(res.get("ok"))
         self.last_update_output = (res.get("stdout") or res.get("stderr") or res.get("error") or "")[:1000]
         await self.probe_version()
+        # Best-effort cleanup of old idle conversations
+        try:
+            await self._run_agy_cmd(["conversations", "clean"], timeout_s=30.0)
+        except Exception:
+            pass
         logger.info(f"[AUTO-UPDATE] ok={self.last_update_ok} version={self.agy_version} out={self.last_update_output[:200]}")
         return {
             "ok": self.last_update_ok,
@@ -223,6 +376,10 @@ class AgyBridgeServer:
 
     async def on_startup(self, app: web.Application) -> None:
         await self.probe_version()
+        try:
+            await self.fetch_usage(force=True)
+        except Exception:
+            pass
         if 0 <= self.auto_update_hour <= 23:
             self._update_task = asyncio.create_task(self._nightly_update_loop())
 
@@ -238,40 +395,30 @@ class AgyBridgeServer:
         res = await self.run_agy_update()
         return web.json_response(res, status=200 if res.get("ok") else 500)
 
+    async def handle_usage(self, request: web.Request) -> web.Response:
+        force = str(request.query.get("force") or "").lower() in ("1", "true", "yes")
+        usage = await self.fetch_usage(force=force)
+        return web.json_response({"ok": bool(usage.get("ok")), "usage": usage})
+
     async def handle_health(self, request: web.Request) -> web.Response:
         if not self.agy_version:
             await self.probe_version()
+        usage = self._usage_cache or {}
         active = sum(1 for j in self._jobs.values() if j.get("status") == "running")
         queued = sum(1 for j in self._jobs.values() if j.get("status") == "queued")
         return web.json_response({
             "ok": True,
             "agy_path": self.agy_path,
             "agy_version": self.agy_version,
+            "workspace_dir": str(WORKSPACE_DIR),
             "active_jobs": active,
             "queued_jobs": queued,
             "managed_mcps": load_managed_mcps(),
             "auto_update_hour": self.auto_update_hour,
             "last_update_at": self.last_update_at,
             "last_update_ok": self.last_update_ok,
+            "usage": usage,
         })
-
-    async def _run_agy_cmd(self, args: List[str], timeout_s: float = 20.0) -> Dict[str, Any]:
-        proc = await asyncio.create_subprocess_exec(
-            self.agy_path, *args,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        try:
-            out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
-        except asyncio.TimeoutError:
-            proc.kill()
-            return {"ok": False, "rc": -1, "error": "timeout"}
-        return {
-            "ok": proc.returncode == 0,
-            "rc": proc.returncode,
-            "stdout": out.decode("utf-8", errors="replace").strip(),
-            "stderr": err.decode("utf-8", errors="replace").strip(),
-        }
 
     async def handle_mcp_sync(self, request: web.Request) -> web.Response:
         try:
@@ -315,14 +462,12 @@ class AgyBridgeServer:
             else:
                 errors.append({"name": m_name, "error": res.get("stderr") or res.get("stdout") or res.get("error")})
 
-        # Remove previously managed MCPs that are no longer enabled/attached
         to_remove = sorted(prev_managed - set(next_managed))
         for m_name in to_remove:
             res = await self._run_agy_cmd(["mcp", "remove", m_name])
             if res["ok"]:
                 removed.append(m_name)
             else:
-                # If already absent, treat as removed; otherwise keep tracking
                 low = (res.get("stderr") or res.get("stdout") or "").lower()
                 if "not found" in low or "does not exist" in low:
                     removed.append(m_name)
@@ -339,6 +484,23 @@ class AgyBridgeServer:
             "errors": errors,
         })
 
+    def _pick_model(self, requested: str, fallback: str, usage: Dict[str, Any], min_quota_pct: int) -> Tuple[Optional[str], bool, str]:
+        """Returns (model_to_use, used_fallback, reason). None means all pools exhausted."""
+        req = (requested or "").strip()
+        fb = (fallback or "").strip()
+        if not usage or not usage.get("ok"):
+            return req, False, ""
+
+        def _is_ok(model_id: str) -> bool:
+            pool = _model_pool(model_id)
+            return bool(usage.get("claude_ok", True) if pool == "claude" else usage.get("gemini_ok", True))
+
+        if _is_ok(req):
+            return req, False, ""
+        if fb and fb != req and _is_ok(fb):
+            return fb, True, f"Квота пула {_model_pool(req)} <= {min_quota_pct}%, переключил на {fb}"
+        return None, False, f"Квота agy исчерпана (<= {min_quota_pct}%)"
+
     async def handle_create_job(self, request: web.Request) -> web.Response:
         try:
             data = await request.json()
@@ -351,10 +513,23 @@ class AgyBridgeServer:
         if mode not in ("research", "plan", "code"):
             mode = "research"
         model = str((data or {}).get("model") or "").strip()
-        workdir = str((data or {}).get("workdir") or "").strip()
+        fallback_model = str((data or {}).get("fallback_model") or "").strip()
+        min_quota_pct = max(0, min(50, int((data or {}).get("min_quota_pct", 5))))
+        workdir = str((data or {}).get("workdir") or "").strip() or str(WORKSPACE_DIR)
+        conversation_id = str((data or {}).get("conversation_id") or "").strip()
         origin_site = str((data or {}).get("origin_site") or "").strip()
         timeout_s = max(30, min(3600, int((data or {}).get("timeout_s") or 600)))
         job_id = str((data or {}).get("job_id") or f"agy-{uuid.uuid4().hex[:8]}").strip()
+
+        usage = await self.fetch_usage(force=False, min_quota_pct=min_quota_pct)
+        chosen_model, used_fb, fb_reason = self._pick_model(model, fallback_model, usage, min_quota_pct)
+        if chosen_model is None:
+            return web.json_response({
+                "ok": False,
+                "quota_exhausted": True,
+                "error": fb_reason,
+                "usage": usage,
+            }, status=429)
 
         job: Dict[str, Any] = {
             "job_id": job_id,
@@ -362,11 +537,19 @@ class AgyBridgeServer:
             "mode": mode,
             "prompt": prompt,
             "model": model,
+            "model_used": chosen_model,
+            "fallback_model": fallback_model,
+            "used_fallback_model": used_fb,
+            "fallback_reason": fb_reason,
+            "min_quota_pct": min_quota_pct,
             "workdir": workdir,
+            "conversation_id": conversation_id,
             "timeout_s": timeout_s,
             "origin_site": origin_site,
             "result_text": "",
             "error": "",
+            "quota_exhausted": False,
+            "denied_actions": [],
             "created_at": time.time(),
             "started_at": None,
             "finished_at": None,
@@ -375,7 +558,49 @@ class AgyBridgeServer:
         self._jobs[job_id] = job
         self._save_jobs()
         self._tasks[job_id] = asyncio.create_task(self._execute_job(job_id))
-        return web.json_response({"ok": True, "job_id": job_id, "status": "queued"}, status=202)
+        return web.json_response({
+            "ok": True,
+            "job_id": job_id,
+            "status": "queued",
+            "model_used": chosen_model,
+            "used_fallback_model": used_fb,
+        }, status=202)
+
+    async def _run_once(self, job: Dict[str, Any], model_to_use: str) -> Tuple[int, str, str, bool]:
+        timeout_s = int(job["timeout_s"])
+        args = [
+            "-p", job["prompt"],
+            "--output-format", "json",
+            "--print-timeout", f"{timeout_s}s",
+            "--mode", "auto",
+            "--dangerously-skip-permissions",
+        ]
+        if job.get("conversation_id"):
+            args.extend(["-r", str(job["conversation_id"])])
+        if model_to_use:
+            args.extend(["--model", model_to_use])
+
+        cwd = str(job.get("workdir") or "").strip() or str(WORKSPACE_DIR)
+        Path(cwd).mkdir(parents=True, exist_ok=True)
+
+        creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        proc = await asyncio.create_subprocess_exec(
+            self.agy_path, *args,
+            cwd=cwd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            creationflags=creationflags,
+        )
+        self._procs[job["job_id"]] = proc
+        try:
+            out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout_s + 30)
+            return proc.returncode or 0, out.decode("utf-8", errors="replace"), err.decode("utf-8", errors="replace"), False
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            return -1, "", "", True
+        finally:
+            self._procs.pop(job["job_id"], None)
 
     async def _execute_job(self, job_id: str) -> None:
         job = self._jobs.get(job_id)
@@ -389,56 +614,53 @@ class AgyBridgeServer:
                 job["started_at"] = time.time()
                 self._save_jobs()
 
-                mode = job["mode"]
-                timeout_s = int(job["timeout_s"])
-                args = ["-p", job["prompt"], "--output-format", "json", "--print-timeout", f"{timeout_s}s"]
-                if mode in ("research", "plan"):
-                    args.extend(["--mode", "plan"])
-                else:
-                    args.extend(["--mode", "accept-edits", "--dangerously-skip-permissions"])
-                if job.get("model"):
-                    args.extend(["--model", str(job["model"])])
+                model_to_use = str(job.get("model_used") or job.get("model") or "")
+                fallback_model = str(job.get("fallback_model") or "")
+                rc, out_s, err_s, timed_out = await self._run_once(job, model_to_use)
+                if job.get("status") == "cancelled":
+                    return
 
-                cwd = str(job.get("workdir") or "").strip() or None
-                if cwd and not Path(cwd).exists():
-                    logger.warning(f"workdir does not exist, ignoring: {cwd}")
-                    cwd = None
-
-                creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-                proc = await asyncio.create_subprocess_exec(
-                    self.agy_path, *args,
-                    cwd=cwd,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                    creationflags=creationflags,
-                )
-                self._procs[job_id] = proc
-                try:
-                    out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout_s + 30)
-                except asyncio.TimeoutError:
-                    proc.kill()
-                    await proc.wait()
+                if timed_out:
                     job["status"] = "error"
-                    job["error"] = f"Превышен таймаут {timeout_s} с."
+                    job["error"] = f"Превышен таймаут {job['timeout_s']} с."
                 else:
-                    out_s = out.decode("utf-8", errors="replace").strip()
-                    err_s = err.decode("utf-8", errors="replace").strip()
-                    if job.get("status") == "cancelled":
-                        return
-                    if proc.returncode == 0:
-                        job["status"] = "done"
-                        job["result_text"] = _extract_result_text(out_s)
-                    else:
-                        job["status"] = "error"
-                        job["error"] = (err_s or out_s or f"Exit code {proc.returncode}")[:1500]
-                        job["result_text"] = _extract_result_text(out_s)[:1500]
-                finally:
-                    self._procs.pop(job_id, None)
-                    fin = time.time()
-                    job["finished_at"] = fin
-                    if job.get("started_at"):
-                        job["duration_s"] = round(fin - float(job["started_at"]), 1)
-                    self._save_jobs()
+                    resp_text, conv_id, denied, quota_hit, err_msg = parse_agy_json_output(out_s, err_s, rc)
+                    if quota_hit:
+                        self._invalidate_usage_cache()
+                        if fallback_model and fallback_model != model_to_use and not job.get("used_fallback_model"):
+                            logger.warning(f"[{job_id}] Quota hit on {model_to_use}; retrying on fallback {fallback_model}")
+                            job["used_fallback_model"] = True
+                            job["model_used"] = fallback_model
+                            job["fallback_reason"] = f"Лимит на {model_to_use}, повтор на {fallback_model}"
+                            self._save_jobs()
+                            rc, out_s, err_s, timed_out = await self._run_once(job, fallback_model)
+                            if job.get("status") == "cancelled":
+                                return
+                            if timed_out:
+                                job["status"] = "error"
+                                job["error"] = f"Превышен таймаут {job['timeout_s']} с (на резервной модели)."
+                                resp_text, conv_id, denied, quota_hit, err_msg = "", "", [], False, ""
+                            else:
+                                resp_text, conv_id, denied, quota_hit, err_msg = parse_agy_json_output(out_s, err_s, rc)
+                    if not timed_out:
+                        if conv_id:
+                            job["conversation_id"] = conv_id
+                        job["denied_actions"] = denied
+                        job["quota_exhausted"] = bool(quota_hit)
+                        if resp_text and not err_msg:
+                            job["status"] = "done"
+                            job["result_text"] = resp_text
+                        else:
+                            job["status"] = "error"
+                            job["error"] = (err_msg or f"Exit code {rc}")[:1500]
+                            job["result_text"] = resp_text[:1500]
+
+                fin = time.time()
+                job["finished_at"] = fin
+                if job.get("started_at"):
+                    job["duration_s"] = round(fin - float(job["started_at"]), 1)
+                self._save_jobs()
+                self._invalidate_usage_cache()
         except asyncio.CancelledError:
             job["status"] = "cancelled"
             job["finished_at"] = time.time()
@@ -487,6 +709,7 @@ class AgyBridgeServer:
         app.on_startup.append(self.on_startup)
         app.on_cleanup.append(self.on_cleanup)
         app.router.add_get("/health", self.handle_health)
+        app.router.add_get("/usage", self.handle_usage)
         app.router.add_post("/agy/update", self.handle_agy_update)
         app.router.add_post("/mcp/sync", self.handle_mcp_sync)
         app.router.add_post("/jobs", self.handle_create_job)
@@ -500,7 +723,7 @@ def main() -> None:
     cfg = load_or_init_config()
     srv = AgyBridgeServer(cfg)
     logger.info(f"Starting PorfiriyAgyBridge on http://{cfg['host']}:{cfg['port']} (agy={srv.agy_path})")
-    logger.info(f"State dir: {STATE_DIR}")
+    logger.info(f"Workspace dir: {WORKSPACE_DIR}")
     web.run_app(srv.create_app(), host=str(cfg["host"]), port=int(cfg["port"]), print=None)
 
 

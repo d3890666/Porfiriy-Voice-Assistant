@@ -19,6 +19,105 @@ except ImportError:
 logger = logging.getLogger("agy_agent")
 
 TERMINAL_STATUSES = {"done", "error", "cancelled"}
+AGY_THREADS_KV_KEY = "agy_threads"
+AGY_THREADS_MAX = 100
+AGY_THREADS_TTL_S = 7 * 24 * 3600
+
+
+class AgyAvailabilityCache:
+    """Lightweight in-memory availability & quota cache per `agy_agent` provider."""
+
+    def __init__(self, ttl_s: float = 60.0) -> None:
+        self._ttl_s = float(ttl_s)
+        self._state: Dict[str, Dict[str, Any]] = {}
+
+    def is_available(self, provider_id: str) -> bool:
+        entry = self._state.get(str(provider_id or ""))
+        if not entry:
+            return True
+        if entry.get("available", True):
+            return True
+        # Auto-recover after retry_after / reset deadline
+        return time.time() >= float(entry.get("retry_after_ts") or 0.0)
+
+    def mark_unavailable(self, provider_id: str, reason: str = "", retry_after_s: float = 300.0) -> None:
+        self._state[str(provider_id or "")] = {
+            "available": False,
+            "reason": str(reason or ""),
+            "updated_at": time.time(),
+            "retry_after_ts": time.time() + max(30.0, float(retry_after_s)),
+        }
+
+    def mark_available(self, provider_id: str, usage: Optional[Dict[str, Any]] = None) -> None:
+        if isinstance(usage, dict) and usage.get("ok") and not usage.get("any_quota_ok", True):
+            self.mark_unavailable(provider_id, "Квота agy исчерпана", retry_after_s=600.0)
+            return
+        self._state[str(provider_id or "")] = {
+            "available": True,
+            "reason": "",
+            "usage": usage or {},
+            "updated_at": time.time(),
+            "retry_after_ts": 0.0,
+        }
+
+    def get_state(self, provider_id: str) -> Dict[str, Any]:
+        return dict(self._state.get(str(provider_id or "")) or {"available": True})
+
+
+agy_availability_cache = AgyAvailabilityCache()
+
+
+def save_agy_thread(
+    db: Any,
+    tg_msg_id: Any,
+    conversation_id: str,
+    provider_id: str,
+    topic: str = "",
+) -> None:
+    """Stores Telegram message_id -> agy conversation_id mapping (shared Moscow <-> Dacha)."""
+    if not tg_msg_id or not conversation_id:
+        return
+    try:
+        raw = db.get_kv(AGY_THREADS_KV_KEY)
+        threads = dict(raw) if isinstance(raw, dict) else {}
+    except Exception:
+        threads = {}
+    now = time.time()
+    # Prune expired
+    threads = {
+        k: v for k, v in threads.items()
+        if isinstance(v, dict) and (now - float(v.get("updated_at") or 0.0)) < AGY_THREADS_TTL_S
+    }
+    threads[str(tg_msg_id)] = {
+        "conversation_id": str(conversation_id),
+        "provider_id": str(provider_id),
+        "topic": str(topic or "")[:120],
+        "updated_at": now,
+    }
+    if len(threads) > AGY_THREADS_MAX:
+        ordered = sorted(threads.items(), key=lambda kv: float((kv[1] or {}).get("updated_at") or 0.0))
+        threads = dict(ordered[-AGY_THREADS_MAX:])
+    try:
+        db.set_kv(AGY_THREADS_KV_KEY, threads, sync_scope="shared")
+    except Exception as exc:
+        logger.warning(f"[AGY_THREADS] Failed to save thread mapping: {exc}")
+
+
+def lookup_agy_thread(db: Any, tg_msg_id: Any) -> Optional[Dict[str, Any]]:
+    if not tg_msg_id:
+        return None
+    try:
+        raw = db.get_kv(AGY_THREADS_KV_KEY)
+        if not isinstance(raw, dict):
+            return None
+        entry = raw.get(str(tg_msg_id))
+        if not isinstance(entry, dict) or not entry.get("conversation_id"):
+            return None
+        if (time.time() - float(entry.get("updated_at") or 0.0)) >= AGY_THREADS_TTL_S:
+            return None
+        return dict(entry)
+    except Exception:
+        return None
 
 
 def _join_url(base_url: str, path: str) -> str:
@@ -43,6 +142,8 @@ class AgyAgentClient:
             "url": str(cfg.get("url") or "").strip(),
             "api_token": str(cfg.get("api_token") or "").strip(),
             "model": str(cfg.get("model") or "").strip(),
+            "fallback_model": str(cfg.get("fallback_model") or "claude-sonnet-5-5-medium").strip(),
+            "min_quota_pct": int(cfg.get("min_quota_pct") if cfg.get("min_quota_pct") is not None else 5),
             "timeout_s": int(cfg.get("timeout_s") or 600),
             "workdir": str(cfg.get("workdir") or "").strip(),
         }
@@ -75,6 +176,7 @@ class AgyAgentClient:
                         return {
                             "success": False,
                             "status_code": resp.status,
+                            "quota_exhausted": bool(isinstance(data, dict) and data.get("quota_exhausted")),
                             "error": f"HTTP {resp.status}: {err or raw[:200]}",
                         }
                     if isinstance(data, dict):
@@ -94,6 +196,10 @@ class AgyAgentClient:
 
     async def health(self, base_url: str, api_token: str = "", timeout_s: float = 8.0) -> Dict[str, Any]:
         return await self._request("GET", base_url, "/health", api_token=api_token, timeout_s=timeout_s)
+
+    async def usage(self, base_url: str, api_token: str = "", force: bool = False, timeout_s: float = 20.0) -> Dict[str, Any]:
+        path = "/usage?force=1" if force else "/usage"
+        return await self._request("GET", base_url, path, api_token=api_token, timeout_s=timeout_s)
 
     async def sync_mcp(
         self,
@@ -118,6 +224,9 @@ class AgyAgentClient:
         prompt: str,
         mode: str = "research",
         model: str = "",
+        fallback_model: str = "",
+        min_quota_pct: int = 5,
+        conversation_id: str = "",
         timeout_s: int = 600,
         workdir: str = "",
         origin_site: str = "",
@@ -128,10 +237,15 @@ class AgyAgentClient:
             "prompt": prompt,
             "mode": mode,
             "timeout_s": int(timeout_s or 600),
+            "min_quota_pct": int(min_quota_pct),
             "origin_site": origin_site,
         }
         if model:
             body["model"] = model
+        if fallback_model:
+            body["fallback_model"] = fallback_model
+        if conversation_id:
+            body["conversation_id"] = conversation_id
         if workdir:
             body["workdir"] = workdir
         if job_id:
@@ -204,9 +318,11 @@ def format_agy_report_html(job: Dict[str, Any], meta: Dict[str, Any]) -> str:
     mode = html.escape(str(job.get("mode") or meta.get("mode") or "research"))
     dur = job.get("duration_s")
     dur_txt = f" • {int(dur)} с" if isinstance(dur, (int, float)) else ""
+    model_used = str(job.get("model_used") or "").strip()
+    fb_badge = f" • 🔀 {html.escape(model_used)}" if job.get("used_fallback_model") and model_used else ""
     prompt_preview = html.escape(str(meta.get("prompt") or "")[:260])
 
-    header = f"{icon} <b>{title}</b> (<code>{job_id}</code>, {mode}{dur_txt})"
+    header = f"{icon} <b>{title}</b> (<code>{job_id}</code>, {mode}{dur_txt}{fb_badge})"
     if status == "done":
         body = html.escape(str(job.get("result_text") or "").strip() or "(пустой ответ)")
     elif status == "cancelled":
@@ -217,8 +333,7 @@ def format_agy_report_html(job: Dict[str, Any], meta: Dict[str, Any]) -> str:
         if partial:
             body += "\n\n" + html.escape(partial[:1200])
 
-    # Telegram limit is 4096 chars
-    max_body = 3300
+    max_body = 3200
     if len(body) > max_body:
         body = body[:max_body] + "\n…(ответ сокращён)"
 
@@ -227,6 +342,10 @@ def format_agy_report_html(job: Dict[str, Any], meta: Dict[str, Any]) -> str:
         parts.append(f"<i>Запрос:</i> {prompt_preview}")
     parts.append("")
     parts.append(body)
+    conv_id = str(job.get("conversation_id") or meta.get("conversation_id") or "").strip()
+    if conv_id:
+        parts.append("")
+        parts.append("💬 <i>Ответьте (Reply) на это сообщение, чтобы продолжить в этой ветке агента.</i>")
     return "\n".join(parts).strip()
 
 
@@ -308,6 +427,8 @@ class AgyJobWatcher(PersistentWatcherBase):
         mode: str = "research",
         tg_target: str = "denis",
         timeout_s: int = 600,
+        conversation_id: str = "",
+        reply_to_msg_id: Optional[int] = None,
     ) -> None:
         jobs = self._load_jobs()
         now = time.time()
@@ -318,6 +439,8 @@ class AgyJobWatcher(PersistentWatcherBase):
             "prompt": str(prompt or "")[:500],
             "mode": str(mode or "research"),
             "tg_target": str(tg_target or "denis"),
+            "conversation_id": str(conversation_id or ""),
+            "reply_to_msg_id": reply_to_msg_id,
             "created_at": now,
             "expires_at": now + max(180, int(timeout_s or 600) + 180),
         }
@@ -361,10 +484,16 @@ class AgyJobWatcher(PersistentWatcherBase):
             from .plugins.telegram_bot import TelegramBotPlugin
         except ImportError:
             from plugins.telegram_bot import TelegramBotPlugin
+        if job.get("quota_exhausted"):
+            agy_availability_cache.mark_unavailable(
+                str(meta.get("provider_id") or ""),
+                "Квота agy исчерпана — временный фолбэк на классического Порфирия",
+                retry_after_s=600.0,
+            )
         text_html = format_agy_report_html(job, meta)
         target = str(meta.get("tg_target") or "denis").strip() or "denis"
         try:
-            await TelegramBotPlugin.send_message(
+            res = await TelegramBotPlugin.send_message(
                 db=db,
                 provider=tg_prov,
                 ha_api=self._ha_api,
@@ -372,7 +501,12 @@ class AgyJobWatcher(PersistentWatcherBase):
                 text=text_html,
                 parse_mode="HTML",
                 disable_web_page_preview=True,
+                reply_to_msg_id=meta.get("reply_to_msg_id"),
             )
+            conv_id = str(job.get("conversation_id") or meta.get("conversation_id") or "").strip()
+            msg_id = res.get("message_id") if isinstance(res, dict) else None
+            if msg_id and conv_id:
+                save_agy_thread(db, msg_id, conv_id, str(meta.get("provider_id") or ""), str(meta.get("prompt") or ""))
         except Exception as exc:
             logger.warning(f"[AGY_WATCHER] Failed to send Telegram report for {meta.get('job_id')}: {exc}")
 

@@ -2,6 +2,11 @@
 
 ## Хронология и верификация этапов
 
+### 2026-12-24 — `agy_agent`: полный MCP, квоты, двойной фолбэк и Telegram Reply-ветки (`v1.0.0.66`)
+- `tools/agy_bridge/server.py`: `--mode auto --dangerously-skip-permissions`, выделенный `workspace`, `GET /usage`, `-r <conversation_id>`, двойной фолбэк Gemini → Claude → `429 quota_exhausted`, ночной `agy conversations clean`.
+- `backend/agy_agent_client.py` + `plugin_registry.py` + `storage/scopes.py` + `channels/telegram/gateway.py`: `AgyAvailabilityCache`, `agy_threads` (`shared`), `routing_mode` (`live`/`agy_with_fallback`/`agy_only`), прямое продолжение веток по Reply в Telegram, `GET /api/providers/{id}/usage`.
+- `frontend/src/pages/PluginsPage.jsx`: выбор `routing_mode`, `fallback_model`, `min_quota_pct`, индикатор квот Gemini/Claude.
+
 ### 2026-12-24 — Коннектор `agy_agent` (Antigravity CLI) + `agent_only` MCP (`v1.0.0.65`)
 - Добавлен тип провайдера `agy_agent` (`sync_scope="shared"` по умолчанию) + локальный `agy_active_jobs` в `KV_SCOPE_REGISTRY`.
 - Реализован Windows-мост `tools/agy_bridge/server.py` (порт `8790`, Bearer auth, `/health`, `/mcp/sync` с префиксом `porfiriy_`, `/jobs`).

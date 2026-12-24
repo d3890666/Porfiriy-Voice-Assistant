@@ -74,6 +74,7 @@
 | POST | `/api/providers/{provider_id}/toggle` | `handle_toggle_provider` |
 | POST | `/api/providers/{provider_id}/sync_tools` | `handle_sync_provider_tools` |
 | POST | `/api/providers/{provider_id}/sync_mcp` | `handle_sync_provider_mcp` |
+| GET | `/api/providers/{provider_id}/usage` | `handle_get_provider_usage` |
 | GET | `/api/agent/jobs` | `handle_get_agent_jobs` |
 | POST | `/api/agent/jobs/{job_id}/cancel` | `handle_cancel_agent_job` |
 | GET | `/api/providers/{provider_id}/ma_players` | `handle_provider_ma_players` |

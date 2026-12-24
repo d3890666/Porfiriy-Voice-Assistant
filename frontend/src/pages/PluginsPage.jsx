@@ -17,6 +17,7 @@ export function PluginsPage({ providers, options, initialProviderId, initialTab,
   const [newAgy, setNewAgy] = useState({ id: 'agent.pc_agy', title: 'PC agy Агент', url: 'http://192.168.110.x:8790', api_token: '', model: '', timeout_s: 600, workdir: '', sync_scope: 'shared', prompt_hint: '', mcp_ids: [] });
   const [agentJobs, setAgentJobs] = useState([]);
   const [agentJobsErr, setAgentJobsErr] = useState('');
+  const [agentUsage, setAgentUsage] = useState(null);
 
   // Telegram Hooks
   const [hooksDraft, setHooksDraft] = useState({ tg_video_downloader_enabled: options?.tg_video_downloader_enabled !== false });
@@ -96,6 +97,16 @@ export function PluginsPage({ providers, options, initialProviderId, initialTab,
     }
   };
 
+  const loadAgentUsage = async (pid, force = false) => {
+    try {
+      const qs = force ? '?force=1' : '';
+      const r = await api.get(`api/providers/${encodeURIComponent(pid)}/usage${qs}`);
+      setAgentUsage(r.usage || null);
+    } catch {
+      setAgentUsage(null);
+    }
+  };
+
   const openProvider = (p) => {
     setSelectedProv(p);
     setProvTitle(p.title || p.id);
@@ -103,11 +114,13 @@ export function PluginsPage({ providers, options, initialProviderId, initialTab,
     setMaPlayers([]);
     setAgentJobs([]);
     setAgentJobsErr('');
+    setAgentUsage(null);
     if (p.kind === 'mcp_http' && (p.cached_tools || []).some((t) => t.name === 'get_players')) {
       api.get(`api/providers/${encodeURIComponent(p.id)}/ma_players`).then((r) => setMaPlayers(r.players || [])).catch(() => {});
     }
     if (p.kind === 'agy_agent') {
       loadAgentJobs(p.id);
+      loadAgentUsage(p.id);
     }
   };
 
@@ -198,7 +211,10 @@ export function PluginsPage({ providers, options, initialProviderId, initialTab,
                     <span class={`badge ${p.kind === 'mcp_http' ? 'accent' : (p.kind === 'agy_agent' ? 'ok' : '')}`}>
                       {p.kind === 'agy_agent' ? '🤖 agy_agent' : p.kind}
                     </span>
-                    {p.kind === 'mcp_http' && Boolean(p.config?.agent_only) && (
+                    {p.kind === 'mcp_http' && (p.config?.routing_mode === 'agy_with_fallback') && (
+                      <span class="badge ok">agy + фолбэк</span>
+                    )}
+                    {p.kind === 'mcp_http' && (p.config?.routing_mode === 'agy_only' || (!p.config?.routing_mode && Boolean(p.config?.agent_only))) && (
                       <span class="badge">только agy</span>
                     )}
                     {p.sync_scope === 'shared' && (p.kind === 'mcp_http' || p.kind === 'agy_agent') && (
@@ -443,19 +459,21 @@ export function PluginsPage({ providers, options, initialProviderId, initialTab,
                     <span>▾</span>
                   </summary>
                   <div class="accordion-body">
-                    <div class="field-row">
-                      <div style={{ minWidth: 0, flex: 1 }}>
-                        <div style={{ fontWeight: 600 }}>Только для агента agy (не грузить в Gemini Live)</div>
-                        <div class="field-hint">Позволяет подключать тяжёлые MCP в веб-морде Порфирия, не раздувая контекст голосовой модели.</div>
-                      </div>
-                      <label class="switch">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(parsed.agent_only)}
-                          onChange={(e) => patchCfg({ agent_only: e.currentTarget.checked })}
-                        />
-                        <span class="switch-track" />
-                      </label>
+                    <div class="field">
+                      <label class="field-label">Маршрутизация MCP</label>
+                      <select
+                        class="select"
+                        value={parsed.routing_mode || (parsed.agent_only ? 'agy_only' : 'live')}
+                        onChange={(e) => {
+                          const mode = e.currentTarget.value;
+                          patchCfg({ routing_mode: mode, agent_only: mode === 'agy_only' });
+                        }}
+                      >
+                        <option value="live">live — Всегда Порфирий (Gemini Live)</option>
+                        <option value="agy_with_fallback">agy_with_fallback — Через agy, при лимите/офлайне → Порфирий</option>
+                        <option value="agy_only">agy_only — Только agy (никогда не грузить в Gemini Live)</option>
+                      </select>
+                      <div class="field-hint">В режиме «agy_with_fallback» инструмент не раздувает контекст голосовой модели, но автоматически возвращается в Порфирий, если кончится квота agy или ПК уснёт.</div>
                     </div>
                     <div class="field" style={{ marginTop: 8 }}>
                       <label class="field-label">Область синхронизации кластера (sync_scope)</label>
@@ -506,9 +524,33 @@ export function PluginsPage({ providers, options, initialProviderId, initialTab,
                           <input class="input" value={parsed.model || ''} placeholder="По умолчанию из agy" onInput={(e) => patchCfg({ model: e.currentTarget.value })} />
                         </div>
                         <div class="field">
+                          <label class="field-label">Резервная модель (другой пул)</label>
+                          <input class="input" value={parsed.fallback_model ?? 'claude-sonnet-5-5-medium'} placeholder="claude-sonnet-5-5-medium" onInput={(e) => patchCfg({ fallback_model: e.currentTarget.value })} />
+                        </div>
+                      </div>
+                      <div class="grid-2" style={{ gap: 10 }}>
+                        <div class="field">
                           <label class="field-label">Таймаут (сек)</label>
                           <input class="input" type="number" min="30" max="3600" value={parsed.timeout_s ?? 600} onInput={(e) => patchCfg({ timeout_s: Math.max(30, Number(e.currentTarget.value) || 600) })} />
                         </div>
+                        <div class="field">
+                          <label class="field-label">Порог квоты (%)</label>
+                          <input class="input" type="number" min="0" max="50" value={parsed.min_quota_pct ?? 5} onInput={(e) => patchCfg({ min_quota_pct: Math.max(0, Math.min(50, Number(e.currentTarget.value) || 5)) })} />
+                        </div>
+                      </div>
+                      <div class="card" style={{ padding: 10, marginBottom: 8 }}>
+                        <div class="row" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
+                          <strong>📊 Квоты agy</strong>
+                          <button type="button" class="btn sm" onClick={() => loadAgentUsage(selectedProv.id, true)}>↻</button>
+                        </div>
+                        {agentUsage?.ok ? (
+                          <div class="muted" style={{ fontSize: 12, lineHeight: 1.6 }}>
+                            <div>Gemini: 5ч <strong>{agentUsage.gemini_5h_pct ?? '—'}%</strong> • Неделя <strong>{agentUsage.gemini_weekly_pct ?? '—'}%</strong></div>
+                            <div>Claude/GPT: 5ч <strong>{agentUsage.claude_5h_pct ?? '—'}%</strong> • Неделя <strong>{agentUsage.claude_weekly_pct ?? '—'}%</strong></div>
+                          </div>
+                        ) : (
+                          <div class="muted" style={{ fontSize: 12 }}>Нет данных о квоте (нажмите ↻)</div>
+                        )}
                       </div>
                       <div class="field">
                         <label class="field-label">Рабочая папка на ПК (workdir, опц.)</label>
