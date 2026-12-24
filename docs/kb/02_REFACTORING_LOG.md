@@ -2,6 +2,11 @@
 
 ## Хронология и верификация этапов
 
+### 2026-12-24 — `agy_agent`: модели по сложности, `GET /models`, самоупаковка радаров и кнопки (`v1.0.0.70`)
+- `tools/agy_bridge/server.py`: добавлен `GET /models` (`agy models`, кэш 600с).
+- `backend/agy_agent_client.py` + `plugin_registry.py` + `tg_actions.py` + `api/providers_plugins_routes.py`: `resolve_model_for_complexity`, `extract_agent_suggested_actions`, `agy_watch_prepare`/`select`/`confirm`/`cancel`, `agy_followup`, явный триггер вызова агента для любых задач.
+- `frontend/src/pages/PluginsPage.jsx`: выпадающие списки моделей из `GET /api/providers/{id}/models`.
+
 ### 2026-12-24 — `agy_agent`: Markdown → Telegram HTML, разбивка сообщений, фикс Reply (`v1.0.0.69`)
 - `backend/agy_agent_client.py`: добавлены `markdown_to_telegram_html` и `split_telegram_html_chunks`, отправка всех частей отчёта с привязкой `agy_threads`.
 - `backend/channels/telegram/gateway.py`: удалён лишний `parse_mode="HTML"` при вызове `_send_tg_text` в Reply-ветке.

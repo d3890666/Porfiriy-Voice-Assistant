@@ -254,6 +254,8 @@ class AgyBridgeServer:
         self._update_task: Optional[asyncio.Task] = None
         self._usage_cache: Optional[Dict[str, Any]] = None
         self._usage_fetched_at: float = 0.0
+        self._models_cache: List[Dict[str, str]] = []
+        self._models_fetched_at: float = 0.0
         self._sem = asyncio.Semaphore(MAX_CONCURRENT_JOBS)
         self._jobs: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
         self._procs: Dict[str, asyncio.subprocess.Process] = {}
@@ -303,6 +305,36 @@ class AgyBridgeServer:
 
     def _invalidate_usage_cache(self) -> None:
         self._usage_fetched_at = 0.0
+
+    async def fetch_models(self, *, force: bool = False) -> List[Dict[str, str]]:
+        now = time.time()
+        if not force and self._models_cache and (now - self._models_fetched_at) < 600.0:
+            return self._models_cache
+        res = await self._run_agy_cmd(["models"], timeout_s=20.0)
+        models: List[Dict[str, str]] = []
+        raw = (res.get("stdout") or "").strip()
+        for ln in raw.splitlines():
+            ln = ln.strip()
+            if not ln or ln.lower().startswith("fetching "):
+                continue
+            if "\t" in ln:
+                slug, label = ln.split("\t", 1)
+                slug, label = slug.strip(), label.strip()
+            else:
+                parts = ln.split(None, 1)
+                slug = parts[0].strip()
+                label = parts[1].strip() if len(parts) > 1 else slug
+            if slug and re.match(r"^[a-zA-Z0-9._-]+$", slug):
+                models.append({"id": slug, "label": label or slug})
+        if models:
+            self._models_cache = models
+            self._models_fetched_at = now
+        return self._models_cache
+
+    async def handle_models(self, request: web.Request) -> web.Response:
+        force = str(request.query.get("force") or "").lower() in ("1", "true", "yes")
+        models = await self.fetch_models(force=force)
+        return web.json_response({"ok": bool(models), "models": models})
 
     @web.middleware
     async def auth_middleware(self, request: web.Request, handler):
@@ -710,6 +742,7 @@ class AgyBridgeServer:
         app.on_cleanup.append(self.on_cleanup)
         app.router.add_get("/health", self.handle_health)
         app.router.add_get("/usage", self.handle_usage)
+        app.router.add_get("/models", self.handle_models)
         app.router.add_post("/agy/update", self.handle_agy_update)
         app.router.add_post("/mcp/sync", self.handle_mcp_sync)
         app.router.add_post("/jobs", self.handle_create_job)

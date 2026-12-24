@@ -133,16 +133,61 @@ def _auth_headers(api_token: str = "") -> Dict[str, str]:
     return headers
 
 
+def resolve_model_for_complexity(
+    cfg: Dict[str, Any],
+    complexity: str = "",
+    model_override: str = "",
+) -> tuple[str, str]:
+    """Returns (model_id, tier_label) for an `agy_agent` task."""
+    ovr = (model_override or "").strip()
+    if ovr:
+        return ovr, "override"
+    comp = (complexity or "").strip().lower()
+    if comp == "fast":
+        return str(cfg.get("model_fast") or "gemini-4-hydrogen-medium").strip(), "fast"
+    if comp == "balanced":
+        return str(cfg.get("model_balanced") or "gemini-4-neon-medium").strip(), "balanced"
+    if comp == "deep":
+        return str(cfg.get("model_deep") or cfg.get("model") or "gemini-pro-orchestrator-neon").strip(), "deep"
+    return str(cfg.get("model_deep") or cfg.get("model") or "gemini-pro-orchestrator-neon").strip(), "deep"
+
+
+def extract_agent_suggested_actions(raw_text: str) -> tuple[str, List[Dict[str, str]]]:
+    """Extracts optional trailing `<!-- ACTIONS: [...] -->` marker from agent output."""
+    txt = str(raw_text or "")
+    actions: List[Dict[str, str]] = []
+    m = re.search(r"<!--\s*ACTIONS:\s*(\[.*?\])\s*-->", txt, flags=re.DOTALL | re.IGNORECASE)
+    if m:
+        import json as _json
+        try:
+            parsed = _json.loads(m.group(1))
+            if isinstance(parsed, list):
+                for item in parsed[:2]:
+                    if isinstance(item, dict) and item.get("label") and item.get("prompt"):
+                        actions.append({
+                            "label": str(item["label"]).strip()[:36],
+                            "prompt": str(item["prompt"]).strip()[:600],
+                        })
+        except Exception:
+            pass
+        txt = (txt[:m.start()] + txt[m.end():]).strip()
+    return txt, actions
+
+
 class AgyAgentClient:
     """Async HTTP client talking to `PorfiriyAgyBridge` on the Windows PC (LAN / WireGuard)."""
 
     @staticmethod
     def _cfg_from_provider(provider: Dict[str, Any]) -> Dict[str, Any]:
         cfg = (provider or {}).get("config") or {}
+        base_deep = str(cfg.get("model_deep") or cfg.get("model") or "gemini-pro-orchestrator-neon").strip()
         return {
             "url": str(cfg.get("url") or "").strip(),
             "api_token": str(cfg.get("api_token") or "").strip(),
-            "model": str(cfg.get("model") or "").strip(),
+            "model": base_deep,
+            "model_fast": str(cfg.get("model_fast") or "gemini-4-hydrogen-medium").strip(),
+            "model_balanced": str(cfg.get("model_balanced") or "gemini-4-neon-medium").strip(),
+            "model_deep": base_deep,
             "fallback_model": str(cfg.get("fallback_model") or "claude-sonnet-5-5-medium").strip(),
             "min_quota_pct": int(cfg.get("min_quota_pct") if cfg.get("min_quota_pct") is not None else 5),
             "timeout_s": int(cfg.get("timeout_s") or 600),
@@ -200,6 +245,10 @@ class AgyAgentClient:
 
     async def usage(self, base_url: str, api_token: str = "", force: bool = False, timeout_s: float = 20.0) -> Dict[str, Any]:
         path = "/usage?force=1" if force else "/usage"
+        return await self._request("GET", base_url, path, api_token=api_token, timeout_s=timeout_s)
+
+    async def models(self, base_url: str, api_token: str = "", force: bool = False, timeout_s: float = 20.0) -> Dict[str, Any]:
+        path = "/models?force=1" if force else "/models"
         return await self._request("GET", base_url, path, api_token=api_token, timeout_s=timeout_s)
 
     async def sync_mcp(
@@ -448,7 +497,8 @@ def format_agy_report_html(job: Dict[str, Any], meta: Dict[str, Any]) -> str:
 
     header = f"{icon} <b>{title}</b> (<code>{job_id}</code>, {mode}{dur_txt}{fb_badge})"
     if status == "done":
-        body = markdown_to_telegram_html(str(job.get("result_text") or "").strip()) or "(пустой ответ)"
+        clean_md, _ = extract_agent_suggested_actions(str(job.get("result_text") or "").strip())
+        body = markdown_to_telegram_html(clean_md) or "(пустой ответ)"
     elif status == "cancelled":
         body = "Задача была отменена."
     else:
@@ -614,8 +664,61 @@ class AgyJobWatcher(PersistentWatcherBase):
         chunks = split_telegram_html_chunks(text_html, max_len=3800)
         target = str(meta.get("tg_target") or "denis").strip() or "denis"
         conv_id = str(job.get("conversation_id") or meta.get("conversation_id") or "").strip()
+        prov_id = str(meta.get("provider_id") or "")
+        status = str(job.get("status") or "done").lower()
+        reply_markup = None
+        if status == "done":
+            try:
+                try:
+                    from .tg_actions import action_manager
+                except ImportError:
+                    from tg_actions import action_manager
+                clean_md, extra_actions = extract_agent_suggested_actions(str(job.get("result_text") or ""))
+                rows = [[
+                    {
+                        "text": "🔔 В отслеживание",
+                        "action_type": "agy_watch_prepare",
+                        "payload": {
+                            "conversation_id": conv_id,
+                            "provider_id": prov_id,
+                            "prompt": str(meta.get("prompt") or "")[:500],
+                            "summary": clean_md[:1500],
+                            "one_shot": False,
+                        },
+                    },
+                    {
+                        "text": "📌 В память",
+                        "action_type": "save_memory",
+                        "payload": {
+                            "title": str(meta.get("prompt") or "Отчёт агента")[:100],
+                            "content": clean_md[:1200],
+                        },
+                    },
+                ]]
+                if extra_actions and conv_id:
+                    rows.append([
+                        {
+                            "text": act["label"],
+                            "action_type": "agy_followup",
+                            "payload": {
+                                "conversation_id": conv_id,
+                                "provider_id": prov_id,
+                                "prompt": act["prompt"],
+                            },
+                        }
+                        for act in extra_actions[:2]
+                    ])
+                reply_markup = action_manager.build_keyboard(
+                    rows,
+                    owner_user_id="denis" if target in ("denis", "") else "family",
+                    chat_id=target,
+                    db=db,
+                )
+            except Exception as kb_ex:
+                logger.warning(f"[AGY_WATCHER] Failed to build action keyboard: {kb_ex}")
         try:
             for idx, chunk in enumerate(chunks):
+                is_last = idx == len(chunks) - 1
                 res = await TelegramBotPlugin.send_message(
                     db=db,
                     provider=tg_prov,
@@ -624,11 +727,12 @@ class AgyJobWatcher(PersistentWatcherBase):
                     text=chunk,
                     parse_mode="HTML",
                     disable_web_page_preview=True,
+                    reply_markup=reply_markup if is_last else None,
                     reply_to_msg_id=meta.get("reply_to_msg_id") if idx == 0 else None,
                 )
                 msg_id = res.get("message_id") if isinstance(res, dict) else None
                 if msg_id and conv_id:
-                    save_agy_thread(db, msg_id, conv_id, str(meta.get("provider_id") or ""), str(meta.get("prompt") or ""))
+                    save_agy_thread(db, msg_id, conv_id, prov_id, str(meta.get("prompt") or ""))
         except Exception as exc:
             logger.warning(f"[AGY_WATCHER] Failed to send Telegram report for {meta.get('job_id')}: {exc}")
 

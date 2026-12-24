@@ -453,6 +453,17 @@ class ProvidersAndPluginsRoutesMixin:
             agy_availability_cache.mark_unavailable(pid, str(res.get("error") or ""), retry_after_s=120.0)
         return web.json_response(res, status=200 if res.get("success") else 502)
 
+    async def handle_get_provider_models(self, request):
+        pid = request.match_info.get("provider_id", "").strip()
+        prov = get_db().get_provider(pid, mask_secrets=False)
+        if not prov or prov.get("kind") != "agy_agent":
+            return web.json_response({"success": False, "error": "Провайдер agy_agent не найден"}, status=404)
+        force = str(request.query.get("force") or "").lower() in ("1", "true", "yes")
+        from agy_agent_client import AgyAgentClient, agy_agent_client_singleton
+        cfg = AgyAgentClient._cfg_from_provider(prov)
+        res = await agy_agent_client_singleton.models(cfg["url"], api_token=cfg["api_token"], force=force)
+        return web.json_response(res, status=200 if res.get("success") else 502)
+
     async def handle_sync_provider_mcp(self, request):
         pid = request.match_info.get("provider_id", "").strip()
         prov = get_db().get_provider(pid, mask_secrets=False)

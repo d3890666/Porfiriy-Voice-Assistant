@@ -32,6 +32,11 @@ class TelegramActionManager:
         self.register_handler("extract_recipe", self._handle_extract_recipe)
         self.register_handler("wizard_toggle", self._handle_wizard_toggle)
         self.register_handler("wizard_run", self._handle_wizard_run)
+        self.register_handler("agy_watch_prepare", self._handle_agy_watch_prepare)
+        self.register_handler("agy_watch_select", self._handle_agy_watch_select)
+        self.register_handler("agy_watch_confirm", self._handle_agy_watch_confirm)
+        self.register_handler("agy_watch_cancel", self._handle_agy_watch_cancel)
+        self.register_handler("agy_followup", self._handle_agy_followup)
 
     def register_handler(self, action_type: str, handler: ActionHandler) -> None:
         key = (action_type or "").strip()
@@ -376,6 +381,223 @@ class TelegramActionManager:
                 await sess.post(url, json=payload, timeout=aiohttp.ClientTimeout(total=10))
         except Exception:
             pass
+
+    async def _handle_agy_watch_cancel(self, payload: Dict[str, Any], ctx: Dict[str, Any]) -> str:
+        return "Отслеживание отменено."
+
+    async def _handle_agy_followup(self, payload: Dict[str, Any], ctx: Dict[str, Any]) -> str:
+        try:
+            from .agy_agent_client import AgyAgentClient, agy_agent_client_singleton, agy_job_watcher_singleton, resolve_default_agy_provider
+        except ImportError:
+            from agy_agent_client import AgyAgentClient, agy_agent_client_singleton, agy_job_watcher_singleton, resolve_default_agy_provider
+        db = ctx.get("db") or db_singleton
+        chat_id = str(ctx.get("chat_id") or "denis")
+        prov = resolve_default_agy_provider(db, str(payload.get("provider_id") or ""))
+        if not prov:
+            return "Активный агент agy не найден."
+        cfg = AgyAgentClient._cfg_from_provider(prov)
+        prompt = str(payload.get("prompt") or "").strip()
+        conv_id = str(payload.get("conversation_id") or "").strip()
+        if not prompt:
+            return "Пустая задача для продолжения."
+        sub = await agy_agent_client_singleton.submit_job(
+            cfg["url"],
+            prompt=prompt,
+            mode="research",
+            model=cfg["model_balanced"],
+            fallback_model=cfg["fallback_model"],
+            min_quota_pct=cfg["min_quota_pct"],
+            conversation_id=conv_id,
+            timeout_s=cfg["timeout_s"],
+            workdir=cfg["workdir"],
+            api_token=cfg["api_token"],
+        )
+        if not sub.get("success") or not sub.get("job_id"):
+            return f"Не удалось запустить агента: {sub.get('error')}"
+        jid = str(sub["job_id"])
+        agy_job_watcher_singleton.register_job(
+            jid,
+            provider_id=prov["id"],
+            provider_title=str(prov.get("title") or prov["id"]),
+            prompt=prompt,
+            mode="research",
+            tg_target=chat_id,
+            timeout_s=cfg["timeout_s"],
+            conversation_id=conv_id,
+            reply_to_msg_id=ctx.get("message_id"),
+        )
+        return f"🤖 Продолжаю ветку агента ({jid})…"
+
+    async def _handle_agy_watch_prepare(self, payload: Dict[str, Any], ctx: Dict[str, Any]) -> str:
+        """Asks agy (fast model, same conversation) to self-package 1-3 concrete tracking candidates."""
+        import asyncio as _asyncio
+        import json as _json
+        import re as _re
+        try:
+            from .agy_agent_client import AgyAgentClient, agy_agent_client_singleton, resolve_default_agy_provider
+        except ImportError:
+            from agy_agent_client import AgyAgentClient, agy_agent_client_singleton, resolve_default_agy_provider
+        db = ctx.get("db") or db_singleton
+        bot_token = str(ctx.get("bot_token") or "")
+        chat_id = str(ctx.get("chat_id") or "")
+        msg_id = ctx.get("message_id")
+        prov = resolve_default_agy_provider(db, str(payload.get("provider_id") or ""))
+        if not prov:
+            return "Активный агент agy не найден."
+        cfg = AgyAgentClient._cfg_from_provider(prov)
+        conv_id = str(payload.get("conversation_id") or "").strip()
+        pack_prompt = (
+            "Упакуй свои находки из этой беседы в 1-3 КОНКРЕТНЫХ варианта для быстрого ежедневного отслеживания цены. "
+            "НЕ вызывай никакие инструменты/MCP, используй только уже найденные данные. "
+            "Верни СТРОГО валидный JSON-массив (без markdown-обёртки и пояснений): "
+            '[{"title":"Короткое название (даты/отель/товар)","baseline_price":"например ~209 055 ₽",'
+            '"category":"travel|shop|realty|custom","recommended_engine":"porfiriy_econom|agy_fast",'
+            '"self_prompt":"Короткая точная инструкция для тебя самого (ID отеля/товара, даты, рейсы, ссылка, макс. 1-3 вызова MCP)"}]'
+        )
+        sub = await agy_agent_client_singleton.submit_job(
+            cfg["url"],
+            prompt=pack_prompt,
+            mode="research",
+            model=cfg["model_fast"],
+            fallback_model=cfg["fallback_model"],
+            min_quota_pct=cfg["min_quota_pct"],
+            conversation_id=conv_id,
+            timeout_s=90,
+            workdir=cfg["workdir"],
+            api_token=cfg["api_token"],
+        )
+        if not sub.get("success") or not sub.get("job_id"):
+            return f"Не удалось упаковать варианты: {sub.get('error')}"
+        jid = str(sub["job_id"])
+        job_res: Dict[str, Any] = {}
+        for _ in range(30):
+            await _asyncio.sleep(2.5)
+            r = await agy_agent_client_singleton.get_job(cfg["url"], jid, api_token=cfg["api_token"], timeout_s=8.0)
+            j = r.get("job") if isinstance(r.get("job"), dict) else {}
+            if j.get("status") in ("done", "error", "cancelled"):
+                job_res = j
+                break
+        if job_res.get("status") != "done":
+            return f"Упаковка не завершилась ({job_res.get('error') or 'таймаут'})."
+        raw_out = str(job_res.get("result_text") or "").strip()
+        m_arr = _re.search(r"\[.*\]", raw_out, flags=_re.DOTALL)
+        candidates: List[Dict[str, Any]] = []
+        if m_arr:
+            try:
+                parsed = _json.loads(m_arr.group(0))
+                if isinstance(parsed, list):
+                    candidates = [c for c in parsed[:3] if isinstance(c, dict) and c.get("title")]
+            except Exception:
+                candidates = []
+        if not candidates:
+            return "Агент не смог выделить конкретные варианты для отслеживания."
+
+        lines = ["🔔 <b>Выберите конкретный вариант для отслеживания:</b>", ""]
+        kb_rows: List[List[Dict[str, Any]]] = []
+        owner = str((ctx.get("item") or {}).get("owner_user_id") or "denis")
+        for idx, c in enumerate(candidates, 1):
+            t = str(c.get("title") or "").strip()
+            bp = str(c.get("baseline_price") or "").strip()
+            lines.append(f"{idx}. <b>{t}</b>" + (f" — {bp}" if bp else ""))
+            kb_rows.append([{
+                "text": f"{idx}️⃣ {t[:42]}",
+                "action_type": "agy_watch_select",
+                "payload": {
+                    "provider_id": prov["id"],
+                    "title": t[:80],
+                    "baseline_price": bp[:60],
+                    "category": str(c.get("category") or "travel"),
+                    "recommended_engine": str(c.get("recommended_engine") or "agy_fast"),
+                    "self_prompt": str(c.get("self_prompt") or t)[:900],
+                },
+            }])
+        kb_rows.append([{"text": "❌ Отмена", "action_type": "agy_watch_cancel", "payload": {}}])
+        kb = self.build_keyboard(kb_rows, owner_user_id=owner, chat_id=chat_id, db=db)
+        if bot_token and chat_id:
+            url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
+            async with aiohttp.ClientSession() as sess:
+                await sess.post(url, json={
+                    "chat_id": chat_id,
+                    "text": "\n".join(lines),
+                    "parse_mode": "HTML",
+                    "reply_markup": kb,
+                    "reply_to_message_id": int(msg_id) if msg_id else None,
+                }, timeout=aiohttp.ClientTimeout(total=10))
+        return ""
+
+    async def _handle_agy_watch_select(self, payload: Dict[str, Any], ctx: Dict[str, Any]) -> str:
+        db = ctx.get("db") or db_singleton
+        bot_token = str(ctx.get("bot_token") or "")
+        chat_id = str(ctx.get("chat_id") or "")
+        msg_id = ctx.get("message_id")
+        owner = str((ctx.get("item") or {}).get("owner_user_id") or "denis")
+        title = str(payload.get("title") or "Объект")
+        bp = str(payload.get("baseline_price") or "не указана")
+        sp = str(payload.get("self_prompt") or "")
+        txt = (
+            f"🔔 <b>Подтвердите отслеживание:</b>\n"
+            f"• <b>Что:</b> {title}\n"
+            f"• <b>Базовая цена:</b> {bp}\n"
+            f"• <b>Инструкция проверки:</b> <i>{sp[:400]}</i>\n\n"
+            f"Выберите режим:"
+        )
+        kb = self.build_keyboard([
+            [{"text": "✅ Эконом: Порфирий (0% agy, 2×/день)", "action_type": "agy_watch_confirm", "payload": {**payload, "engine": "porfiriy_econom"}}],
+            [{"text": "⚡ Быстрый agy (Hydrogen, 1×/день)", "action_type": "agy_watch_confirm", "payload": {**payload, "engine": "agy_fast"}}],
+            [{"text": "❌ Отмена", "action_type": "agy_watch_cancel", "payload": {}}],
+        ], owner_user_id=owner, chat_id=chat_id, db=db)
+        if bot_token and chat_id:
+            url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
+            async with aiohttp.ClientSession() as sess:
+                await sess.post(url, json={
+                    "chat_id": chat_id,
+                    "text": txt,
+                    "parse_mode": "HTML",
+                    "reply_markup": kb,
+                    "reply_to_message_id": int(msg_id) if msg_id else None,
+                }, timeout=aiohttp.ClientTimeout(total=10))
+        return ""
+
+    async def _handle_agy_watch_confirm(self, payload: Dict[str, Any], ctx: Dict[str, Any]) -> str:
+        try:
+            from .scheduler import scheduler_singleton
+        except ImportError:
+            from scheduler import scheduler_singleton
+        title = str(payload.get("title") or "Объект").strip()
+        bp = str(payload.get("baseline_price") or "").strip()
+        cat = str(payload.get("category") or "travel").strip().lower()
+        sp = str(payload.get("self_prompt") or title).strip()
+        engine = str(payload.get("engine") or "agy_fast").strip().lower()
+        owner = str((ctx.get("item") or {}).get("owner_user_id") or "denis").strip() or "denis"
+        notify_ch = f"tg_{owner}" if owner != "family" else "tg_family"
+        if engine == "porfiriy_econom":
+            tool_map = {"travel": "travel_search", "realty": "realty_search", "shop": "shop_search"}
+            allowed = [tool_map.get(cat, "travel_search")]
+            every_min = 720
+            prompt = (
+                f"Проверь актуальную цену: {sp}. Базовая цена: {bp or 'неизвестна'}. "
+                f"Уведоми в Telegram ТОЛЬКО если цена заметно снизилась или появился более выгодный вариант."
+            )
+            label = "Порфирий (эконом, 2×/день)"
+        else:
+            allowed = ["agent_run_task"]
+            every_min = 1440
+            prompt = (
+                f"Вызови `agent_run_task` с mode='research', complexity='fast' и prompt: "
+                f"\"Быстрая проверка цены (максимум 1-3 вызова MCP, чистая сессия). {sp}. "
+                f"Базовая цена: {bp or 'неизвестна'}. Если цена НЕ снизилась существенно — кратко напиши 'без изменений'.\""
+            )
+            label = "Быстрый agy (Hydrogen, 1×/день)"
+        await scheduler_singleton.create_job(
+            title=f"Радар: {title[:60]}",
+            trigger={"type": "interval", "every_minutes": every_min, "jitter_minutes": 30},
+            action={"type": "ai_prompt", "prompt": prompt, "allowed_tools": allowed},
+            owner_user_id=owner,
+            notify_channel=notify_ch,
+            quiet_hours="23:00-08:00",
+            one_shot=False,
+        )
+        return f"Радар создан: «{title[:60]}» • {label}."
 
 
 action_manager = TelegramActionManager()

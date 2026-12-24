@@ -1,5 +1,12 @@
 # Журнал изменений (Changelog)
 
+## 1.0.0.70
+- **`agy_agent`: выбор моделей по сложности (`fast`/`balanced`/`deep`) из живого списка `agy models`, самоупаковка отслеживания и умные кнопки в Telegram**:
+  - `PorfiriyAgyBridge`: добавлен эндпоинт `GET /models` (живой список из `agy models`, кэш 600с).
+  - Бэкенд: `complexity` (`fast` / `balanced` / `deep`) + `model_override` + `require_approval` в `agent_run_task`, явный триггер «вызови агента / попроси агента» для любых задач, `GET /api/providers/{id}/models`.
+  - Персистентные кнопки под успешными отчётами `agy`: `🔔 В отслеживание` (сам `agy` в той же ветке на быстрой модели упаковывает находки в 1–3 конкретных варианта с точным `self_prompt`, затем выбор варианта и режима `Порфирий эконом 2×/день` / `Быстрый agy Hydrogen 1×/день`), `📌 В память`, плюс до 2 контекстных кнопок продолжения `agy_followup` из `<!-- ACTIONS: [...] -->`.
+  - Web UI (`PluginsPage.jsx`): выпадающие списки моделей (`model_fast`, `model_balanced`, `model_deep`, `fallback_model`) из `GET /api/providers/{id}/models`.
+
 ## 1.0.0.69
 - **`agy_agent`: красивый рендер Markdown → Telegram HTML, авто-разбивка длинных отчётов и фикс Reply**:
   - `backend/agy_agent_client.py`: конвертер `markdown_to_telegram_html` (заголовки, жирный/курсив, `code`/`pre`, кликабельные ссылки, цитаты, преобразование Markdown-таблиц в мобильные списки) + `split_telegram_html_chunks` без потери конца отчёта.

@@ -198,6 +198,19 @@ class PluginRegistry:
                                     "enum": ["research", "plan", "code"],
                                     "description": "research — чтение/поиск/MCP; plan — только план без правок; code — правки файлов/команды (требует апрув в Telegram).",
                                 },
+                                "complexity": {
+                                    "type": "string",
+                                    "enum": ["fast", "balanced", "deep"],
+                                    "description": "Сложность задачи: fast — точечная проверка 1 отеля/цены/быстрый ответ; balanced — обычный поиск и сравнение; deep — сложный подбор с перебором дат/рейсов, код или глубокий анализ.",
+                                },
+                                "model_override": {
+                                    "type": "string",
+                                    "description": "Опционально: точный ID модели agy вместо выбранного по complexity.",
+                                },
+                                "require_approval": {
+                                    "type": "boolean",
+                                    "description": "Опционально: запросить кнопку подтверждения в Telegram перед запуском.",
+                                },
                                 "timeout_s": {
                                     "type": "integer",
                                     "description": "Опциональный таймаут выполнения в секундах (по умолчанию из настроек агента).",
@@ -343,7 +356,8 @@ class PluginRegistry:
                     pass
                 base_agy = (
                     f"### AUTONOMOUS AGENT ({title}, `agent_run_task` / `agent_get_status`)\n"
-                    "- For heavy multi-step research, cross-MCP tasks, code/file edits, or long reports, call `agent_run_task(prompt, mode='research'|'plan'|'code')`.\n"
+                    "- Whenever the user explicitly says 'вызови агента', 'попроси агента', 'передай агенту', 'агент сделай...' (for ANY task — MCP or general), ALWAYS call `agent_run_task` with the appropriate `complexity` ('fast' | 'balanced' | 'deep').\n"
+                    "- For heavy multi-step research, cross-MCP tasks, code/file edits, or long reports, call `agent_run_task(prompt, mode='research'|'plan'|'code', complexity=...)`.\n"
                     "- For quotas, limits, bridge health, version, attached MCPs, or active/recent jobs, call `agent_get_status()`.\n"
                     "- `mode='code'` automatically asks for Telegram approval before running.\n"
                     f"- {active_jobs_line}"
@@ -951,10 +965,19 @@ class PluginRegistry:
                     mode = str(clean_args.get("mode") or "research").strip().lower()
                     if mode not in ("research", "plan", "code"):
                         mode = "research"
+                    complexity = str(clean_args.get("complexity") or "").strip().lower()
+                    model_override = str(clean_args.get("model_override") or "").strip()
+                    req_approval = bool(clean_args.get("require_approval")) or (mode == "code")
                     t_out = int(clean_args.get("timeout_s") or cfg["timeout_s"] or 600)
                     conv_id = str(clean_args.get("conversation_id") or "").strip()
                     opts = ctx_dict.get("options") or {}
                     origin_site = str(opts.get("cluster_site_id") or "").strip()
+
+                    try:
+                        from .agy_agent_client import resolve_model_for_complexity
+                    except ImportError:
+                        from agy_agent_client import resolve_model_for_complexity
+                    chosen_model, tier_label = resolve_model_for_complexity(cfg, complexity, model_override)
 
                     async def _do_submit() -> Dict[str, Any]:
                         try:
@@ -965,7 +988,7 @@ class PluginRegistry:
                             cfg["url"],
                             prompt=task_prompt,
                             mode=mode,
-                            model=cfg["model"],
+                            model=chosen_model,
                             fallback_model=cfg.get("fallback_model", "claude-sonnet-5-5-medium"),
                             min_quota_pct=int(cfg.get("min_quota_pct", 5)),
                             conversation_id=conv_id,
@@ -989,7 +1012,7 @@ class PluginRegistry:
                             }
                         agy_availability_cache.mark_available(pid)
                         jid = str(sub.get("job_id") or "").strip()
-                        model_used = str(sub.get("model_used") or cfg.get("model") or "agy").strip()
+                        model_used = str(sub.get("model_used") or chosen_model).strip()
                         if jid:
                             agy_job_watcher_singleton.register_job(
                                 jid,
@@ -1015,7 +1038,7 @@ class PluginRegistry:
                                         provider=tg_prov,
                                         ha_api=ctx_dict.get("ha_api"),
                                         target=tg_target,
-                                        text=f"🚀 Агент agy запущен (<code>{jid}</code> • {model_used})",
+                                        text=f"🚀 Агент agy запущен (<code>{jid}</code> • {tier_label} / {model_used})",
                                         parse_mode="HTML",
                                         disable_web_page_preview=True,
                                     )
@@ -1026,6 +1049,7 @@ class PluginRegistry:
                             "status": "ok",
                             "job_id": jid,
                             "mode": mode,
+                            "complexity": tier_label,
                             "model_used": model_used,
                             "job_status": sub.get("status", "queued"),
                             "instruction": "Кратко сообщи пользователю, что задача передана агенту и готовый отчёт придёт в Telegram.",
@@ -1034,7 +1058,7 @@ class PluginRegistry:
                             out_res["card_sent_in_same_chat"] = True
                         return out_res
 
-                    if mode == "code":
+                    if req_approval:
                         try:
                             from .tg_approvals import approval_manager
                         except ImportError:

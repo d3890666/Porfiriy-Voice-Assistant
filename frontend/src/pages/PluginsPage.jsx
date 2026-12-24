@@ -18,6 +18,7 @@ export function PluginsPage({ providers, options, initialProviderId, initialTab,
   const [agentJobs, setAgentJobs] = useState([]);
   const [agentJobsErr, setAgentJobsErr] = useState('');
   const [agentUsage, setAgentUsage] = useState(null);
+  const [agentModels, setAgentModels] = useState([]);
 
   // Telegram Hooks
   const [hooksDraft, setHooksDraft] = useState({ tg_video_downloader_enabled: options?.tg_video_downloader_enabled !== false });
@@ -107,6 +108,14 @@ export function PluginsPage({ providers, options, initialProviderId, initialTab,
     }
   };
 
+  const loadAgentModels = async (pid, force = false) => {
+    try {
+      const qs = force ? '?force=1' : '';
+      const r = await api.get(`api/providers/${encodeURIComponent(pid)}/models${qs}`);
+      if (Array.isArray(r.models)) setAgentModels(r.models);
+    } catch {}
+  };
+
   const openProvider = (p) => {
     setSelectedProv(p);
     setProvTitle(p.title || p.id);
@@ -115,12 +124,14 @@ export function PluginsPage({ providers, options, initialProviderId, initialTab,
     setAgentJobs([]);
     setAgentJobsErr('');
     setAgentUsage(null);
+    setAgentModels([]);
     if (p.kind === 'mcp_http' && (p.cached_tools || []).some((t) => t.name === 'get_players')) {
       api.get(`api/providers/${encodeURIComponent(p.id)}/ma_players`).then((r) => setMaPlayers(r.players || [])).catch(() => {});
     }
     if (p.kind === 'agy_agent') {
       loadAgentJobs(p.id);
       loadAgentUsage(p.id);
+      loadAgentModels(p.id);
     }
   };
 
@@ -518,16 +529,47 @@ export function PluginsPage({ providers, options, initialProviderId, initialTab,
                         <label class="field-label">Bearer-токен (api_token)</label>
                         <input class="input" type="password" value={parsed.api_token || ''} placeholder="Вставьте токен из config.json моста" onInput={(e) => patchCfg({ api_token: e.currentTarget.value })} />
                       </div>
-                      <div class="grid-2" style={{ gap: 10 }}>
-                        <div class="field">
-                          <label class="field-label">Модель (опц.)</label>
-                          <input class="input" value={parsed.model || ''} placeholder="По умолчанию из agy" onInput={(e) => patchCfg({ model: e.currentTarget.value })} />
-                        </div>
-                        <div class="field">
-                          <label class="field-label">Резервная модель (другой пул)</label>
-                          <input class="input" value={parsed.fallback_model ?? 'claude-sonnet-5-5-medium'} placeholder="claude-sonnet-5-5-medium" onInput={(e) => patchCfg({ fallback_model: e.currentTarget.value })} />
-                        </div>
-                      </div>
+                      {(() => {
+                        const renderModelSelect = (label, key, fallbackVal) => {
+                          const curVal = parsed[key] || (key === 'model_deep' ? (parsed.model || fallbackVal) : fallbackVal);
+                          const opts = agentModels.length > 0 ? agentModels : [{ id: curVal, label: curVal }];
+                          const hasCur = opts.some((m) => m.id === curVal);
+                          return (
+                            <div class="field">
+                              <label class="field-label">{label}</label>
+                              <select
+                                class="select"
+                                value={curVal}
+                                onChange={(e) => {
+                                  const v = e.currentTarget.value;
+                                  patchCfg(key === 'model_deep' ? { model_deep: v, model: v } : { [key]: v });
+                                }}
+                              >
+                                {!hasCur && curVal && <option value={curVal}>{curVal}</option>}
+                                {opts.map((m) => (
+                                  <option key={m.id} value={m.id}>{m.label || m.id}</option>
+                                ))}
+                              </select>
+                            </div>
+                          );
+                        };
+                        return (
+                          <>
+                            <div class="row" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
+                              <strong>🎯 Модели по сложности</strong>
+                              <button type="button" class="btn sm" onClick={() => loadAgentModels(selectedProv.id, true)}>↻ Список</button>
+                            </div>
+                            <div class="grid-2" style={{ gap: 10 }}>
+                              {renderModelSelect('⚡ Быстрая (fast)', 'model_fast', 'gemini-4-hydrogen-medium')}
+                              {renderModelSelect('⚖️ Средняя (balanced)', 'model_balanced', 'gemini-4-neon-medium')}
+                            </div>
+                            <div class="grid-2" style={{ gap: 10 }}>
+                              {renderModelSelect('🧠 Глубокая (deep)', 'model_deep', 'gemini-pro-orchestrator-neon')}
+                              {renderModelSelect('🔀 Резервная (другой пул)', 'fallback_model', 'claude-sonnet-5-5-medium')}
+                            </div>
+                          </>
+                        );
+                      })()}
                       <div class="grid-2" style={{ gap: 10 }}>
                         <div class="field">
                           <label class="field-label">Таймаут (сек)</label>

@@ -2,7 +2,7 @@
  "modules": [
   {
    "path": "backend/agy_agent_client.py",
-   "lines": 688,
+   "lines": 792,
    "doc": "Client & restart-surviving job watcher for Antigravity CLI (`agy`) Bridge (`agy_agent`).",
    "classes": [
     {
@@ -18,12 +18,13 @@
     },
     {
      "name": "AgyAgentClient",
-     "line": 136,
+     "line": 177,
      "methods": [
       "_cfg_from_provider",
       "_request",
       "health",
       "usage",
+      "models",
       "sync_mcp",
       "submit_job",
       "get_job",
@@ -33,7 +34,7 @@
     },
     {
      "name": "AgyJobWatcher",
-     "line": 516,
+     "line": 566,
      "methods": [
       "__init__",
       "_load_jobs",
@@ -67,32 +68,40 @@
      "line": 128
     },
     {
+     "name": "resolve_model_for_complexity",
+     "line": 136
+    },
+    {
+     "name": "extract_agent_suggested_actions",
+     "line": 155
+    },
+    {
      "name": "build_managed_mcps_for_agent",
-     "line": 273
+     "line": 322
     },
     {
      "name": "markdown_to_telegram_html",
-     "line": 313
+     "line": 362
     },
     {
      "name": "split_telegram_html_chunks",
-     "line": 412
+     "line": 461
     },
     {
      "name": "format_agy_report_html",
-     "line": 436
+     "line": 485
     },
     {
      "name": "resolve_default_agy_provider",
-     "line": 472
+     "line": 522
     },
     {
      "name": "sync_agent_mcps_for_provider",
-     "line": 484
+     "line": 534
     },
     {
      "name": "sync_linked_agents_for_mcp",
-     "line": 498
+     "line": 548
     }
    ]
   },
@@ -233,7 +242,7 @@
   },
   {
    "path": "backend/api/providers_plugins_routes.py",
-   "lines": 509,
+   "lines": 520,
    "doc": "Builtin Plugins, External MCP Servers, OAuth/QR Flows, BigModelPool & WebSearch Testing, and Tool Audit Routes.",
    "classes": [
     {
@@ -266,6 +275,7 @@
       "handle_test_web_search",
       "handle_test_provider",
       "handle_get_provider_usage",
+      "handle_get_provider_models",
       "handle_sync_provider_mcp",
       "handle_get_agent_jobs",
       "handle_cancel_agent_job"
@@ -1442,7 +1452,7 @@
   },
   {
    "path": "backend/plugin_registry.py",
-   "lines": 1119,
+   "lines": 1143,
    "doc": "",
    "classes": [
     {
@@ -2563,7 +2573,7 @@
   },
   {
    "path": "backend/tg_actions.py",
-   "lines": 381,
+   "lines": 603,
    "doc": "",
    "classes": [
     {
@@ -2582,7 +2592,12 @@
       "_handle_remind_later",
       "handle_callback",
       "_answer_cb",
-      "_send_reply"
+      "_send_reply",
+      "_handle_agy_watch_cancel",
+      "_handle_agy_followup",
+      "_handle_agy_watch_prepare",
+      "_handle_agy_watch_select",
+      "_handle_agy_watch_confirm"
      ]
     }
    ],
@@ -2808,7 +2823,7 @@
   },
   {
    "path": "backend/web_server.py",
-   "lines": 357,
+   "lines": 358,
    "doc": "HTTP API & Ingress Web Server (`WebServer`).",
    "classes": [
     {
@@ -3428,6 +3443,12 @@
   },
   {
    "method": "GET",
+   "path": "/api/providers/{provider_id}/models",
+   "handler": "handle_get_provider_models",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
    "path": "/api/agent/jobs",
    "handler": "handle_get_agent_jobs",
    "file": "backend/web_server.py"
@@ -3693,7 +3714,7 @@
  ],
  "stats": {
   "modules": 91,
-  "routes": 139,
-  "lines": 41944
+  "routes": 140,
+  "lines": 42306
  }
 }
