@@ -9,6 +9,7 @@ Runtime state & secrets are stored strictly outside git in:
 from __future__ import annotations
 
 import asyncio
+import datetime
 import json
 import logging
 import os
@@ -74,6 +75,9 @@ def load_or_init_config() -> Dict[str, Any]:
     if "port" not in cfg:
         cfg["port"] = 8790
         changed = True
+    if "auto_update_hour" not in cfg:
+        cfg["auto_update_hour"] = 4
+        changed = True
     if not cfg.get("agy_path"):
         cfg["agy_path"] = _find_agy_path()
         changed = True
@@ -127,6 +131,11 @@ class AgyBridgeServer:
         self.token = str(config.get("token") or "").strip()
         self.agy_path = _find_agy_path(str(config.get("agy_path") or ""))
         self.agy_version = ""
+        self.auto_update_hour = int(config.get("auto_update_hour", 4))
+        self.last_update_at: Optional[str] = None
+        self.last_update_ok: Optional[bool] = None
+        self.last_update_output: str = ""
+        self._update_task: Optional[asyncio.Task] = None
         self._sem = asyncio.Semaphore(MAX_CONCURRENT_JOBS)
         self._jobs: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
         self._procs: Dict[str, asyncio.subprocess.Process] = {}
@@ -177,6 +186,58 @@ class AgyBridgeServer:
                 return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
         return await handler(request)
 
+    async def run_agy_update(self) -> Dict[str, Any]:
+        # Wait briefly if any agy job is currently running
+        for _ in range(60):
+            if not any(j.get("status") == "running" for j in self._jobs.values()):
+                break
+            await asyncio.sleep(5)
+        res = await self._run_agy_cmd(["update"], timeout_s=180.0)
+        self.last_update_at = datetime.datetime.now().isoformat(timespec="seconds")
+        self.last_update_ok = bool(res.get("ok"))
+        self.last_update_output = (res.get("stdout") or res.get("stderr") or res.get("error") or "")[:1000]
+        await self.probe_version()
+        logger.info(f"[AUTO-UPDATE] ok={self.last_update_ok} version={self.agy_version} out={self.last_update_output[:200]}")
+        return {
+            "ok": self.last_update_ok,
+            "agy_version": self.agy_version,
+            "last_update_at": self.last_update_at,
+            "output": self.last_update_output,
+        }
+
+    async def _nightly_update_loop(self) -> None:
+        if self.auto_update_hour < 0 or self.auto_update_hour > 23:
+            return
+        try:
+            while True:
+                now = datetime.datetime.now()
+                target = now.replace(hour=self.auto_update_hour, minute=0, second=0, microsecond=0)
+                if target <= now:
+                    target += datetime.timedelta(days=1)
+                wait_s = max(60.0, (target - now).total_seconds())
+                logger.info(f"[AUTO-UPDATE] Next nightly agy update scheduled at {target.isoformat(timespec='seconds')} ({int(wait_s)}s)")
+                await asyncio.sleep(wait_s)
+                await self.run_agy_update()
+        except asyncio.CancelledError:
+            raise
+
+    async def on_startup(self, app: web.Application) -> None:
+        await self.probe_version()
+        if 0 <= self.auto_update_hour <= 23:
+            self._update_task = asyncio.create_task(self._nightly_update_loop())
+
+    async def on_cleanup(self, app: web.Application) -> None:
+        if self._update_task and not self._update_task.done():
+            self._update_task.cancel()
+            try:
+                await self._update_task
+            except asyncio.CancelledError:
+                pass
+
+    async def handle_agy_update(self, request: web.Request) -> web.Response:
+        res = await self.run_agy_update()
+        return web.json_response(res, status=200 if res.get("ok") else 500)
+
     async def handle_health(self, request: web.Request) -> web.Response:
         if not self.agy_version:
             await self.probe_version()
@@ -189,6 +250,9 @@ class AgyBridgeServer:
             "active_jobs": active,
             "queued_jobs": queued,
             "managed_mcps": load_managed_mcps(),
+            "auto_update_hour": self.auto_update_hour,
+            "last_update_at": self.last_update_at,
+            "last_update_ok": self.last_update_ok,
         })
 
     async def _run_agy_cmd(self, args: List[str], timeout_s: float = 20.0) -> Dict[str, Any]:
@@ -420,7 +484,10 @@ class AgyBridgeServer:
 
     def create_app(self) -> web.Application:
         app = web.Application(middlewares=[self.auth_middleware])
+        app.on_startup.append(self.on_startup)
+        app.on_cleanup.append(self.on_cleanup)
         app.router.add_get("/health", self.handle_health)
+        app.router.add_post("/agy/update", self.handle_agy_update)
         app.router.add_post("/mcp/sync", self.handle_mcp_sync)
         app.router.add_post("/jobs", self.handle_create_job)
         app.router.add_get("/jobs", self.handle_list_jobs)
