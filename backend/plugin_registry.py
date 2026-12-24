@@ -1013,18 +1013,8 @@ class PluginRegistry:
                         agy_availability_cache.mark_available(pid)
                         jid = str(sub.get("job_id") or "").strip()
                         model_used = str(sub.get("model_used") or chosen_model).strip()
-                        if jid:
-                            agy_job_watcher_singleton.register_job(
-                                jid,
-                                provider_id=pid,
-                                provider_title=str(prov.get("title") or pid),
-                                prompt=task_prompt,
-                                mode=mode,
-                                tg_target=tg_target,
-                                timeout_s=t_out,
-                                conversation_id=conv_id,
-                            )
                         badge_sent = False
+                        status_msg_id = None
                         if jid and mac.startswith("tg_"):
                             try:
                                 try:
@@ -1038,13 +1028,27 @@ class PluginRegistry:
                                         provider=tg_prov,
                                         ha_api=ctx_dict.get("ha_api"),
                                         target=tg_target,
-                                        text=f"🚀 Агент agy запущен (<code>{jid}</code> • {tier_label} / {model_used})",
+                                        text=f"🚀 <b>Агент agy запущен</b> (<code>{jid}</code> • {tier_label} / {model_used})\n⏳ Запускаю…",
                                         parse_mode="HTML",
                                         disable_web_page_preview=True,
                                     )
                                     badge_sent = isinstance(b_res, dict) and b_res.get("status") == "ok"
+                                    status_msg_id = b_res.get("message_id") if badge_sent else None
                             except Exception as exc_b:
                                 logger.warning(f"Failed to send agy launch badge: {exc_b}")
+                        if jid:
+                            agy_job_watcher_singleton.register_job(
+                                jid,
+                                provider_id=pid,
+                                provider_title=str(prov.get("title") or pid),
+                                prompt=task_prompt,
+                                mode=mode,
+                                tg_target=tg_target,
+                                timeout_s=t_out,
+                                conversation_id=conv_id,
+                                status_msg_id=status_msg_id,
+                                model_used=model_used,
+                            )
                         out_res = {
                             "status": "ok",
                             "job_id": jid,

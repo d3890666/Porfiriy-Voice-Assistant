@@ -600,6 +600,8 @@ class AgyJobWatcher(PersistentWatcherBase):
         timeout_s: int = 600,
         conversation_id: str = "",
         reply_to_msg_id: Optional[int] = None,
+        status_msg_id: Optional[int] = None,
+        model_used: str = "",
     ) -> None:
         jobs = self._load_jobs()
         now = time.time()
@@ -612,6 +614,10 @@ class AgyJobWatcher(PersistentWatcherBase):
             "tg_target": str(tg_target or "denis"),
             "conversation_id": str(conversation_id or ""),
             "reply_to_msg_id": reply_to_msg_id,
+            "status_msg_id": status_msg_id,
+            "model_used": str(model_used or ""),
+            "last_progress_text": "",
+            "last_progress_ts": now,
             "created_at": now,
             "expires_at": now + max(180, int(timeout_s or 600) + 180),
         }
@@ -768,10 +774,65 @@ class AgyJobWatcher(PersistentWatcherBase):
                 continue
             job = res.get("job") if isinstance(res.get("job"), dict) else res
             st = str(job.get("status") or "").lower()
+            status_msg_id = meta.get("status_msg_id")
             if st in TERMINAL_STATUSES:
+                if status_msg_id:
+                    try:
+                        tg_prov = db.get_provider("builtin.telegram_bot", mask_secrets=False)
+                        if tg_prov and tg_prov.get("enabled"):
+                            try:
+                                from .plugins.telegram_bot import TelegramBotPlugin
+                            except ImportError:
+                                from plugins.telegram_bot import TelegramBotPlugin
+                            dur_s = int(job.get("duration_s") or max(0, now - float(meta.get("created_at") or now)))
+                            icon = "✅" if st == "done" else ("🛑" if st == "cancelled" else "⚠️")
+                            lbl = "завершил задачу" if st == "done" else ("отменён" if st == "cancelled" else "ошибка")
+                            await TelegramBotPlugin.edit_message(
+                                db=db,
+                                provider=tg_prov,
+                                target=str(meta.get("tg_target") or "denis"),
+                                message_id=int(status_msg_id),
+                                text=f"{icon} Агент agy {lbl} (<code>{jid}</code> • {dur_s} с)",
+                                parse_mode="HTML",
+                            )
+                    except Exception:
+                        pass
                 await self._send_report(meta, job)
                 jobs.pop(jid, None)
                 changed = True
+            elif status_msg_id and st in ("queued", "running"):
+                prog = str(job.get("progress_text") or "").strip()
+                steps = int(job.get("steps_count") or 0)
+                last_ts = float(meta.get("last_progress_ts") or 0.0)
+                last_prog = str(meta.get("last_progress_text") or "")
+                sig = f"{prog}|{steps}"
+                if (now - last_ts) >= 8.0 and (sig != last_prog or (now - last_ts) >= 16.0):
+                    try:
+                        tg_prov = db.get_provider("builtin.telegram_bot", mask_secrets=False)
+                        if tg_prov and tg_prov.get("enabled"):
+                            try:
+                                from .plugins.telegram_bot import TelegramBotPlugin
+                            except ImportError:
+                                from plugins.telegram_bot import TelegramBotPlugin
+                            elapsed = max(0, int(now - float(meta.get("created_at") or now)))
+                            m_lbl = str(job.get("model_used") or meta.get("model_used") or "agy")
+                            step_part = f" • шаг {steps}" if steps > 0 else ""
+                            await TelegramBotPlugin.edit_message(
+                                db=db,
+                                provider=tg_prov,
+                                target=str(meta.get("tg_target") or "denis"),
+                                message_id=int(status_msg_id),
+                                text=(
+                                    f"🚀 <b>Агент agy работает</b> (<code>{jid}</code> • {m_lbl})\n"
+                                    f"⏳ {html.escape(prog or 'Анализирую…')} ({elapsed} с{step_part})"
+                                ),
+                                parse_mode="HTML",
+                            )
+                            meta["last_progress_ts"] = now
+                            meta["last_progress_text"] = sig
+                            changed = True
+                    except Exception:
+                        pass
         if changed:
             self._save_jobs(jobs)
         return len(jobs)

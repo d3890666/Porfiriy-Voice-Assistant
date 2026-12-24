@@ -269,6 +269,50 @@ class TelegramBotPlugin(PorfiriyPlugin):
         return ha_res
 
     @classmethod
+    async def edit_message(
+        cls,
+        *,
+        db: Any,
+        provider: Optional[Dict[str, Any]],
+        target: str,
+        message_id: int,
+        text: str,
+        parse_mode: str = "",
+        disable_web_page_preview: bool = True,
+    ) -> Dict[str, Any]:
+        if not provider or not message_id:
+            return {"status": "error", "error": "Invalid provider or message_id"}
+        cfg = provider.get("config") or {}
+        bot_token = (cfg.get("bot_token") or "").strip()
+        if not bot_token:
+            return {"status": "error", "error": "Bot Token не задан"}
+        chat_id, _ = cls._resolve_chat_id(db, target)
+        if not chat_id:
+            return {"status": "error", "error": f"Не найден chat_id для '{target}'"}
+        url = f"https://api.telegram.org/bot{bot_token}/editMessageText"
+        payload: Dict[str, Any] = {
+            "chat_id": chat_id,
+            "message_id": int(message_id),
+            "text": (text or "").strip()[:4090],
+        }
+        if parse_mode:
+            payload["parse_mode"] = parse_mode
+        if disable_web_page_preview:
+            payload["disable_web_page_preview"] = True
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.post(url, json=payload, timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                    body = await resp.json(content_type=None)
+                    if resp.status == 200 and isinstance(body, dict) and body.get("ok"):
+                        return {"status": "ok", "message_id": message_id}
+                    desc = str((body or {}).get("description") or "") if isinstance(body, dict) else ""
+                    if "not modified" in desc.lower():
+                        return {"status": "ok", "message_id": message_id, "unchanged": True}
+                    return {"status": "error", "error": f"Telegram editMessageText HTTP {resp.status}: {desc}"}
+        except Exception as exc:
+            return {"status": "error", "error": str(exc)}
+
+    @classmethod
     async def send_photo(
         cls,
         *,

@@ -2,7 +2,7 @@
  "modules": [
   {
    "path": "backend/agy_agent_client.py",
-   "lines": 793,
+   "lines": 854,
    "doc": "Client & restart-surviving job watcher for Antigravity CLI (`agy`) Bridge (`agy_agent`).",
    "classes": [
     {
@@ -1452,7 +1452,7 @@
   },
   {
    "path": "backend/plugin_registry.py",
-   "lines": 1143,
+   "lines": 1147,
    "doc": "",
    "classes": [
     {
@@ -1781,7 +1781,7 @@
   },
   {
    "path": "backend/plugins/telegram_bot.py",
-   "lines": 396,
+   "lines": 440,
    "doc": "",
    "classes": [
     {
@@ -1792,6 +1792,7 @@
       "get_prompt_snippet",
       "_resolve_chat_id",
       "send_message",
+      "edit_message",
       "send_photo",
       "execute_tool"
      ]
@@ -3715,6 +3716,6 @@
  "stats": {
   "modules": 91,
   "routes": 140,
-  "lines": 42322
+  "lines": 42431
  }
 }

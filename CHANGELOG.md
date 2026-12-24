@@ -1,5 +1,10 @@
 # Журнал изменений (Changelog)
 
+## 1.0.0.72
+- **`agy_agent`: живой прогресс выполнения в одном редактируемом сообщении Telegram**:
+  - `PorfiriyAgyBridge`: переведён с `--output-format json` на `--output-format stream-json`, маппинг `step_update` в понятный русский статус (`progress_text`, `steps_count`).
+  - `TelegramBotPlugin.edit_message` + `AgyJobWatcher.poll_once()`: плашка запуска `🚀 Агент agy запущен` автоматически обновляется (не чаще 1 раза в 8 сек) с текущим этапом, временем и шагом, а по завершении меняется на `✅ Агент agy завершил задачу`.
+
 ## 1.0.0.71
 - **Авто-переключение типа триггера в `schedule_manage(operation="update")`**:
   - При передаче `cron_expr` тип автоматически переключается на `cron` (устаревшие `every_minutes`/`run_at` очищаются), при передаче `every_minutes` — на `interval`, при `run_at`/`delay_seconds` — на `once`.

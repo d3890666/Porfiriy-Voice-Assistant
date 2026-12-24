@@ -2,6 +2,10 @@
 
 ## Хронология и верификация этапов
 
+### 2026-12-24 — `agy_agent`: `stream-json` прогресс в одном сообщении Telegram (`v1.0.0.72`)
+- `tools/agy_bridge/server.py`: `--output-format stream-json` + `_map_step_progress` → `progress_text` / `steps_count`.
+- `backend/plugins/telegram_bot.py` + `agy_agent_client.py` + `plugin_registry.py`: `edit_message` + throttled (8s) редактирование стартовой плашки `status_msg_id` в `AgyJobWatcher`.
+
 ### 2026-12-24 — Фикс триггеров планировщика + авто-синк `prompt_hint` в `workspace/AGENTS.md` (`v1.0.0.71`)
 - `backend/capabilities/scheduler_handlers.py`: авто-переключение `type` (`cron`/`interval`/`once`) и очистка устаревших полей в `_build_schedule_trigger_and_action`.
 - `backend/agy_agent_client.py` + `tools/agy_bridge/server.py`: передача `prompt_hint` в `POST /mcp/sync` и авто-генерация `workspace/AGENTS.md` с правилами MCP и хинтами Level.Travel / Travelata.

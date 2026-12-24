@@ -241,6 +241,33 @@ def parse_agy_json_output(stdout_text: str, stderr_text: str, returncode: int) -
     return resp_text, conv_id, denied, quota_hit, err_msg
 
 
+def _map_step_progress(ev: Dict[str, Any]) -> str:
+    """Maps an agy `stream-json` step_update event to a concise Russian status string."""
+    st_type = str(ev.get("step_type") or "").strip().lower()
+    raw_blob = json.dumps(ev, ensure_ascii=False).lower()
+    if st_type == "agent_response":
+        return "✍️ Формирую ответ…"
+    if "get_tour_details" in raw_blob:
+        return "🔎 Проверяю детали тура и рейсы…"
+    if "search_tours" in raw_blob:
+        return "🔍 Ищу туры…"
+    if "search_flights" in raw_blob or "flight_price" in raw_blob:
+        return "✈️ Проверяю прямые рейсы…"
+    if "search_hotels" in raw_blob:
+        return "🏨 Проверяю цены отеля…"
+    if "compare_prices" in raw_blob or "compare_basket" in raw_blob or "ozon_search" in raw_blob or "wb_search" in raw_blob or "yandex_search" in raw_blob:
+        return "🛒 Сравниваю цены на маркетплейсах…"
+    if "search_web" in raw_blob or "read_url" in raw_blob:
+        return "🌐 Ищу в интернете…"
+    if "run_command" in raw_blob:
+        return "💻 Выполняю команду…"
+    if "view_file" in raw_blob or "read_file" in raw_blob or "grep_search" in raw_blob:
+        return "📄 Читаю файлы…"
+    if "write_to_file" in raw_blob or "replace_file_content" in raw_blob or "edit_file" in raw_blob:
+        return "✏️ Редактирую файлы…"
+    return "🧠 Анализирую данные…"
+
+
 class AgyBridgeServer:
     def __init__(self, config: Dict[str, Any]):
         self.config = config
@@ -629,6 +656,8 @@ class AgyBridgeServer:
             "origin_site": origin_site,
             "result_text": "",
             "error": "",
+            "progress_text": "🚀 Запускаю агента…",
+            "steps_count": 0,
             "quota_exhausted": False,
             "denied_actions": [],
             "created_at": time.time(),
@@ -651,7 +680,7 @@ class AgyBridgeServer:
         timeout_s = int(job["timeout_s"])
         args = [
             "-p", job["prompt"],
-            "--output-format", "json",
+            "--output-format", "stream-json",
             "--print-timeout", f"{timeout_s}s",
             "--mode", "auto",
             "--dangerously-skip-permissions",
@@ -670,12 +699,66 @@ class AgyBridgeServer:
             cwd=cwd,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            limit=16 * 1024 * 1024,
             creationflags=creationflags,
         )
         self._procs[job["job_id"]] = proc
+        final_result_obj: Optional[Dict[str, Any]] = None
+        last_line = ""
+        text_deltas: List[str] = []
+
+        async def _read_stdout() -> None:
+            nonlocal final_result_obj, last_line
+            assert proc.stdout is not None
+            while True:
+                raw_ln = await proc.stdout.readline()
+                if not raw_ln:
+                    break
+                ln = raw_ln.decode("utf-8", errors="replace").strip()
+                if not ln:
+                    continue
+                last_line = ln
+                try:
+                    ev = json.loads(ln)
+                except Exception:
+                    continue
+                if not isinstance(ev, dict):
+                    continue
+                ev_type = str(ev.get("event") or "").strip().lower()
+                if ev_type == "init":
+                    cid = str(ev.get("conversation_id") or "").strip()
+                    if cid:
+                        job["conversation_id"] = cid
+                    job["progress_text"] = "🚀 Запускаю агента…"
+                elif ev_type == "step_update":
+                    su = ev.get("step_update") if isinstance(ev.get("step_update"), dict) else {}
+                    if su.get("conversation_id"):
+                        job["conversation_id"] = str(su["conversation_id"])
+                    idx = su.get("step_index")
+                    if isinstance(idx, int):
+                        job["steps_count"] = max(int(job.get("steps_count") or 0), idx + 1)
+                    if su.get("text_delta"):
+                        text_deltas.append(str(su["text_delta"]))
+                    job["progress_text"] = _map_step_progress(su)
+                elif ev_type == "result" and isinstance(ev.get("result"), dict):
+                    final_result_obj = ev["result"]
+
         try:
-            out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout_s + 30)
-            return proc.returncode or 0, out.decode("utf-8", errors="replace"), err.decode("utf-8", errors="replace"), False
+            err_task = asyncio.create_task(proc.stderr.read()) if proc.stderr else None
+            await asyncio.wait_for(_read_stdout(), timeout=timeout_s + 30)
+            await asyncio.wait_for(proc.wait(), timeout=15.0)
+            err_bytes = await err_task if err_task else b""
+            if final_result_obj is not None:
+                out_str = json.dumps(final_result_obj, ensure_ascii=False)
+            elif text_deltas:
+                out_str = json.dumps({
+                    "conversation_id": job.get("conversation_id") or "",
+                    "status": "SUCCESS" if proc.returncode == 0 else "ERROR",
+                    "response": "".join(text_deltas).strip(),
+                }, ensure_ascii=False)
+            else:
+                out_str = last_line
+            return proc.returncode or 0, out_str, err_bytes.decode("utf-8", errors="replace"), False
         except asyncio.TimeoutError:
             proc.kill()
             await proc.wait()
