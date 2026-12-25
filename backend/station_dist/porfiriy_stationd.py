@@ -1141,6 +1141,101 @@ def _is_airplay_playing(player_obj=None) -> bool:
         return False
 
 
+def _cleanup_hung_arecord_hw02() -> int:
+    """Safely terminate only hung `arecord` processes holding `hw:0,2` (never touches `S40adc` / `hw:0,1`)."""
+    my_pid = os.getpid()
+    matched_pids = []
+    try:
+        entries = os.listdir("/proc")
+    except Exception:
+        return 0
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        if pid == my_pid:
+            continue
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                raw = f.read()
+        except Exception:
+            continue
+        if not raw:
+            continue
+        args = [part.decode("utf-8", errors="ignore") for part in raw.split(b"\x00") if part]
+        if not args:
+            continue
+        exe_base = os.path.basename(args[0])
+        is_arecord = (exe_base == "arecord") or any(os.path.basename(a) == "arecord" for a in args[:2])
+        if not is_arecord:
+            continue
+        has_hw02 = any("hw:0,2" in a for a in args)
+        has_hw01 = any("hw:0,1" in a for a in args)
+        if has_hw02 and not has_hw01:
+            matched_pids.append(pid)
+    if not matched_pids:
+        return 0
+    signalled = []
+    for pid in matched_pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+            signalled.append(pid)
+        except ProcessLookupError:
+            pass
+        except Exception as exc:
+            print(f"[STATIOND] Failed to SIGTERM orphan arecord pid={pid}: {exc}", flush=True)
+    if signalled:
+        deadline = time.monotonic() + 0.5
+        while time.monotonic() < deadline:
+            alive = [p for p in signalled if os.path.exists(f"/proc/{p}")]
+            if not alive:
+                break
+            time.sleep(0.05)
+        for pid in signalled:
+            if os.path.exists(f"/proc/{pid}"):
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                except Exception as exc:
+                    print(f"[STATIOND] Failed to SIGKILL orphan arecord pid={pid}: {exc}", flush=True)
+        print(f"[STATIOND] Cleaned up orphan arecord hw:0,2 pids: {signalled}", flush=True)
+    return len(signalled)
+
+
+async def _stop_arecord_proc(proc) -> None:
+    if not proc or proc.returncode is not None:
+        return
+    try:
+        proc.terminate()
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=2.0)
+        except asyncio.TimeoutError:
+            print("[STATIOND] arecord did not exit after SIGTERM within 2s, sending SIGKILL...", flush=True)
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                return
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=2.0)
+            except Exception:
+                pass
+    except ProcessLookupError:
+        pass
+    except Exception as exc:
+        print(f"[STATIOND] Error stopping arecord: {exc}", flush=True)
+
+
+async def _read_arecord_stderr(proc) -> str:
+    if not proc or not getattr(proc, "stderr", None):
+        return ""
+    try:
+        data = await asyncio.wait_for(proc.stderr.read(1024), timeout=0.5)
+        return data.decode("utf-8", errors="ignore").replace("\n", " ").strip()
+    except Exception:
+        return ""
+
+
 async def run_daemon():
     _load_music_vol()
     _ensure_master_voice_baseline()
@@ -1421,8 +1516,13 @@ async def run_daemon():
             print(f"[STATIOND] Follow-up listening window opened ({timeout_s:.1f}s)", flush=True)
         asyncio.create_task(_delayed())
 
+    consecutive_instant_arecord_fails = 0
+    arecord_backoff_s = 3.0
+
     while True:
         arecord_proc = None
+        arecord_started_at = 0.0
+        arecord_bytes_read = 0
         try:
             cur_ssid = get_current_ssid()
             server_host, ws_port = resolve_server_for_ssid(cur_ssid, fallback_host, fallback_port)
@@ -1442,7 +1542,7 @@ async def run_daemon():
                     "ssid": cur_ssid,
                     "device_type": "yandex_station",
                     "name": "Яндекс Станция (Нативный Порфирий)",
-                    "firmware": "stationd-1.16",
+                    "firmware": "stationd-1.17",
                     "config": local_cfg,
                 }))
                 print("[STATIOND] Registered on Porfiriy server. Starting ALSA hw:0,2 capture...", flush=True)
@@ -1475,11 +1575,16 @@ async def run_daemon():
 
                     asyncio.create_task(_upload())
 
+                if consecutive_instant_arecord_fails >= 2:
+                    await asyncio.to_thread(_cleanup_hung_arecord_hw02)
+
                 arecord_proc = await asyncio.create_subprocess_exec(
                     "arecord", "-D", "hw:0,2", "-r", "48000", "-f", "S16_LE", "-c", "16", "-t", "raw", "-q",
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                 )
+                arecord_started_at = time.monotonic()
+                arecord_bytes_read = 0
 
                 async def ws_receiver():
                     async for msg in ws:
@@ -1627,7 +1732,23 @@ async def run_daemon():
                 media_task = asyncio.create_task(media_state_loop())
                 try:
                     while True:
-                        raw = await arecord_proc.stdout.readexactly(BYTES_PER_BLOCK_48K)
+                        try:
+                            raw = await arecord_proc.stdout.readexactly(BYTES_PER_BLOCK_48K)
+                        except asyncio.IncompleteReadError as e_eof:
+                            stderr_msg = await _read_arecord_stderr(arecord_proc)
+                            print(
+                                f"[STATIOND] arecord EOF/IncompleteReadError "
+                                f"(partial={len(e_eof.partial)}B, total={arecord_bytes_read}B, "
+                                f"rc={arecord_proc.returncode}): stderr={stderr_msg or '<empty>'}",
+                                flush=True,
+                            )
+                            raise
+                        arecord_bytes_read += len(raw)
+                        if arecord_bytes_read >= BYTES_PER_BLOCK_48K * 10 and (
+                            consecutive_instant_arecord_fails > 0 or arecord_backoff_s > 3.0
+                        ):
+                            consecutive_instant_arecord_fails = 0
+                            arecord_backoff_s = 3.0
                         pcm_i16 = await asyncio.to_thread(dsp.process_48k_16ch, raw)
                         pcm_bytes = pcm_i16.tobytes()
                         preroll.append(pcm_bytes)
@@ -1901,14 +2022,23 @@ async def run_daemon():
                     media_task.cancel()
                     player.stop_now()
                     duck_music(False)
-                    if arecord_proc and arecord_proc.returncode is None:
-                        arecord_proc.terminate()
+                    await _stop_arecord_proc(arecord_proc)
         except Exception as e:
-            print(f"[STATIOND] Connection/loop error: {e}. Reconnecting in 3s...", flush=True)
+            if (
+                arecord_proc is not None
+                and arecord_bytes_read == 0
+                and (time.monotonic() - arecord_started_at) < 5.0
+            ):
+                consecutive_instant_arecord_fails += 1
+                wait_s = arecord_backoff_s
+                arecord_backoff_s = min(30.0, arecord_backoff_s * 2.0)
+            else:
+                wait_s = 3.0
+            print(f"[STATIOND] Connection/loop error: {e}. Reconnecting in {wait_s:.0f}s...", flush=True)
             player.stop_now()
             duck_music(False)
             led.set_state("idle")
-            await asyncio.sleep(3)
+            await asyncio.sleep(wait_s)
 
 
 if __name__ == "__main__":

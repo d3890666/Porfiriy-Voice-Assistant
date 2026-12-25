@@ -9,6 +9,7 @@ import datetime
 import html as _html
 import json
 import logging
+import re
 import sys
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -804,6 +805,7 @@ class TelegramMenusAndTransportMixin:
         text: str,
         *,
         reply_to_message_id: Optional[int] = None,
+        parse_mode: Optional[str] = None,
     ) -> Optional[int]:
         clean = (text or "").strip()
         if not clean:
@@ -813,6 +815,8 @@ class TelegramMenusAndTransportMixin:
         chunks = [clean[i : i + 4000] for i in range(0, len(clean), 4000)]
         for idx, chunk in enumerate(chunks):
             payload: Dict[str, Any] = {"chat_id": chat_id, "text": chunk}
+            if parse_mode:
+                payload["parse_mode"] = parse_mode
             if idx == 0 and reply_to_message_id:
                 payload["reply_to_message_id"] = int(reply_to_message_id)
             async with session.post(
@@ -820,8 +824,11 @@ class TelegramMenusAndTransportMixin:
                 json=payload,
                 timeout=aiohttp.ClientTimeout(total=15),
             ) as resp:
-                if resp.status == 400 and "reply_to_message_id" in payload:
+                if resp.status == 400 and ("reply_to_message_id" in payload or "parse_mode" in payload):
                     payload.pop("reply_to_message_id", None)
+                    if "parse_mode" in payload:
+                        payload.pop("parse_mode", None)
+                        payload["text"] = re.sub(r"<[^>]+>", "", chunk)
                     async with session.post(
                         f"https://api.telegram.org/bot{bot_token}/sendMessage",
                         json=payload,

@@ -208,9 +208,31 @@ class TelegramBotGateway(TelegramMenusAndTransportMixin):
                             await asyncio.sleep(15)
                             continue
                         self._warned_conflict = False
-                        body = await resp.json(content_type=None)
+                        body: Any = None
+                        raw_text = ""
+                        try:
+                            body = await resp.json(content_type=None)
+                        except Exception:
+                            try:
+                                raw_text = (await resp.text())[:200].replace("\n", " ").strip()
+                            except Exception:
+                                raw_text = ""
                         if resp.status != 200 or not isinstance(body, dict) or not body.get("ok"):
-                            logger.warning(f"[TG-GW] getUpdates failed ({resp.status}): {body}")
+                            err_detail = body if body is not None else (raw_text or "<empty body>")
+                            if resp.status in (500, 502, 503, 504):
+                                consecutive_net_errors += 1
+                                if consecutive_net_errors <= 2:
+                                    logger.debug(
+                                        f"[TG-GW] getUpdates transient HTTP {resp.status} "
+                                        f"(#{consecutive_net_errors}): {err_detail}"
+                                    )
+                                else:
+                                    logger.warning(
+                                        f"[TG-GW] getUpdates transient HTTP {resp.status} "
+                                        f"(#{consecutive_net_errors}): {err_detail}"
+                                    )
+                            else:
+                                logger.warning(f"[TG-GW] getUpdates failed ({resp.status}): {err_detail}")
                             if resp.status == 429 and isinstance(body, dict):
                                 retry_after = (body.get("parameters") or {}).get("retry_after")
                                 wait_s = min(60.0, float(retry_after or backoff_s))

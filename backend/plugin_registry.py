@@ -1034,8 +1034,13 @@ class PluginRegistry:
                                     )
                                     badge_sent = isinstance(b_res, dict) and b_res.get("status") == "ok"
                                     status_msg_id = b_res.get("message_id") if badge_sent else None
+                                    if not badge_sent:
+                                        logger.warning(
+                                            f"Failed to send agy launch badge: "
+                                            f"{b_res.get('error') if isinstance(b_res, dict) else b_res}"
+                                        )
                             except Exception as exc_b:
-                                logger.warning(f"Failed to send agy launch badge: {exc_b}")
+                                logger.warning(f"Failed to send agy launch badge ({type(exc_b).__name__}): {exc_b}")
                         if jid:
                             agy_job_watcher_singleton.register_job(
                                 jid,

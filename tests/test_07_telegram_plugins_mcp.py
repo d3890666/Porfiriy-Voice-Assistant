@@ -209,6 +209,165 @@ class Test07TelegramPluginsAndMcp(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(executed_flag, [True])
 
+    async def test_telegram_gateway_getupdates_transient_5xx_html_and_reset(self):
+        import asyncio as _asyncio
+        import aiohttp as _aiohttp
+        from channels.telegram.gateway import TelegramBotGateway as _DirectGW
+
+        self.db.upsert_user(user_id="denis", name="Denis", telegram_chat_id="100500")
+        self.db.upsert_provider(
+            provider_id="builtin.telegram_bot",
+            kind="builtin",
+            title="Telegram Bot",
+            enabled=True,
+            config={"bot_token": "999:TESTTOKEN", "polling_enabled": True},
+        )
+        gw = _DirectGW(ha_api=self.ha, tool_executor=self.te, options_callback=lambda: {}, device_manager=self.dm)
+
+        responses = []
+        for _ in range(3):
+            r502 = AsyncMock()
+            r502.status = 502
+            r502.json = AsyncMock(side_effect=_aiohttp.ContentTypeError(None, None))
+            r502.text = AsyncMock(return_value="<html><body>502 Bad Gateway</body></html>")
+            responses.append(r502)
+        r200 = AsyncMock()
+        r200.status = 200
+        r200.json = AsyncMock(return_value={"ok": True, "result": []})
+        responses.append(r200)
+
+        call_idx = {"i": 0}
+
+        class _FakeGetCtx:
+            def __init__(self, resp):
+                self._resp = resp
+
+            async def __aenter__(self):
+                return self._resp
+
+            async def __aexit__(self, *args):
+                return False
+
+        class _FakeSession:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            def get(self, *args, **kwargs):
+                idx = call_idx["i"]
+                call_idx["i"] += 1
+                if idx >= len(responses):
+                    gw._running = False
+                    raise _asyncio.CancelledError()
+                return _FakeGetCtx(responses[idx])
+
+        async def _fake_sleep(_s):
+            if call_idx["i"] >= len(responses):
+                gw._running = False
+
+        with (
+            patch("channels.telegram.gateway._resolve_db", return_value=self.db),
+            patch("channels.telegram.gateway.aiohttp.ClientSession", _FakeSession),
+            patch("channels.telegram.gateway.aiohttp.TCPConnector", lambda **kw: object()),
+            patch.object(gw, "_register_bot_commands", new=AsyncMock()),
+            patch("channels.telegram.gateway.asyncio.sleep", side_effect=_fake_sleep),
+            self.assertLogs("tg_gateway", level="DEBUG") as cm,
+        ):
+            await gw.start()
+
+        logs = cm.output
+        t502_logs = [ln for ln in logs if "transient HTTP 502" in ln]
+        self.assertEqual(len(t502_logs), 3)
+        self.assertTrue(t502_logs[0].startswith("DEBUG:"))
+        self.assertTrue(t502_logs[1].startswith("DEBUG:"))
+        self.assertTrue(t502_logs[2].startswith("WARNING:"))
+        self.assertTrue(any("Connection restored after 3 error(s)" in ln and ln.startswith("INFO:") for ln in logs))
+
+    async def test_telegram_bot_direct_send_timeout_retries_and_returns_error(self):
+        import asyncio as _asyncio
+        from contextlib import asynccontextmanager as _acm
+        from plugins.telegram_bot import TelegramBotPlugin
+
+        self.db.upsert_user(user_id="denis", name="Denis", telegram_chat_id="100500")
+        prov = {
+            "id": "builtin.telegram_bot",
+            "enabled": True,
+            "config": {"mode": "direct_bot", "bot_token": "999:TESTTOKEN"},
+        }
+        attempts = {"n": 0}
+
+        class _FakeSession:
+            def post(self, *args, **kwargs):
+                attempts["n"] += 1
+                raise _asyncio.TimeoutError()
+
+        @_acm
+        async def _fake_borrow():
+            yield _FakeSession()
+
+        with (
+            patch("plugins.telegram_bot.borrow_http_session", _fake_borrow),
+            patch("plugins.telegram_bot.asyncio.sleep", new=AsyncMock()),
+        ):
+            res = await TelegramBotPlugin.send_message(
+                db=self.db,
+                provider=prov,
+                ha_api=self.ha,
+                target="denis",
+                text="Привет",
+            )
+        self.assertEqual(attempts["n"], 2)
+        self.assertEqual(res.get("status"), "error")
+        self.assertIn("TimeoutError", res.get("error", ""))
+
+    async def test_send_tg_text_supports_parse_mode_and_plain_fallback_on_400(self):
+        from channels.telegram.gateway import TelegramBotGateway as _DirectGW
+
+        gw = _DirectGW(ha_api=self.ha, tool_executor=self.te, options_callback=lambda: {}, device_manager=self.dm)
+        posted = []
+
+        class _Resp:
+            def __init__(self, status, data):
+                self.status = status
+                self._data = data
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def json(self, content_type=None):
+                return self._data
+
+            async def text(self):
+                return str(self._data)
+
+        class _FakeSession:
+            def post(self, url, json=None, timeout=None):
+                posted.append(dict(json or {}))
+                if len(posted) == 1:
+                    return _Resp(400, {"ok": False, "description": "can't parse entities"})
+                return _Resp(200, {"ok": True, "result": {"message_id": 77}})
+
+        msg_id = await gw._send_tg_text(
+            _FakeSession(),
+            "999:TESTTOKEN",
+            "100500",
+            "<b>Привет</b> мир",
+            parse_mode="HTML",
+        )
+        self.assertEqual(msg_id, 77)
+        self.assertEqual(len(posted), 2)
+        self.assertEqual(posted[0].get("parse_mode"), "HTML")
+        self.assertNotIn("parse_mode", posted[1])
+        self.assertEqual(posted[1].get("text"), "Привет мир")
+
 
 if __name__ == "__main__":
     unittest.main()

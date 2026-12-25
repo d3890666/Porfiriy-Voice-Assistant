@@ -729,7 +729,7 @@
   },
   {
    "path": "backend/channels/telegram/gateway.py",
-   "lines": 807,
+   "lines": 829,
    "doc": "Telegram Bot Gateway Channel Adapter (`TelegramBotGateway`).",
    "classes": [
     {
@@ -756,12 +756,12 @@
   },
   {
    "path": "backend/channels/telegram/menus_and_commands.py",
-   "lines": 916,
+   "lines": 923,
    "doc": "Pure-code Telegram slash commands, inline menus, and Bot API HTTP transport helpers.",
    "classes": [
     {
      "name": "TelegramMenusAndTransportMixin",
-     "line": 29,
+     "line": 30,
      "methods": [
       "try_handle_slash_command",
       "_run_ffmpeg",
@@ -792,7 +792,7 @@
    "functions": [
     {
      "name": "_resolve_db",
-     "line": 24
+     "line": 25
     }
    ]
   },
@@ -1452,7 +1452,7 @@
   },
   {
    "path": "backend/plugin_registry.py",
-   "lines": 1147,
+   "lines": 1152,
    "doc": "",
    "classes": [
     {
@@ -1782,12 +1782,12 @@
   },
   {
    "path": "backend/plugins/telegram_bot.py",
-   "lines": 440,
+   "lines": 455,
    "doc": "",
    "classes": [
     {
      "name": "TelegramBotPlugin",
-     "line": 23,
+     "line": 26,
      "methods": [
       "get_tool_specs",
       "get_prompt_snippet",
@@ -1802,7 +1802,7 @@
    "functions": [
     {
      "name": "_is_numeric_chat_id",
-     "line": 19
+     "line": 22
     }
    ]
   },
@@ -3717,6 +3717,6 @@
  "stats": {
   "modules": 91,
   "routes": 140,
-  "lines": 42653
+  "lines": 42702
  }
 }

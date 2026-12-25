@@ -2,6 +2,14 @@
 
 ## Хронология и верификация этапов
 
+### 2026-12-25 — Надёжность Telegram (`5xx`/таймауты) и автоочистка `arecord` на Станции 2 (`v1.0.0.74`)
+- `backend/plugins/telegram_bot.py`: `_send_direct` переведён на `borrow_http_session()` с 1 ретраем на `(asyncio.TimeoutError, aiohttp.ClientError)`; `edit_message` также использует `borrow_http_session()`.
+- `backend/plugin_registry.py`: подробное логирование ошибок отправки плашки `agy` (`type(exc_b).__name__` и `b_res.get("error")`).
+- `backend/channels/telegram/menus_and_commands.py`: опциональный `parse_mode` в `_send_tg_text` с plain-text fallback при 400.
+- `backend/channels/telegram/gateway.py`: безопасный парсинг non-JSON ответов `getUpdates`, эскалация логирования транзиентных 500/502/503/504 (`DEBUG` для 1–2, `WARNING` с 3-й подряд) и сброс `consecutive_net_errors` при восстановлении.
+- `backend/station_dist/porfiriy_stationd.py` (`stationd-1.17`): `_stop_arecord_proc` (`wait` 2s + `kill`), `_read_arecord_stderr` при `IncompleteReadError`, `_cleanup_hung_arecord_hw02` после 2+ мгновенных 0-байтных падений, backoff `3 -> 6 -> 12 -> 24 -> 30s`.
+- `tests/test_07_telegram_plugins_mcp.py`: добавлены 3 unit-теста (502 HTML/уровни логов, timeout retry, `parse_mode` fallback).
+
 ### 2026-12-24 — Бесплатный аудит логов → `agy` (`v1.0.0.73`)
 - `backend/plugins/homelab.py`: добавлен `homelab_audit_logs_to_agy` и `_collect_recent_log_issues` (0 токенов при отсутствии ошибок; read-only разбор в локальном репозитории и готовый промпт фикса в Telegram).
 

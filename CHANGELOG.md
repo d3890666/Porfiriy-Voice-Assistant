@@ -1,5 +1,15 @@
 # Журнал изменений (Changelog)
 
+## 1.0.0.74
+- **Telegram: устойчивость к транзиентным 5xx и таймаутам**:
+  - `backend/channels/telegram/gateway.py`: безопасный парсинг тела `getUpdates` (try/except на JSON с фолбэком на короткий `resp.text()`), для транзиентных HTTP `500/502/503/504` первые 2 подряд попытки логируются как `DEBUG`, с 3-й — как `WARNING`, при восстановлении счётчик сбрасывается.
+  - `backend/plugins/telegram_bot.py`: `borrow_http_session()` в `_send_direct` и `edit_message`, ретрай 1× при `(asyncio.TimeoutError, aiohttp.ClientError)` с понятным возвратом `error`.
+  - `backend/plugin_registry.py`: логирование типа исключения и текста `b_res.get("error")` при ошибке отправки стартовой плашки `agy`.
+  - `backend/channels/telegram/menus_and_commands.py`: опциональный `parse_mode` в `_send_tg_text` с plain-text fallback при HTTP 400.
+- **Яндекс Станция 2 (`stationd-1.17`): надёжная очистка `arecord` на `hw:0,2`**:
+  - `backend/station_dist/porfiriy_stationd.py`: корректный `wait(2s)` + `kill()` в `finally:`, чтение и логирование `stderr` при `IncompleteReadError`, безопасная очистка зависших `arecord` только на `hw:0,2` (без `hw:0,1`/`S40adc`) после 2+ мгновенных 0-байтных падений, экспоненциальный backoff `3 → 6 → 12 → 24 → 30 с`.
+- **Тесты**: добавлены unit-тесты в `tests/test_07_telegram_plugins_mcp.py`.
+
 ## 1.0.0.73
 - **Бесплатный аудит логов раз в 6 часов → `agy` с готовым промптом для исправления**:
   - Новый инструмент `homelab_audit_logs_to_agy` (`backend/plugins/homelab.py`): сканирует `/data/logs/porfiriy.log` (0 токенов LLM), группирует `ERROR`/`CRITICAL`/`Traceback`/`WARNING` за последние N ч и отправляет их в `agy` **только при наличии проблем** (read-only в локальном репозитории `Porfiriy-Voice-Assistant`, с живым прогрессом в Telegram и готовым промптом в блоке кода для копирования одним тапом).

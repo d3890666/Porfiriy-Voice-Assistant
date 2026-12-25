@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple
@@ -7,8 +8,10 @@ from typing import Any, Dict, List, Optional, Tuple
 import aiohttp
 
 try:
+    from ..app_context import borrow_http_session
     from ..plugin_registry import PorfiriyPlugin
 except ImportError:
+    from app_context import borrow_http_session
     from plugin_registry import PorfiriyPlugin
 
 logger = logging.getLogger("plugins.telegram_bot")
@@ -164,48 +167,60 @@ class TelegramBotPlugin(PorfiriyPlugin):
                 payload["disable_notification"] = True
             if reply_markup:
                 payload["reply_markup"] = reply_markup
-            async with aiohttp.ClientSession() as session:
-                async with session.post(url, json=payload, timeout=aiohttp.ClientTimeout(total=15)) as resp:
-                    body = await resp.json(content_type=None)
-                    if resp.status == 200 and isinstance(body, dict) and body.get("ok"):
-                        msg_id = (body.get("result") or {}).get("message_id")
-                        return {
-                            "status": "ok",
-                            "mode": "direct_bot",
-                            "target": display_name,
-                            "chat_id": str(chat_id),
-                            "message_id": msg_id,
-                        }
-                    # Если Telegram отклонил HTML-разметку — повторяем обычным текстом без тегов
-                    if parse_mode and resp.status == 400:
-                        plain_fallback = re.sub(r"<[^>]+>", "", full_text)[:4090]
-                        fb_payload: Dict[str, Any] = {
-                            "chat_id": chat_id,
-                            "text": plain_fallback,
-                            "disable_web_page_preview": disable_web_page_preview,
-                        }
-                        if reply_markup:
-                            fb_payload["reply_markup"] = reply_markup
-                        async with session.post(
-                            url,
-                            json=fb_payload,
-                            timeout=aiohttp.ClientTimeout(total=15),
-                        ) as resp2:
-                            body2 = await resp2.json(content_type=None)
-                            if resp2.status == 200 and isinstance(body2, dict) and body2.get("ok"):
+            for attempt in range(2):
+                try:
+                    async with borrow_http_session() as session:
+                        async with session.post(url, json=payload, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+                            body = await resp.json(content_type=None)
+                            if resp.status == 200 and isinstance(body, dict) and body.get("ok"):
+                                msg_id = (body.get("result") or {}).get("message_id")
                                 return {
                                     "status": "ok",
-                                    "mode": "direct_bot_plain_fallback",
+                                    "mode": "direct_bot",
                                     "target": display_name,
                                     "chat_id": str(chat_id),
-                                    "message_id": (body2.get("result") or {}).get("message_id"),
+                                    "message_id": msg_id,
                                 }
-                    desc = body.get("description") if isinstance(body, dict) else str(body)
+                            # Если Telegram отклонил HTML-разметку — повторяем обычным текстом без тегов
+                            if parse_mode and resp.status == 400:
+                                plain_fallback = re.sub(r"<[^>]+>", "", full_text)[:4090]
+                                fb_payload: Dict[str, Any] = {
+                                    "chat_id": chat_id,
+                                    "text": plain_fallback,
+                                    "disable_web_page_preview": disable_web_page_preview,
+                                }
+                                if reply_markup:
+                                    fb_payload["reply_markup"] = reply_markup
+                                async with session.post(
+                                    url,
+                                    json=fb_payload,
+                                    timeout=aiohttp.ClientTimeout(total=15),
+                                ) as resp2:
+                                    body2 = await resp2.json(content_type=None)
+                                    if resp2.status == 200 and isinstance(body2, dict) and body2.get("ok"):
+                                        return {
+                                            "status": "ok",
+                                            "mode": "direct_bot_plain_fallback",
+                                            "target": display_name,
+                                            "chat_id": str(chat_id),
+                                            "message_id": (body2.get("result") or {}).get("message_id"),
+                                        }
+                            desc = body.get("description") if isinstance(body, dict) else str(body)
+                            return {
+                                "status": "error",
+                                "mode": "direct_bot",
+                                "error": f"Telegram API HTTP {resp.status}: {desc}",
+                            }
+                except (asyncio.TimeoutError, aiohttp.ClientError) as net_exc:
+                    if attempt == 0:
+                        await asyncio.sleep(0.5)
+                        continue
                     return {
                         "status": "error",
                         "mode": "direct_bot",
-                        "error": f"Telegram API HTTP {resp.status}: {desc}",
+                        "error": f"{type(net_exc).__name__}: {net_exc}",
                     }
+            return {"status": "error", "mode": "direct_bot", "error": "Telegram API request failed"}
 
         async def _send_ha() -> Dict[str, Any]:
             if not ha_api:
@@ -300,7 +315,7 @@ class TelegramBotPlugin(PorfiriyPlugin):
         if disable_web_page_preview:
             payload["disable_web_page_preview"] = True
         try:
-            async with aiohttp.ClientSession() as session:
+            async with borrow_http_session() as session:
                 async with session.post(url, json=payload, timeout=aiohttp.ClientTimeout(total=10)) as resp:
                     body = await resp.json(content_type=None)
                     if resp.status == 200 and isinstance(body, dict) and body.get("ok"):
