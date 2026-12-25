@@ -1,5 +1,11 @@
 # Журнал изменений (Changelog)
 
+## 1.0.0.76
+- **Web UI — вкладки промптов и кнопка сброса к каноническим**:
+  - `frontend/src/schemas/settingsSchemas.js`: исправлен `PROMPT_TABS` на реальные 4 ключа бэкенда (`prompt_persona`, `prompt_users`, `prompt_smart_home`, `prompt_general`).
+  - `frontend/src/App.jsx` и `frontend/src/pages/SystemPage.jsx`: передача `canonical_prompts` из `api/global` и новая кнопка **«↺ Сбросить к каноническим»** во вкладке «Система → Промпты».
+  - Пересобран бандл `backend/static/assets/app-DnsOCNPe.js`.
+
 ## 1.0.0.75
 - **Плейбуки всегда целиком в системном промпте (на Станции и в Telegram)**:
   - `backend/plugins/memory.py`: убрана обрезка плейбуков по 250 символам — все активные плейбуки вставляются в промпт целиком (`Active Playbooks / Rules`), рецепты по-прежнему остаются заголовками.

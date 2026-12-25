@@ -20,6 +20,7 @@ export function App() {
 
   const [devices, setDevices] = useState([]);
   const [options, setOptions] = useState({});
+  const [canonicalPrompts, setCanonicalPrompts] = useState({});
   const [models, setModels] = useState([]);
   const [providers, setProviders] = useState([]);
   const [cluster, setCluster] = useState({});
@@ -72,6 +73,7 @@ export function App() {
       api.get('api/intercom_watch').catch(() => ({})),
     ]);
     if (gRes.options) setOptions(gRes.options);
+    if (gRes.canonical_prompts) setCanonicalPrompts(gRes.canonical_prompts);
     if (gRes.models) setModels(gRes.models);
     setCluster(cRes.cluster || cRes || {});
     setQuietStatus(qRes || {});
@@ -221,6 +223,7 @@ export function App() {
           {page === 'system' && (
             <SystemPage
               options={options}
+              canonicalPrompts={canonicalPrompts}
               models={models}
               cluster={cluster}
               initialTab={pageParams.tab}

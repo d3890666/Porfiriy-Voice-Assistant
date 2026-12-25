@@ -74,11 +74,10 @@ export const CLUSTER_CONFIG_SCHEMA = [
 ];
 
 export const PROMPT_TABS = [
-  { key: 'prompt_persona', label: 'Персона' },
-  { key: 'prompt_smart_home', label: 'Умный дом' },
-  { key: 'prompt_music', label: 'Музыка' },
-  { key: 'prompt_vision', label: 'Камеры / Зрение' },
-  { key: 'prompt_plugins', label: 'Плагины' },
+  { key: 'prompt_persona', canonicalKey: 'persona', label: 'Персона' },
+  { key: 'prompt_users', canonicalKey: 'users', label: 'Жильцы' },
+  { key: 'prompt_smart_home', canonicalKey: 'smart-home', label: 'Умный дом' },
+  { key: 'prompt_general', canonicalKey: 'general', label: 'Общие / Поиск и Музыка' },
 ];
 
 export function buildSearchIndex(providers = []) {

@@ -2,6 +2,11 @@
 
 ## Хронология и верификация этапов
 
+### 2026-12-25 — Web UI: вкладки промптов и кнопка «Сбросить к каноническим» (`v1.0.0.76`)
+- `frontend/src/schemas/settingsSchemas.js`: `PROMPT_TABS` приведён к реальным ключам бэкенда (`prompt_persona`, `prompt_users`, `prompt_smart_home`, `prompt_general`).
+- `frontend/src/App.jsx` + `frontend/src/pages/SystemPage.jsx`: проброс `canonical_prompts` и кнопка «↺ Сбросить к каноническим».
+- Пересобран `backend/static/` (`app-DnsOCNPe.js`).
+
 ### 2026-12-25 — Инлайн плейбуков + чистка хвостов в системных промптах (`v1.0.0.75`)
 - `backend/plugins/memory.py`: все активные плейбуки вставляются целиком (без порога 250 символов).
 - `backend/plugin_registry.py`: `builtin.memory` и `agy_agent` исключены из `compact_long` (`compact_plugins=True` на Станции); длинные MCP остаются компактными.

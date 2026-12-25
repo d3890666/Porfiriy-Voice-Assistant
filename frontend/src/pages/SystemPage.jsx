@@ -5,7 +5,7 @@ import { DirtyBar } from '../components/Drawer';
 import { SchemaForm } from '../components/SchemaForm';
 import { CLUSTER_CONFIG_SCHEMA, PROMPT_TABS, QUIET_MODE_SCHEMA } from '../schemas/settingsSchemas';
 
-export function SystemPage({ options, models, cluster, initialTab, onSaveGlobal, onRefreshCore, onNotify }) {
+export function SystemPage({ options, canonicalPrompts, models, cluster, initialTab, onSaveGlobal, onRefreshCore, onNotify }) {
   const [tab, setTab] = useState(initialTab || 'models');
   const [draft, setDraft] = useState({ ...(options || {}) });
   const [saving, setSaving] = useState(false);
@@ -35,6 +35,38 @@ export function SystemPage({ options, models, cluster, initialTab, onSaveGlobal,
       const patch = {};
       for (const k of dirtyKeys) patch[k] = draft[k];
       await onSaveGlobal(patch);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const resetCanonicalPrompts = async () => {
+    if (!confirm('Сбросить все системные промпты к каноническим значениям из текущей версии?')) return;
+    let canon = canonicalPrompts || {};
+    if (!canon || Object.keys(canon).length === 0) {
+      try {
+        const gRes = await api.get('api/global');
+        canon = gRes?.canonical_prompts || {};
+      } catch (e) {
+        onNotify(`Не удалось получить канонические промпты: ${e.message}`, 'err');
+        return;
+      }
+    }
+    const patch = {};
+    for (const pt of PROMPT_TABS) {
+      if (pt.canonicalKey && typeof canon[pt.canonicalKey] === 'string') {
+        patch[pt.key] = canon[pt.canonicalKey];
+      }
+    }
+    if (Object.keys(patch).length === 0) {
+      onNotify('Канонические промпты не найдены', 'err');
+      return;
+    }
+    setSaving(true);
+    try {
+      setDraft((prev) => ({ ...prev, ...patch }));
+      await onSaveGlobal(patch);
+      onNotify('Системные промпты сброшены к каноническим', 'ok');
     } finally {
       setSaving(false);
     }
@@ -272,9 +304,14 @@ export function SystemPage({ options, models, cluster, initialTab, onSaveGlobal,
         <div class="card">
           <div class="card-head">
             <div class="card-title">✍️ Системные промпты</div>
-            <button type="button" class="btn sm" onClick={() => api.post('api/phrases/regenerate', {}).then(() => onNotify('Перегенерация фраз запущена', 'ok'))}>
-              🔊 Перегенерировать фразы
-            </button>
+            <div class="row">
+              <button type="button" class="btn sm" disabled={saving} onClick={resetCanonicalPrompts}>
+                ↺ Сбросить к каноническим
+              </button>
+              <button type="button" class="btn sm" onClick={() => api.post('api/phrases/regenerate', {}).then(() => onNotify('Перегенерация фраз запущена', 'ok'))}>
+                🔊 Перегенерировать фразы
+              </button>
+            </div>
           </div>
           <div class="tabs">
             {PROMPT_TABS.map((pt) => (
