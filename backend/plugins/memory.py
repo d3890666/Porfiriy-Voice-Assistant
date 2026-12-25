@@ -133,28 +133,19 @@ class MemoryPlugin(PorfiriyPlugin):
             "  * `kind='recipe'` (with `title` and `tags`, shared with Dacha) for culinary recipes, ingredients, and cooking times/temperatures;",
             "  * `kind='note'` for permanent notes & ideas ('добавь в заметки...');",
             "  * `kind='fact'` / `'preference'` (`is_pinned=true` for codes/allergies/addresses).",
-            "- Use `recall_memory` BEFORE answering/acting when asked about saved recipes ('какие у нас есть рецепты?', 'как приготовить...'), saved notes ('было ли что-то в заметках про...'), codes, or when a request matches a Playbook topic.",
+            "- Use `recall_memory` BEFORE answering/acting when asked about saved recipes ('какие у нас есть рецепты?', 'как приготовить...'), saved notes ('было ли что-то в заметках про...'), or codes/facts.",
             "- Use `forget_memory` when asked to delete/forget stored information.",
         ]
         if playbooks:
             inline_pbs = []
-            topic_pbs = []
             for p in playbooks:
                 pb_title = p.get("title") or f"#{p.get('id')}"
                 pb_content = str(p.get("content") or "").strip().replace("\n", " ")
-                if pb_content and len(pb_content) <= 250:
+                if pb_content:
                     inline_pbs.append(f"  * {pb_title}: {pb_content}")
-                else:
-                    pb_tags = f": {p['tags']}" if p.get("tags") else ""
-                    topic_pbs.append(f"[{pb_title}{pb_tags}]")
             if inline_pbs:
-                lines.append("- Active Short Playbooks / Rules (follow immediately when relevant):")
+                lines.append("- Active Playbooks / Rules (follow immediately when relevant — no need to call recall_memory for these):")
                 lines.extend(inline_pbs)
-            if topic_pbs:
-                lines.append(
-                    "- Detailed Playbooks / Device Instructions (IMPORTANT: call `recall_memory(query=..., kind='playbook')` BEFORE acting whenever the request matches a topic below):"
-                )
-                lines.append(f"  Topics: {'; '.join(topic_pbs)}")
         if recipes:
             recipe_titles = "; ".join(f"[{r.get('title') or '#' + str(r.get('id'))}]" for r in recipes)
             lines.append(

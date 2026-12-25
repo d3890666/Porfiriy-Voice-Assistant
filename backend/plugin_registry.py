@@ -389,7 +389,8 @@ class PluginRegistry:
 
             if not snippet:
                 continue
-            if compact_long and len(snippet) > max_inline_chars:
+            always_inline = (pid == "builtin.memory") or (kind == "agy_agent")
+            if compact_long and not always_inline and len(snippet) > max_inline_chars:
                 t_names = [
                     str(t.get("name") or "").strip()
                     for t in (prov.get("cached_tools") or [])

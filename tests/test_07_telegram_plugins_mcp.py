@@ -368,6 +368,44 @@ class Test07TelegramPluginsAndMcp(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("parse_mode", posted[1])
         self.assertEqual(posted[1].get("text"), "Привет мир")
 
+    async def test_playbooks_inlined_and_exempt_from_compact_and_prompts_cleaned(self):
+        from config import DEFAULT_GENERAL, DEFAULT_PERSONA
+
+        self.assertNotIn("Умолкаю", DEFAULT_GENERAL)
+        self.assertNotIn("Умолкаю", DEFAULT_PERSONA)
+        self.assertNotIn("Акустический паттерн", DEFAULT_GENERAL)
+        self.assertNotIn("Акустический паттерн", DEFAULT_PERSONA)
+
+        long_pb = "Используй ТОЛЬКО остановку 9-я ул. Соколиной Горы, 12 для маршрута 683. " * 8
+        self.assertGreater(len(long_pb), 250)
+        self.db.add_memory_item(
+            kind="playbook",
+            title="Отслеживание автобусов (дом — 683)",
+            content=long_pb,
+        )
+        self.db.set_provider_enabled("builtin.memory", True)
+        self.db.upsert_provider(
+            provider_id="agent.pc_agy",
+            kind="agy_agent",
+            title="PC agy",
+            enabled=True,
+            config={"url": "http://127.0.0.1:8790", "prompt_hint": "A" * 600},
+        )
+        self.db.upsert_provider(
+            provider_id="mcp.heavy",
+            kind="mcp_http",
+            title="Heavy MCP",
+            enabled=True,
+            config={"url": "http://127.0.0.1:9001/mcp", "prompt_hint": "H" * 600},
+        )
+        reg = PluginRegistry(self.db)
+        register_builtin_plugins(reg)
+        sec = reg.get_active_prompt_sections({}, compact_long=True, max_inline_chars=450)
+        self.assertIn("9-я ул. Соколиной Горы, 12", sec)
+        self.assertNotIn("Detailed Playbooks", sec)
+        self.assertIn("ACTIVE AGY JOBS RIGHT NOW", sec)
+        self.assertIn("get_domain_instructions(domain='mcp.heavy')", sec)
+
 
 if __name__ == "__main__":
     unittest.main()

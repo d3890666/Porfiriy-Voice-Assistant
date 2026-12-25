@@ -1,5 +1,13 @@
 # Журнал изменений (Changelog)
 
+## 1.0.0.75
+- **Плейбуки всегда целиком в системном промпте (на Станции и в Telegram)**:
+  - `backend/plugins/memory.py`: убрана обрезка плейбуков по 250 символам — все активные плейбуки вставляются в промпт целиком (`Active Playbooks / Rules`), рецепты по-прежнему остаются заголовками.
+  - `backend/plugin_registry.py`: `builtin.memory` и `kind="agy_agent"` исключены из `compact_long` (`compact_plugins=True` на Станции), чтобы правила/плейбуки и `ACTIVE AGY JOBS RIGHT NOW` никогда не прятались за `get_domain_instructions(...)`, а большие MCP по-прежнему оставались компактными.
+- **Чистка устаревших хвостов и дублей в промптах**:
+  - `backend/config.py`: удалена жёсткая директива «Умолкаю.», захардкоженная строка Москвы и дубль `CONCISENESS`; «Акустический паттерн не найден.» заменён на «Ничего не нашёл.».
+  - `backend/prompt_builder.py` и `backend/channels/station_ws.py`: объединён дублирующий блок `anti_hallucination` в один `STRICT HONESTY & ANTI-HALLUCINATION`, убрано жёсткое ограничение `1-2 concise spoken sentences` в контексте Станции.
+
 ## 1.0.0.74
 - **Telegram: устойчивость к транзиентным 5xx и таймаутам**:
   - `backend/channels/telegram/gateway.py`: безопасный парсинг тела `getUpdates` (try/except на JSON с фолбэком на короткий `resp.text()`), для транзиентных HTTP `500/502/503/504` первые 2 подряд попытки логируются как `DEBUG`, с 3-й — как `WARNING`, при восстановлении счётчик сбрасывается.

@@ -259,7 +259,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
             "### HARDWARE & SATELLITE CONTEXT:\n"
             "- Device Type: Yandex Station 2 (Native Local openWakeWord + WebSocket Live Audio Stream).\n"
             "- Acoustic Input: Real-time 16kHz PCM stream directly from Station microphones (after DC-blocker & AEC).\n"
-            "- Speech Directive: Output strictly spoken, natural Russian. 1-2 concise spoken sentences."
+            "- Speech Directive: Output strictly spoken, natural Russian without markdown, bullets, or emojis."
             f"{continuity_note}"
             f"{invite_note}"
         )

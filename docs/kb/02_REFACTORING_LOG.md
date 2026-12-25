@@ -2,6 +2,12 @@
 
 ## Хронология и верификация этапов
 
+### 2026-12-25 — Инлайн плейбуков + чистка хвостов в системных промптах (`v1.0.0.75`)
+- `backend/plugins/memory.py`: все активные плейбуки вставляются целиком (без порога 250 символов).
+- `backend/plugin_registry.py`: `builtin.memory` и `agy_agent` исключены из `compact_long` (`compact_plugins=True` на Станции); длинные MCP остаются компактными.
+- `backend/config.py`, `backend/prompt_builder.py`, `backend/channels/station_ws.py`: убрана директива «Умолкаю.», робо-штамп «Акустический паттерн не найден.» (заменён на «Ничего не нашёл.»), хардкод Москвы и дубли `CONCISENESS` / `anti_hallucination`.
+- `tests/test_07_telegram_plugins_mcp.py`: добавлен тест на инлайн длинных плейбуков, исключение `memory`/`agy_agent` из `compact_long` и отсутствие старых хвостов.
+
 ### 2026-12-25 — Надёжность Telegram (`5xx`/таймауты) и автоочистка `arecord` на Станции 2 (`v1.0.0.74`)
 - `backend/plugins/telegram_bot.py`: `_send_direct` переведён на `borrow_http_session()` с 1 ретраем на `(asyncio.TimeoutError, aiohttp.ClientError)`; `edit_message` также использует `borrow_http_session()`.
 - `backend/plugin_registry.py`: подробное логирование ошибок отправки плашки `agy` (`type(exc_b).__name__` и `b_res.get("error")`).

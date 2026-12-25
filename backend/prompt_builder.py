@@ -202,7 +202,7 @@ async def build_system_prompt(
             f"Always call search_music first. If empty, retry once with a simpler query or without media_type.\n"
             f"- Step 2 (Pick & Play): Inspect returned name, artists, album, type, and uri (avoid karaoke/covers/tributes unless asked). "
             f"Call play with the exact uri (player defaults automatically if omitted), and radio_mode=true for artist/genre/mood requests.\n"
-            f"- Speech Output: Reply strictly 'Включаю [Artist - Title].' on success, or 'Акустический паттерн не найден.' if nothing matched."
+            f"- Speech Output: Reply strictly 'Включаю [Artist - Title].' on success, or 'Ничего не нашёл.' if nothing matched."
         )
     else:
         modular_parts = []
@@ -217,12 +217,6 @@ async def build_system_prompt(
                 modular_parts.append(f"### {title}\n{val.strip()}")
 
         prompt_base = "\n\n".join(modular_parts) or (options.get("system_prompt", "") or "").strip()
-        anti_hallucination = (
-            "CRITICAL DIRECTIVE: NEVER fabricate or claim you performed a smart home action, set a timer/alarm, "
-            "created a reminder, or scheduled a background watcher unless you have explicitly called the corresponding tool "
-            "(e.g. call_ha_service, schedule_create, schedule_manage) and received status='success'/'scheduled'/'ok'. "
-            "Devices under domain 'switch' can also control lights or appliances; use them when appropriate."
-        )
 
         devices_text = ""
         data_actions_text = ""
@@ -233,7 +227,7 @@ async def build_system_prompt(
             except Exception as e:
                 logger.warning(f"Failed to fetch HA entities/actions for prompt: {e}")
 
-        parts = [p for p in (prompt_base, anti_hallucination) if p]
+        parts = [p for p in (prompt_base,) if p]
         try:
             from scenarios_manager import scenarios_manager_singleton
             sc_block = scenarios_manager_singleton.format_prompt_block()
@@ -325,7 +319,9 @@ async def build_system_prompt(
 
     parts.append(
         "### STRICT HONESTY & ANTI-HALLUCINATION:\n"
-        "- NEVER claim you saw, checked, rotated, turned on/off, or found something unless you ACTUALLY called the corresponding tool in THIS turn and received its real result.\n"
+        "- NEVER fabricate or claim you performed a smart home action, set a timer/alarm, created a reminder, scheduled a background watcher, "
+        "saw, checked, rotated, turned on/off, or found something unless you ACTUALLY called the corresponding tool in THIS turn "
+        "(e.g. call_ha_service, schedule_create, schedule_manage) and received its real result ('success'/'scheduled'/'ok').\n"
         "- Moving a camera (`select_option`/`move_to_preset`/PTZ) NEVER returns an image. After ANY camera move, you MUST call `inspect_camera(..., delay_seconds=3)` before describing what is in view.\n"
         "- When searching for a person/object on a PTZ camera, check the current view first; if not found, switch to OTHER presets (not the current one) and call `inspect_camera(..., delay_seconds=3)` after each move.\n"
         "- When asked to inspect the whole house ('осмотри весь дом', 'кто где дома') or find a person/pet, inspect ALL indoor cameras AND sweep PTZ cameras through their OTHER presets (`select_option` -> `inspect_camera(..., delay_seconds=3)` after each move) so blind spots are checked.\n"

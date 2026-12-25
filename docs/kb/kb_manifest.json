@@ -924,33 +924,33 @@
   },
   {
    "path": "backend/config.py",
-   "lines": 297,
+   "lines": 292,
    "doc": "",
    "classes": [],
    "functions": [
     {
      "name": "get_addon_version",
-     "line": 130
+     "line": 125
     },
     {
      "name": "get_active_api_key",
-     "line": 156
+     "line": 151
     },
     {
      "name": "get_available_models",
-     "line": 168
+     "line": 163
     },
     {
      "name": "refresh_available_models",
-     "line": 172
+     "line": 167
     },
     {
      "name": "get_options",
-     "line": 188
+     "line": 183
     },
     {
      "name": "save_options",
-     "line": 277
+     "line": 272
     }
    ]
   },
@@ -1452,7 +1452,7 @@
   },
   {
    "path": "backend/plugin_registry.py",
-   "lines": 1152,
+   "lines": 1153,
    "doc": "",
    "classes": [
     {
@@ -1743,7 +1743,7 @@
   },
   {
    "path": "backend/plugins/memory.py",
-   "lines": 287,
+   "lines": 278,
    "doc": "",
    "classes": [
     {
@@ -1911,7 +1911,7 @@
   },
   {
    "path": "backend/prompt_builder.py",
-   "lines": 360,
+   "lines": 356,
    "doc": "",
    "classes": [],
    "functions": [
@@ -3717,6 +3717,6 @@
  "stats": {
   "modules": 91,
   "routes": 140,
-  "lines": 42702
+  "lines": 42685
  }
 }
