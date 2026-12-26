@@ -1,5 +1,9 @@
 # Журнал изменений (Changelog)
 
+## 1.0.0.79
+- **Фикс сохранения `intercom_auto_watch_mode` в Web UI**:
+  - `backend/api/system_cluster_schedules_routes.py`: добавлено поле `intercom_auto_watch_mode` в `allowed_fields` и валидация значений (`off`, `on_leave_30m`, `while_away`, `always`) в `POST /api/global` (раньше отбрасывалось при сохранении из вкладки «Плагины → Домофон»).
+
 ## 1.0.0.78
 - **Режимы авто-слежки домофона (`off`, `on_leave_30m`, `while_away`, `always`)**:
   - `backend/presence_proxy.py`: добавлены `add_on_change_callback(...)` (вызывается вне `_lock` на реальные переходы, не срабатывает на `sync_all()` и `unavailable`) и `is_anyone_away()`.

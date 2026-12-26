@@ -178,7 +178,7 @@ class SystemClusterSchedulesRoutesMixin:
                 "intercom_camera_entity", "intercom_switch_entity", "intercom_ring_sensor",
                 "intercom_min_face_pct", "intercom_yunet_score", "intercom_gemini_confidence",
                 "intercom_fps", "intercom_sface_threshold",
-                "intercom_debug_tg", "intercom_dry_run", "intercom_open_on_ring", "intercom_require_gemini",
+                "intercom_debug_tg", "intercom_dry_run", "intercom_open_on_ring", "intercom_auto_watch_mode", "intercom_require_gemini",
             ]
             
             for field in allowed_fields:
@@ -267,6 +267,10 @@ class SystemClusterSchedulesRoutesMixin:
                     elif field == "quiet_mode_force":
                         if str(val).strip().lower() in ("auto", "on", "off"):
                             updated_opts[field] = str(val).strip().lower()
+                    elif field == "intercom_auto_watch_mode":
+                        mval = str(val or "off").strip().lower()
+                        if mval in ("off", "on_leave_30m", "while_away", "always"):
+                            updated_opts[field] = mval
                     elif field == "big_models_threshold_chars":
                         try:
                             updated_opts[field] = max(500, min(100000, int(val)))
