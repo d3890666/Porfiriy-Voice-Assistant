@@ -159,8 +159,9 @@ class HomelabPlugin(PorfiriyPlugin):
             {
                 "name": "homelab_audit_logs_to_agy",
                 "description": (
-                    "Бесплатная (0 токенов) проверка лога Порфирия за последние N часов на ERROR/CRITICAL/Traceback/WARNING. "
-                    "Если ошибок нет — молчит. Если есть — отправляет выжимку в agy (read-only в локальном репозитории) "
+                    "Бесплатная (0 токенов) проверка лога Порфирия за последние N часов на ERROR/CRITICAL/Traceback "
+                    "или повторяющиеся WARNING (от 3 раз). Если серьёзных проблем нет — молчит. "
+                    "Если есть — отправляет выжимку в agy (read-only в локальном репозитории) "
                     "для разбора причины и генерации готового промпта для исправления в Telegram."
                 ),
                 "parameters": {
@@ -439,8 +440,10 @@ class HomelabPlugin(PorfiriyPlugin):
         }
 
     @staticmethod
-    def _collect_recent_log_issues(hours: int = 6, max_chars: int = 6000) -> Dict[str, Any]:
-        """Scans porfiriy.log for ERROR/CRITICAL/Traceback/WARNING entries within the last `hours` hours."""
+    def _collect_recent_log_issues(
+        hours: int = 6, max_chars: int = 6000, min_warning_repeats: int = 3
+    ) -> Dict[str, Any]:
+        """Scans porfiriy.log for ERROR/CRITICAL/Traceback or repeated WARNING (>= min_warning_repeats) within the last `hours` hours."""
         import datetime as _dt
         log_candidates = [
             "/data/logs/porfiriy.log",
@@ -448,7 +451,10 @@ class HomelabPlugin(PorfiriyPlugin):
         ]
         log_path = next((p for p in log_candidates if os.path.exists(p)), "")
         if not log_path:
-            return {"log_path": "", "issues_count": 0, "error_count": 0, "warning_count": 0, "digest": ""}
+            return {
+                "log_path": "", "issues_count": 0, "unique_count": 0,
+                "error_count": 0, "warning_count": 0, "ignored_warnings": 0, "digest": "",
+            }
 
         cutoff = _dt.datetime.now() - _dt.timedelta(hours=max(1, int(hours or 6)))
         ts_re = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})")
@@ -458,24 +464,29 @@ class HomelabPlugin(PorfiriyPlugin):
             "connectionclosedok",
             "client disconnected cleanly",
         )
-        entries: List[str] = []
+        entries: List[tuple] = []
         error_count = 0
-        warning_count = 0
         in_recent = False
         collecting_tb = False
         cur_block: List[str] = []
+        cur_sev = "warning"
 
         def _flush_block() -> None:
-            nonlocal cur_block
+            nonlocal cur_block, cur_sev
             if cur_block:
-                entries.append("\n".join(cur_block)[:900])
+                entries.append((cur_sev, "\n".join(cur_block)[:900]))
                 cur_block = []
+                cur_sev = "warning"
 
         try:
             with open(log_path, "r", encoding="utf-8", errors="replace") as f:
                 lines = f.readlines()[-4000:]
         except Exception as exc:
-            return {"log_path": log_path, "issues_count": 0, "error_count": 0, "warning_count": 0, "digest": "", "error": str(exc)}
+            return {
+                "log_path": log_path, "issues_count": 0, "unique_count": 0,
+                "error_count": 0, "warning_count": 0, "ignored_warnings": 0,
+                "digest": "", "error": str(exc),
+            }
 
         for raw in lines:
             line = raw.rstrip("\r\n")
@@ -495,12 +506,17 @@ class HomelabPlugin(PorfiriyPlugin):
                     continue
                 if " - ERROR - " in line or " - CRITICAL - " in line:
                     error_count += 1
+                    cur_sev = "error"
                     cur_block = [line]
                     collecting_tb = True
                 elif " - WARNING - " in line:
-                    warning_count += 1
+                    cur_sev = "warning"
                     cur_block = [line]
-            elif in_recent and (collecting_tb or line.startswith("Traceback ") or line.startswith("  ")):
+            elif in_recent and (collecting_tb or line.startswith("Traceback ") or (bool(cur_block) and line.startswith("  "))):
+                if not cur_block and line.startswith("Traceback "):
+                    error_count += 1
+                    cur_sev = "error"
+                    collecting_tb = True
                 cur_block.append(line)
                 if len(cur_block) >= 18:
                     _flush_block()
@@ -509,16 +525,27 @@ class HomelabPlugin(PorfiriyPlugin):
 
         # Deduplicate repeated entries (ignoring timestamp prefix)
         grouped: Dict[str, Dict[str, Any]] = {}
-        for ent in entries:
+        for sev, ent in entries:
             sig = ts_re.sub("", ent, count=1).strip()[:220]
             if sig in grouped:
                 grouped[sig]["count"] += 1
+                if sev == "error":
+                    grouped[sig]["severity"] = "error"
             else:
-                grouped[sig] = {"count": 1, "sample": ent}
+                grouped[sig] = {"severity": sev, "count": 1, "sample": ent}
+
+        significant = [
+            g for g in grouped.values()
+            if g["severity"] == "error" or g["count"] >= min_warning_repeats
+        ]
+        ignored_warnings = sum(
+            g["count"] for g in grouped.values()
+            if g["severity"] == "warning" and g["count"] < min_warning_repeats
+        )
 
         out_lines: List[str] = []
         total_len = 0
-        for g in grouped.values():
+        for g in significant:
             prefix = f"[x{g['count']}] " if g["count"] > 1 else ""
             chunk = prefix + g["sample"]
             if total_len + len(chunk) > max_chars:
@@ -526,13 +553,17 @@ class HomelabPlugin(PorfiriyPlugin):
             out_lines.append(chunk)
             total_len += len(chunk) + 2
 
+        sig_error_count = sum(g["count"] for g in significant if g["severity"] == "error")
+        sig_warning_count = sum(g["count"] for g in significant if g["severity"] == "warning")
+
         return {
             "log_path": log_path,
             "hours": max(1, int(hours or 6)),
-            "issues_count": error_count + warning_count,
-            "unique_count": len(grouped),
-            "error_count": error_count,
-            "warning_count": warning_count,
+            "issues_count": sig_error_count + sig_warning_count,
+            "unique_count": len(significant),
+            "error_count": sig_error_count,
+            "warning_count": sig_warning_count,
+            "ignored_warnings": ignored_warnings,
             "digest": "\n\n".join(out_lines),
         }
 
@@ -548,12 +579,19 @@ class HomelabPlugin(PorfiriyPlugin):
             target = str(args.get("target") or "denis").strip() or "denis"
             scan = self._collect_recent_log_issues(hours=hours)
             if not scan.get("issues_count") and not force:
+                ignored_w = int(scan.get("ignored_warnings") or 0)
+                summary = (
+                    f"За последние {hours} ч серьёзных ошибок не найдено (единичных warning пропущено: {ignored_w})."
+                    if ignored_w > 0
+                    else f"За последние {hours} ч серьёзных ошибок и повторяющихся предупреждений не найдено."
+                )
                 return {
                     "status": "ok",
                     "skipped_agy": True,
                     "hours": hours,
                     "issues_count": 0,
-                    "summary": f"За последние {hours} ч ошибок и предупреждений не найдено.",
+                    "ignored_warnings": ignored_w,
+                    "summary": summary,
                 }
             try:
                 from ..agy_agent_client import (
