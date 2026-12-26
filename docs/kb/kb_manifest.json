@@ -2,7 +2,7 @@
  "modules": [
   {
    "path": "backend/agy_agent_client.py",
-   "lines": 854,
+   "lines": 888,
    "doc": "Client & restart-surviving job watcher for Antigravity CLI (`agy`) Bridge (`agy_agent`).",
    "classes": [
     {
@@ -18,7 +18,7 @@
     },
     {
      "name": "AgyAgentClient",
-     "line": 177,
+     "line": 179,
      "methods": [
       "_cfg_from_provider",
       "_request",
@@ -34,7 +34,7 @@
     },
     {
      "name": "AgyJobWatcher",
-     "line": 567,
+     "line": 569,
      "methods": [
       "__init__",
       "_load_jobs",
@@ -57,51 +57,51 @@
     },
     {
      "name": "lookup_agy_thread",
-     "line": 107
+     "line": 109
     },
     {
      "name": "_join_url",
-     "line": 124
+     "line": 126
     },
     {
      "name": "_auth_headers",
-     "line": 128
+     "line": 130
     },
     {
      "name": "resolve_model_for_complexity",
-     "line": 136
+     "line": 138
     },
     {
      "name": "extract_agent_suggested_actions",
-     "line": 155
+     "line": 157
     },
     {
      "name": "build_managed_mcps_for_agent",
-     "line": 322
+     "line": 324
     },
     {
      "name": "markdown_to_telegram_html",
-     "line": 363
+     "line": 365
     },
     {
      "name": "split_telegram_html_chunks",
-     "line": 462
+     "line": 464
     },
     {
      "name": "format_agy_report_html",
-     "line": 486
+     "line": 488
     },
     {
      "name": "resolve_default_agy_provider",
-     "line": 523
+     "line": 525
     },
     {
      "name": "sync_agent_mcps_for_provider",
-     "line": 535
+     "line": 537
     },
     {
      "name": "sync_linked_agents_for_mcp",
-     "line": 549
+     "line": 551
     }
    ]
   },
@@ -286,7 +286,7 @@
   },
   {
    "path": "backend/api/system_cluster_schedules_routes.py",
-   "lines": 1029,
+   "lines": 1033,
    "doc": "Global Options, Phrases, Memory, Persistent Schedules, Intercom Watch, Quiet Mode, Logs, Camera, Backup & Multi-Home Cluster P2P Routes.",
    "classes": [
     {
@@ -729,7 +729,7 @@
   },
   {
    "path": "backend/channels/telegram/gateway.py",
-   "lines": 829,
+   "lines": 831,
    "doc": "Telegram Bot Gateway Channel Adapter (`TelegramBotGateway`).",
    "classes": [
     {
@@ -1532,7 +1532,7 @@
   },
   {
    "path": "backend/plugins/homelab.py",
-   "lines": 874,
+   "lines": 974,
    "doc": "",
    "classes": [
     {
@@ -1545,6 +1545,7 @@
       "_collect_status",
       "_diagnose_internet",
       "_collect_recent_log_issues",
+      "_append_log_backlog",
       "execute_tool"
      ]
     }
@@ -2583,7 +2584,7 @@
   },
   {
    "path": "backend/tg_actions.py",
-   "lines": 603,
+   "lines": 631,
    "doc": "",
    "classes": [
     {
@@ -3725,6 +3726,6 @@
  "stats": {
   "modules": 91,
   "routes": 140,
-  "lines": 42911
+  "lines": 43079
  }
 }

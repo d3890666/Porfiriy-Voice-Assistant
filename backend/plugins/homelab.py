@@ -159,10 +159,10 @@ class HomelabPlugin(PorfiriyPlugin):
             {
                 "name": "homelab_audit_logs_to_agy",
                 "description": (
-                    "Бесплатная (0 токенов) проверка лога Порфирия за последние N часов на ERROR/CRITICAL/Traceback "
-                    "или повторяющиеся WARNING (от 3 раз). Если серьёзных проблем нет — молчит. "
-                    "Если есть — отправляет выжимку в agy (read-only в локальном репозитории) "
-                    "для разбора причины и генерации готового промпта для исправления в Telegram."
+                    "Бесплатная (0 токенов) двухуровневая проверка лога Порфирия за последние N часов: "
+                    "мелкие повторяющиеся WARNING (3–9 раз) тихо складываются в локальный накопитель homelab_log_backlog "
+                    "без запуска agy; при серьёзных проблемах (ERROR/CRITICAL/Traceback или шторм WARNING от 10 раз) "
+                    "запускает agy (с безопасным git pull --ff-only) и шлёт аларм в Telegram с кнопкой исправления."
                 ),
                 "parameters": {
                     "type": "object",
@@ -441,9 +441,16 @@ class HomelabPlugin(PorfiriyPlugin):
 
     @staticmethod
     def _collect_recent_log_issues(
-        hours: int = 6, max_chars: int = 6000, min_warning_repeats: int = 3
+        hours: int = 6,
+        max_chars: int = 6000,
+        min_warning_repeats: int = 3,
+        storm_warning_repeats: int = 10,
     ) -> Dict[str, Any]:
-        """Scans porfiriy.log for ERROR/CRITICAL/Traceback or repeated WARNING (>= min_warning_repeats) within the last `hours` hours."""
+        """Two-tier scan of porfiriy.log within the last `hours` hours:
+        - severe: ERROR/CRITICAL/Traceback OR WARNING repeated >= storm_warning_repeats (triggers agy alarm)
+        - minor: WARNING repeated min_warning_repeats..storm_warning_repeats-1 (stored in homelab_log_backlog)
+        - ignored: WARNING repeated < min_warning_repeats
+        """
         import datetime as _dt
         log_candidates = [
             "/data/logs/porfiriy.log",
@@ -452,7 +459,10 @@ class HomelabPlugin(PorfiriyPlugin):
         log_path = next((p for p in log_candidates if os.path.exists(p)), "")
         if not log_path:
             return {
-                "log_path": "", "issues_count": 0, "unique_count": 0,
+                "log_path": "", "hours": max(1, int(hours or 6)),
+                "issues_count": 0, "unique_count": 0,
+                "severe_count": 0, "severe_unique": 0, "severe_digest": "",
+                "minor_count": 0, "minor_items": [],
                 "error_count": 0, "warning_count": 0, "ignored_warnings": 0, "digest": "",
             }
 
@@ -465,7 +475,6 @@ class HomelabPlugin(PorfiriyPlugin):
             "client disconnected cleanly",
         )
         entries: List[tuple] = []
-        error_count = 0
         in_recent = False
         collecting_tb = False
         cur_block: List[str] = []
@@ -483,7 +492,10 @@ class HomelabPlugin(PorfiriyPlugin):
                 lines = f.readlines()[-4000:]
         except Exception as exc:
             return {
-                "log_path": log_path, "issues_count": 0, "unique_count": 0,
+                "log_path": log_path, "hours": max(1, int(hours or 6)),
+                "issues_count": 0, "unique_count": 0,
+                "severe_count": 0, "severe_unique": 0, "severe_digest": "",
+                "minor_count": 0, "minor_items": [],
                 "error_count": 0, "warning_count": 0, "ignored_warnings": 0,
                 "digest": "", "error": str(exc),
             }
@@ -505,7 +517,6 @@ class HomelabPlugin(PorfiriyPlugin):
                 if any(nm in low for nm in noise_markers):
                     continue
                 if " - ERROR - " in line or " - CRITICAL - " in line:
-                    error_count += 1
                     cur_sev = "error"
                     cur_block = [line]
                     collecting_tb = True
@@ -514,7 +525,6 @@ class HomelabPlugin(PorfiriyPlugin):
                     cur_block = [line]
             elif in_recent and (collecting_tb or line.startswith("Traceback ") or (bool(cur_block) and line.startswith("  "))):
                 if not cur_block and line.startswith("Traceback "):
-                    error_count += 1
                     cur_sev = "error"
                     collecting_tb = True
                 cur_block.append(line)
@@ -532,11 +542,15 @@ class HomelabPlugin(PorfiriyPlugin):
                 if sev == "error":
                     grouped[sig]["severity"] = "error"
             else:
-                grouped[sig] = {"severity": sev, "count": 1, "sample": ent}
+                grouped[sig] = {"sig": sig, "severity": sev, "count": 1, "sample": ent}
 
-        significant = [
+        severe = [
             g for g in grouped.values()
-            if g["severity"] == "error" or g["count"] >= min_warning_repeats
+            if g["severity"] == "error" or g["count"] >= storm_warning_repeats
+        ]
+        minor = [
+            g for g in grouped.values()
+            if g["severity"] == "warning" and min_warning_repeats <= g["count"] < storm_warning_repeats
         ]
         ignored_warnings = sum(
             g["count"] for g in grouped.values()
@@ -545,7 +559,7 @@ class HomelabPlugin(PorfiriyPlugin):
 
         out_lines: List[str] = []
         total_len = 0
-        for g in significant:
+        for g in severe:
             prefix = f"[x{g['count']}] " if g["count"] > 1 else ""
             chunk = prefix + g["sample"]
             if total_len + len(chunk) > max_chars:
@@ -553,19 +567,55 @@ class HomelabPlugin(PorfiriyPlugin):
             out_lines.append(chunk)
             total_len += len(chunk) + 2
 
-        sig_error_count = sum(g["count"] for g in significant if g["severity"] == "error")
-        sig_warning_count = sum(g["count"] for g in significant if g["severity"] == "warning")
+        severe_digest = "\n\n".join(out_lines)
+        sig_error_count = sum(g["count"] for g in severe if g["severity"] == "error")
+        sig_warning_count = sum(g["count"] for g in severe if g["severity"] == "warning")
+        severe_count = sig_error_count + sig_warning_count
+        minor_count = sum(g["count"] for g in minor)
+        minor_items = [
+            {"sig": g["sig"], "count": g["count"], "sample": g["sample"]}
+            for g in minor
+        ]
 
         return {
             "log_path": log_path,
             "hours": max(1, int(hours or 6)),
-            "issues_count": sig_error_count + sig_warning_count,
-            "unique_count": len(significant),
+            "issues_count": severe_count,
+            "unique_count": len(severe),
+            "severe_count": severe_count,
+            "severe_unique": len(severe),
+            "severe_digest": severe_digest,
+            "minor_count": minor_count,
+            "minor_items": minor_items,
             "error_count": sig_error_count,
             "warning_count": sig_warning_count,
             "ignored_warnings": ignored_warnings,
-            "digest": "\n\n".join(out_lines),
+            "digest": severe_digest,
         }
+
+    @staticmethod
+    def _append_log_backlog(db: Any, minor_items: List[Dict[str, Any]], max_items: int = 40) -> int:
+        if not db or not minor_items:
+            return 0
+        import datetime as _dt
+        now_iso = _dt.datetime.now(_dt.timezone.utc).replace(microsecond=0).isoformat()
+        raw = db.get_kv("homelab_log_backlog", {"items": {}})
+        items = dict(raw.get("items") or {}) if isinstance(raw, dict) else {}
+        for it in minor_items:
+            sig = str(it.get("sig") or "").strip()[:220]
+            if not sig:
+                continue
+            prev = items.get(sig) if isinstance(items.get(sig), dict) else {}
+            items[sig] = {
+                "count": int(prev.get("count") or 0) + int(it.get("count") or 1),
+                "last_seen": now_iso,
+                "sample": str(it.get("sample") or prev.get("sample") or "")[:500],
+            }
+        if len(items) > max_items:
+            ordered = sorted(items.items(), key=lambda kv: str((kv[1] or {}).get("last_seen") or ""))
+            items = dict(ordered[-max_items:])
+        db.set_kv("homelab_log_backlog", {"items": items, "updated_at": now_iso}, sync_scope="local")
+        return len(items)
 
     async def execute_tool(self, tool_name: str, args: Dict[str, Any], ctx: Dict[str, Any]) -> Dict[str, Any]:
         db = ctx.get("db")
@@ -578,17 +628,26 @@ class HomelabPlugin(PorfiriyPlugin):
             force = bool(args.get("force", False))
             target = str(args.get("target") or "denis").strip() or "denis"
             scan = self._collect_recent_log_issues(hours=hours)
-            if not scan.get("issues_count") and not force:
+            backlog_total = 0
+            if scan.get("minor_items") and db:
+                backlog_total = self._append_log_backlog(db, scan["minor_items"])
+            if not scan.get("severe_count") and not force:
                 ignored_w = int(scan.get("ignored_warnings") or 0)
-                summary = (
-                    f"За последние {hours} ч серьёзных ошибок не найдено (единичных warning пропущено: {ignored_w})."
-                    if ignored_w > 0
-                    else f"За последние {hours} ч серьёзных ошибок и повторяющихся предупреждений не найдено."
-                )
+                minor_added = int(scan.get("minor_count") or 0)
+                parts_s = [f"За последние {hours} ч серьёзных ошибок не найдено"]
+                details_s = []
+                if minor_added > 0:
+                    details_s.append(f"в бэклог добавлено warning: {minor_added}, всего тем: {backlog_total}")
+                if ignored_w > 0:
+                    details_s.append(f"единичных пропущено: {ignored_w}")
+                summary = parts_s[0] + (f" ({'; '.join(details_s)})." if details_s else ".")
                 return {
                     "status": "ok",
                     "skipped_agy": True,
                     "hours": hours,
+                    "severe_count": 0,
+                    "minor_added": minor_added,
+                    "backlog_total": backlog_total,
                     "issues_count": 0,
                     "ignored_warnings": ignored_w,
                     "summary": summary,
@@ -611,13 +670,14 @@ class HomelabPlugin(PorfiriyPlugin):
             if not ag_prov:
                 return {"status": "error", "error": "Активный провайдер agy_agent не найден", **scan}
             ag_cfg = AgyAgentClient._cfg_from_provider(ag_prov)
-            digest = scan.get("digest") or "(Ошибок не найдено — запрошена ручная проверка.)"
+            digest = scan.get("severe_digest") or scan.get("digest") or "(Ошибок не найдено — запрошена ручная проверка.)"
             repo_dir = r"C:\Users\denis\.gemini\antigravity\scratch\Porfiriy-Voice-Assistant"
             audit_prompt = (
-                f"Строго READ-ONLY аудит логов Порфирия за последние {hours} ч "
-                f"(errors={scan.get('error_count', 0)}, warnings={scan.get('warning_count', 0)}, unique={scan.get('unique_count', 0)}).\n"
+                f"🚨 АЛАРМ — строго READ-ONLY аудит серьёзных ошибок Порфирия за последние {hours} ч "
+                f"(errors={scan.get('error_count', 0)}, storm_warnings={scan.get('warning_count', 0)}, unique={scan.get('severe_unique', 0)}).\n"
                 f"НЕ редактируй файлы, НЕ делай git push и НЕ перезапускай сервисы.\n"
-                f"Открой нужные файлы прямо в существующем локальном репозитории `{repo_dir}` и найди первопричины.\n\n"
+                f"Перед чтением кода в локальном репозитории `{repo_dir}` выполни `git status --porcelain`: "
+                f"если рабочее дерево чистое — сделай `git pull --ff-only`; если есть незакоммиченные правки — не трогай их и упомяни об этом в отчёте.\n\n"
                 "Формат ответа (компактно для Telegram):\n"
                 "1. **Что случилось и почему** (1–3 конкретных пункта с файлами/функциями; отдели реальные баги от безобидного сетевого шума).\n"
                 "2. **Критичность:** низкая / средняя / высокая.\n"
@@ -649,8 +709,8 @@ class HomelabPlugin(PorfiriyPlugin):
                         ha_api=ctx.get("ha_api"),
                         target=target,
                         text=(
-                            f"🚀 <b>Аудит логов за {hours} ч запущен</b> (<code>{jid}</code>)\n"
-                            f"Найдено: {scan.get('error_count', 0)} error, {scan.get('warning_count', 0)} warning"
+                            f"🚨 <b>АЛАРМ: аудит логов за {hours} ч запущен</b> (<code>{jid}</code>)\n"
+                            f"Найдено: {scan.get('error_count', 0)} error, {scan.get('warning_count', 0)} storm warning"
                         ),
                         parse_mode="HTML",
                         disable_web_page_preview=True,
@@ -669,6 +729,8 @@ class HomelabPlugin(PorfiriyPlugin):
                 timeout_s=300,
                 status_msg_id=status_msg_id,
                 model_used=str(sub.get("model_used") or ag_cfg["model_balanced"]),
+                job_kind="log_audit",
+                workdir=repo_dir,
             )
             return {
                 "status": "ok",

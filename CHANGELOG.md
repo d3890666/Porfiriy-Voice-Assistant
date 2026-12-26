@@ -1,5 +1,11 @@
 # Журнал изменений (Changelog)
 
+## 1.0.0.82
+- **Двухуровневый аудит логов и кнопка «🔧 Исправить и обновить HA» в Telegram**:
+  - `backend/plugins/homelab.py`: повторяющиеся `WARNING` (`3–9` раз за 6 ч) тихо накапливаются в локальном `homelab_log_backlog` (SQLite) без запуска `agy` и без спама в Telegram; `ERROR`/`CRITICAL`/`Traceback` или шторм `WARNING` (`≥ 10` раз) запускают `agy` с безопасным `git pull --ff-only` (при чистом дереве) и шлют аларм в Telegram (`job_kind="log_audit"`, `workdir=repo_dir`).
+  - `backend/agy_agent_client.py`: в отчёт `log_audit` добавлена кнопка **«🔧 Исправить и обновить HA»** (`mode="code"`, `workdir=repo_dir`, проверка чистого `git status` перед правкой и деплоем); `save_agy_thread` и `AgyJobWatcher.register_job` сохраняют `workdir` и `job_kind`.
+  - `backend/tg_actions.py` и `backend/channels/telegram/gateway.py`: поддержка `workdir`, `mode` и стартовой плашки с live-прогрессом в `_handle_agy_followup` и при текстовом Reply в ветку агента.
+
 ## 1.0.0.81
 - **Менее шумный аудит логов `homelab_audit_logs_to_agy`**:
   - `backend/plugins/homelab.py`: запуск `agy` теперь происходит только при `ERROR`/`CRITICAL`/`Traceback` или если один и тот же `WARNING` повторился **3+ раза** (единичные предупреждения игнорируются и пишутся в `ignored_warnings`).

@@ -74,6 +74,7 @@ def save_agy_thread(
     conversation_id: str,
     provider_id: str,
     topic: str = "",
+    workdir: str = "",
 ) -> None:
     """Stores Telegram message_id -> agy conversation_id mapping (shared Moscow <-> Dacha)."""
     if not tg_msg_id or not conversation_id:
@@ -93,6 +94,7 @@ def save_agy_thread(
         "conversation_id": str(conversation_id),
         "provider_id": str(provider_id),
         "topic": str(topic or "")[:120],
+        "workdir": str(workdir or ""),
         "updated_at": now,
     }
     if len(threads) > AGY_THREADS_MAX:
@@ -602,6 +604,8 @@ class AgyJobWatcher(PersistentWatcherBase):
         reply_to_msg_id: Optional[int] = None,
         status_msg_id: Optional[int] = None,
         model_used: str = "",
+        job_kind: str = "",
+        workdir: str = "",
     ) -> None:
         jobs = self._load_jobs()
         now = time.time()
@@ -616,6 +620,8 @@ class AgyJobWatcher(PersistentWatcherBase):
             "reply_to_msg_id": reply_to_msg_id,
             "status_msg_id": status_msg_id,
             "model_used": str(model_used or ""),
+            "job_kind": str(job_kind or ""),
+            "workdir": str(workdir or ""),
             "last_progress_text": "",
             "last_progress_ts": now,
             "created_at": now,
@@ -681,7 +687,31 @@ class AgyJobWatcher(PersistentWatcherBase):
                 except ImportError:
                     from tg_actions import action_manager
                 clean_md, extra_actions = extract_agent_suggested_actions(str(job.get("result_text") or ""))
-                rows = [[
+                rows = []
+                if str(meta.get("job_kind") or "") == "log_audit" and conv_id:
+                    fix_prompt = (
+                        "Ограничение READ-ONLY снято — пользователь нажал кнопку «Исправить и обновить HA».\n"
+                        "1. Сначала проверь `git status --porcelain`: если рабочее дерево НЕ чистое (есть чужие незакоммиченные правки), "
+                        "ОСТАНОВИСЬ и сообщи об этом в Telegram, ничего не изменяя.\n"
+                        "2. Если дерево чистое — выполни `git pull --ff-only`.\n"
+                        "3. Примени предложенное выше исправление строго по правилам AGENTS.md, прогони проверки (`py_compile` / тесты).\n"
+                        "4. Подними версию в `config.yaml`, добавь запись в `CHANGELOG.md`, закоммить и запушь в `origin main`.\n"
+                        "5. Обнови аддон на `ha-moscow` и `ha-dacha`, проверь статус `started` и кратко отчитайся."
+                    )
+                    rows.append([
+                        {
+                            "text": "🔧 Исправить и обновить HA",
+                            "action_type": "agy_followup",
+                            "payload": {
+                                "conversation_id": conv_id,
+                                "provider_id": prov_id,
+                                "workdir": str(meta.get("workdir") or ""),
+                                "mode": "code",
+                                "prompt": fix_prompt,
+                            },
+                        }
+                    ])
+                rows.append([
                     {
                         "text": "🔔 В отслеживание",
                         "action_type": "agy_watch_prepare",
@@ -701,7 +731,7 @@ class AgyJobWatcher(PersistentWatcherBase):
                             "content": clean_md[:1200],
                         },
                     },
-                ]]
+                ])
                 if extra_actions and conv_id:
                     rows.append([
                         {
@@ -739,7 +769,11 @@ class AgyJobWatcher(PersistentWatcherBase):
                 )
                 msg_id = res.get("message_id") if isinstance(res, dict) else None
                 if msg_id and conv_id:
-                    save_agy_thread(db, msg_id, conv_id, prov_id, str(meta.get("prompt") or ""))
+                    save_agy_thread(
+                        db, msg_id, conv_id, prov_id,
+                        str(meta.get("prompt") or ""),
+                        workdir=str(meta.get("workdir") or ""),
+                    )
         except Exception as exc:
             logger.warning(f"[AGY_WATCHER] Failed to send Telegram report for {meta.get('job_id')}: {exc}")
 

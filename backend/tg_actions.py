@@ -398,33 +398,61 @@ class TelegramActionManager:
         cfg = AgyAgentClient._cfg_from_provider(prov)
         prompt = str(payload.get("prompt") or "").strip()
         conv_id = str(payload.get("conversation_id") or "").strip()
+        workdir = str(payload.get("workdir") or cfg["workdir"]).strip() or cfg["workdir"]
+        mode = str(payload.get("mode") or "research").strip().lower()
+        if mode not in ("research", "plan", "code"):
+            mode = "research"
         if not prompt:
             return "Пустая задача для продолжения."
         sub = await agy_agent_client_singleton.submit_job(
             cfg["url"],
             prompt=prompt,
-            mode="research",
+            mode=mode,
             model=cfg["model_balanced"],
             fallback_model=cfg["fallback_model"],
             min_quota_pct=cfg["min_quota_pct"],
             conversation_id=conv_id,
             timeout_s=cfg["timeout_s"],
-            workdir=cfg["workdir"],
+            workdir=workdir,
             api_token=cfg["api_token"],
         )
         if not sub.get("success") or not sub.get("job_id"):
             return f"Не удалось запустить агента: {sub.get('error')}"
         jid = str(sub["job_id"])
+        status_msg_id = None
+        tg_prov = db.get_provider("builtin.telegram_bot", mask_secrets=False)
+        if tg_prov and tg_prov.get("enabled"):
+            try:
+                try:
+                    from .plugins.telegram_bot import TelegramBotPlugin
+                except ImportError:
+                    from plugins.telegram_bot import TelegramBotPlugin
+                badge = "🔧 <b>Исправление запущено</b>" if mode == "code" else "🚀 <b>Агент agy запущен</b>"
+                b_res = await TelegramBotPlugin.send_message(
+                    db=db,
+                    provider=tg_prov,
+                    ha_api=ctx.get("ha_api"),
+                    target=chat_id,
+                    text=f"{badge} (<code>{jid}</code>)",
+                    parse_mode="HTML",
+                    disable_web_page_preview=True,
+                )
+                if isinstance(b_res, dict) and b_res.get("status") == "ok":
+                    status_msg_id = b_res.get("message_id")
+            except Exception:
+                pass
         agy_job_watcher_singleton.register_job(
             jid,
             provider_id=prov["id"],
             provider_title=str(prov.get("title") or prov["id"]),
             prompt=prompt,
-            mode="research",
+            mode=mode,
             tg_target=chat_id,
             timeout_s=cfg["timeout_s"],
             conversation_id=conv_id,
             reply_to_msg_id=ctx.get("message_id"),
+            status_msg_id=status_msg_id,
+            workdir=workdir,
         )
         return f"🤖 Продолжаю ветку агента ({jid})…"
 

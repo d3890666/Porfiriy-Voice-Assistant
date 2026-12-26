@@ -525,6 +525,7 @@ class TelegramBotGateway(TelegramMenusAndTransportMixin):
                         if ag_prov and ag_prov.get("enabled") and agy_availability_cache.is_available(ag_pid):
                             ag_cfg = AgyAgentClient._cfg_from_provider(ag_prov)
                             opts_now = self.options_callback() if self.options_callback else {}
+                            thr_workdir = str(agy_thr.get("workdir") or ag_cfg["workdir"]).strip() or ag_cfg["workdir"]
                             sub = await agy_agent_client_singleton.submit_job(
                                 ag_cfg["url"],
                                 prompt=text_in,
@@ -534,7 +535,7 @@ class TelegramBotGateway(TelegramMenusAndTransportMixin):
                                 min_quota_pct=int(ag_cfg.get("min_quota_pct", 5)),
                                 conversation_id=str(agy_thr["conversation_id"]),
                                 timeout_s=ag_cfg["timeout_s"],
-                                workdir=ag_cfg["workdir"],
+                                workdir=thr_workdir,
                                 origin_site=str(opts_now.get("cluster_site_id") or "").strip(),
                                 api_token=ag_cfg["api_token"],
                             )
@@ -550,6 +551,7 @@ class TelegramBotGateway(TelegramMenusAndTransportMixin):
                                     timeout_s=ag_cfg["timeout_s"],
                                     conversation_id=str(agy_thr["conversation_id"]),
                                     reply_to_msg_id=int(incoming_msg_id) if incoming_msg_id is not None else None,
+                                    workdir=thr_workdir,
                                 )
                                 await self._send_tg_text(
                                     http_sess,
