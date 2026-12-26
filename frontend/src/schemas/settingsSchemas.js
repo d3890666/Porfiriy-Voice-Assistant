@@ -58,6 +58,19 @@ export const INTERCOM_SCHEMA = [
   { key: 'intercom_debug_tg', label: 'Шлёпнуть отладочные кадры в Telegram', type: 'toggle', default: false },
   { key: 'intercom_dry_run', label: 'Тестовый режим (не открывать замок)', type: 'toggle', default: false },
   { key: 'intercom_open_on_ring', label: 'Авто-запуск по звонку в домофон', type: 'toggle', default: false },
+  {
+    key: 'intercom_auto_watch_mode',
+    label: 'Режим авто-слежки домофона',
+    type: 'select',
+    default: 'off',
+    options: [
+      { value: 'off', label: 'Выкл (только вручную / голос / звонок)' },
+      { value: 'on_leave_30m', label: 'На 30 мин при выходе жильца' },
+      { value: 'while_away', label: 'Постоянно, пока кто-то не дома' },
+      { value: 'always', label: 'Постоянно 24/7 (без авто-выключения)' },
+    ],
+    hint: 'В постоянных режимах после открытия двери действует пауза 30 с, затем дежурство продолжается',
+  },
   { key: 'intercom_ring_sensor', label: 'Сенсор уведомления о звонке', type: 'text', default: 'sensor.pixel_9_last_notification', placeholder: 'sensor.pixel_9_last_notification' },
 ];
 

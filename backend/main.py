@@ -249,8 +249,30 @@ async def main():
     asyncio.create_task(quiet_mode_singleton.start())
     mqtt_manager = MQTTDiscoveryManager(device_manager, options)
     presence_proxy_singleton.configure(db_singleton, ha_api, mqtt_manager)
+
+    async def _on_presence_for_intercom(user, new_st, old_st):
+        try:
+            from intercom_watcher import intercom_watcher_singleton
+            await intercom_watcher_singleton.on_user_presence_changed(
+                user, new_st, old_st, presence_proxy_singleton, ha_api, get_options()
+            )
+        except Exception as e_ic_pr:
+            logger.warning(f"[INTERCOM] Presence auto-watch error: {e_ic_pr}")
+
+    presence_proxy_singleton.add_on_change_callback(_on_presence_for_intercom)
     asyncio.create_task(mqtt_manager.start())
-    asyncio.create_task(presence_proxy_singleton.sync_all())
+
+    async def _init_presence_and_intercom():
+        await presence_proxy_singleton.sync_all()
+        try:
+            from intercom_watcher import intercom_watcher_singleton
+            await intercom_watcher_singleton.reconcile_auto_watch(
+                presence_proxy_singleton, ha_api, get_options()
+            )
+        except Exception as e_ic_rec:
+            logger.warning(f"[INTERCOM] Initial auto-watch reconcile error: {e_ic_rec}")
+
+    asyncio.create_task(_init_presence_and_intercom())
     
     # 3. Запуск Ingress Web Server (порт 8099)
     web_server = WebServer(

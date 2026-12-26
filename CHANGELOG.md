@@ -1,5 +1,13 @@
 # Журнал изменений (Changelog)
 
+## 1.0.0.78
+- **Режимы авто-слежки домофона (`off`, `on_leave_30m`, `while_away`, `always`)**:
+  - `backend/presence_proxy.py`: добавлены `add_on_change_callback(...)` (вызывается вне `_lock` на реальные переходы, не срабатывает на `sync_all()` и `unavailable`) и `is_anyone_away()`.
+  - `backend/intercom_watcher.py`: добавлена поддержка непрерывного режима (`continuous`, `auto_started`, восстановление после рестарта, пауза 30 с после открытия двери вместо остановки, без лишнего TG-сообщения «таймер истёк») и методы `reconcile_auto_watch(...)` / `on_user_presence_changed(...)` для 4 режимов (`off`, `on_leave_30m`, `while_away`, `always`).
+  - `backend/main.py` и `backend/api/system_cluster_schedules_routes.py`: авто-синхронизация слежки при старте аддона (после `presence_proxy.sync_all()`), при смене присутствия жильцов и мгновенно при сохранении `intercom_auto_watch_mode` через `POST /api/intercom_watch` или `POST /api/global`.
+  - **Web UI** (`frontend/src/schemas/settingsSchemas.js`, `frontend/src/pages/PluginsPage.jsx`): селект **«Режим авто-слежки домофона»** во вкладке «Плагины → Домофон» с индикатором `(24/7)` для непрерывного режима, пересобран фронтенд `backend/static/`.
+  - **Тесты**: `test_intercom_auto_watch_modes` в `tests/test_06_scheduler_watchers_presence.py` (все 4 режима, продление, авто-стоп при возврате всех домой, `always` без авто-выключения).
+
 ## 1.0.0.77
 - **Устранение ложных 15-секундных таймаутов Thinking watchdog на часах (Wear OS)**:
   - `backend/channels/watch_ws.py`: при пустом `end_of_speech` (0 байт) ход сразу сбрасывается в `idle` с сообщением «Не расслышал, попробуй ещё раз» без отправки бесполезного `__EOS__` и ожидания watchdog.

@@ -510,6 +510,19 @@ class SFaceRecognizer:
 from watchers_base import PersistentWatcherBase
 
 
+AUTO_WATCH_MODES = ("off", "on_leave_30m", "while_away", "always")
+
+
+def normalize_auto_watch_mode(options: Optional[Dict[str, Any]]) -> str:
+    opts = options or {}
+    raw = str(opts.get("intercom_auto_watch_mode") or "").strip().lower()
+    if raw in AUTO_WATCH_MODES:
+        return raw
+    if bool(opts.get("intercom_auto_watch_on_leave", False)):
+        return "on_leave_30m"
+    return "off"
+
+
 class IntercomWatcher(PersistentWatcherBase):
     """Фоновый вотчер домофона: живой HLS -> YuNet локально -> Gemini верификация -> открытие + фото-отчёт."""
 
@@ -529,6 +542,9 @@ class IntercomWatcher(PersistentWatcherBase):
         self.target_person: str = ""
         self.dry_run: bool = False
         self.debug_tg: bool = False
+        self.continuous: bool = False
+        self.auto_started: bool = False
+        self._post_open_cooldown_until: float = 0.0
         self.notify_target: str = "denis"
         self.stats: Dict[str, Any] = {
             "frames": 0,
@@ -563,6 +579,7 @@ class IntercomWatcher(PersistentWatcherBase):
             "intercom_dry_run": bool(options.get("intercom_dry_run", False)),
             "intercom_ring_sensor": str(options.get("intercom_ring_sensor") or "sensor.pixel_9_last_notification").strip(),
             "intercom_open_on_ring": bool(options.get("intercom_open_on_ring", False)),
+            "intercom_auto_watch_mode": normalize_auto_watch_mode(options),
             "intercom_require_gemini": bool(options.get("intercom_require_gemini", True)),
             "intercom_sface_threshold": float(options.get("intercom_sface_threshold") or 0.38),
         }
@@ -579,6 +596,8 @@ class IntercomWatcher(PersistentWatcherBase):
             "target_person": self.target_person or "любой жилец",
             "dry_run": self.dry_run,
             "debug_tg": self.debug_tg,
+            "continuous": self.continuous,
+            "auto_started": self.auto_started,
             "yunet_ready": self.detector.ready,
             "yunet_error": self.detector.error,
             "sface_ready": self.sface.ready,
@@ -630,6 +649,8 @@ class IntercomWatcher(PersistentWatcherBase):
                 "target_person": self.target_person,
                 "dry_run": self.dry_run,
                 "debug_tg": self.debug_tg,
+                "continuous": self.continuous,
+                "auto_started": self.auto_started,
                 "notify_target": self.notify_target,
             }
         )
@@ -644,11 +665,13 @@ class IntercomWatcher(PersistentWatcherBase):
         now = time.time()
         exp = float(saved.get("expires_at") or 0.0)
         del_u = float(saved.get("delay_until") or 0.0)
-        if exp <= now + 10.0:
+        is_cont = bool(saved.get("continuous", False))
+        is_auto = bool(saved.get("auto_started", False))
+        if not is_cont and exp <= now + 10.0:
             self._clear_persisted_state()
             return False
         rem_delay = max(0.0, del_u - now)
-        rem_dur_m = max(1.0, (exp - max(now, del_u)) / 60.0)
+        rem_dur_m = 60.0 if is_cont else max(1.0, (exp - max(now, del_u)) / 60.0)
         await self.start(
             ha_api,
             options,
@@ -658,10 +681,15 @@ class IntercomWatcher(PersistentWatcherBase):
             dry_run=saved.get("dry_run"),
             debug_tg=saved.get("debug_tg"),
             notify_target=str(saved.get("notify_target") or "denis"),
+            continuous=is_cont,
+            auto_started=is_auto,
         )
-        self.expires_at = exp
-        self._save_persisted_state()
-        logger.info(f"[INTERCOM] Restored active watch after restart (rem={int(exp - now)}s)")
+        if not is_cont:
+            self.expires_at = exp
+            self._save_persisted_state()
+        logger.info(
+            f"[INTERCOM] Restored active watch after restart (continuous={is_cont}, rem={'inf' if is_cont else f'{int(exp - now)}s'})"
+        )
         return True
 
     async def start(
@@ -674,6 +702,8 @@ class IntercomWatcher(PersistentWatcherBase):
         dry_run: Optional[bool] = None,
         debug_tg: Optional[bool] = None,
         notify_target: str = "denis",
+        continuous: bool = False,
+        auto_started: bool = False,
     ) -> Dict[str, Any]:
         await self.stop("restarted")
         cfg = self.get_config(options)
@@ -687,6 +717,9 @@ class IntercomWatcher(PersistentWatcherBase):
         self.target_person = (target_person or "").strip()
         self.dry_run = cfg["intercom_dry_run"] if dry_run is None else bool(dry_run)
         self.debug_tg = cfg["intercom_debug_tg"] if debug_tg is None else bool(debug_tg)
+        self.continuous = bool(continuous)
+        self.auto_started = bool(auto_started)
+        self._post_open_cooldown_until = 0.0
         self.notify_target = (notify_target or "denis").strip() or "denis"
         self._ha_api = ha_api
         self._active_cfg = dict(cfg)
@@ -714,6 +747,111 @@ class IntercomWatcher(PersistentWatcherBase):
             f"dur={dur_m}m delay={del_s}s dry_run={self.dry_run} debug_tg={self.debug_tg}"
         )
         return self.get_status(options)
+
+    async def reconcile_auto_watch(
+        self,
+        presence_proxy: Any,
+        ha_api: Any,
+        options: Dict[str, Any],
+    ) -> bool:
+        mode = normalize_auto_watch_mode(options)
+        if not ha_api:
+            return False
+        anyone_away = bool(presence_proxy.is_anyone_away()) if presence_proxy else False
+        if mode == "always":
+            if self.state == "idle" or (not self.continuous and self.auto_started):
+                logger.info("[INTERCOM] Auto-watch started (continuous 24/7 mode)")
+                await self.start(
+                    ha_api,
+                    options,
+                    duration_minutes=60.0,
+                    delay_seconds=0.0,
+                    target_person="",
+                    notify_target="denis",
+                    continuous=True,
+                    auto_started=True,
+                )
+                return True
+            return False
+        if mode == "while_away":
+            if anyone_away:
+                if self.state == "idle" or (not self.continuous and self.auto_started):
+                    logger.info("[INTERCOM] Auto-watch started (continuous while_away mode)")
+                    await self.start(
+                        ha_api,
+                        options,
+                        duration_minutes=60.0,
+                        delay_seconds=0.0,
+                        target_person="",
+                        notify_target="denis",
+                        continuous=True,
+                        auto_started=True,
+                    )
+                    return True
+                return False
+            if self.state != "idle" and self.auto_started:
+                await self.stop("all_home")
+                return True
+            return False
+        if mode == "on_leave_30m":
+            if not anyone_away and self.state != "idle" and self.auto_started:
+                await self.stop("all_home")
+                return True
+            if self.state != "idle" and self.auto_started and self.continuous:
+                await self.stop("mode_changed")
+                return True
+            return False
+        if mode == "off":
+            if self.state != "idle" and self.auto_started:
+                await self.stop("mode_off")
+                return True
+            return False
+        return False
+
+    async def on_user_presence_changed(
+        self,
+        user: Dict[str, Any],
+        new_state: str,
+        old_state: str,
+        presence_proxy: Any,
+        ha_api: Any,
+        options: Dict[str, Any],
+    ) -> bool:
+        mode = normalize_auto_watch_mode(options)
+        if mode in ("always", "while_away", "off"):
+            return await self.reconcile_auto_watch(presence_proxy, ha_api, options)
+        if mode == "on_leave_30m":
+            if old_state == "home" and new_state == "not_home":
+                if not ha_api:
+                    return False
+                dur_m = 30.0
+                uname = str(user.get("name") or user.get("id") or "жилец").strip()
+                if self.state != "idle":
+                    new_exp = time.time() + dur_m * 60.0
+                    if new_exp > self.expires_at:
+                        self.expires_at = new_exp
+                        self._save_persisted_state()
+                    logger.info(
+                        f"[INTERCOM] Auto-watch extended ({dur_m:.0f}m): {uname} left home ({old_state} -> {new_state})"
+                    )
+                    return True
+                logger.info(
+                    f"[INTERCOM] Auto-watch started ({dur_m:.0f}m): {uname} left home ({old_state} -> {new_state})"
+                )
+                await self.start(
+                    ha_api,
+                    options,
+                    duration_minutes=dur_m,
+                    delay_seconds=0.0,
+                    target_person="",
+                    notify_target="denis",
+                    continuous=False,
+                    auto_started=True,
+                )
+                return True
+            if new_state == "home":
+                return await self.reconcile_auto_watch(presence_proxy, ha_api, options)
+        return False
 
     async def on_ha_event(self, entity_id: str, new_state: Dict[str, Any]) -> None:
         if (
@@ -770,6 +908,10 @@ class IntercomWatcher(PersistentWatcherBase):
             f"🔔 Позвонили в домофон ({label}) — открыл дверь!",
             photo_bytes=snap,
         )
+        if self.continuous:
+            self._post_open_cooldown_until = time.time() + 30.0
+            logger.info("[INTERCOM] Continuous mode: opened by ring, cooldown 30s")
+            return
         await self.stop("opened_by_ring")
 
     async def _send_tg_notice(self, ha_api, text: str, photo_bytes: Optional[bytes] = None) -> None:
@@ -912,7 +1054,7 @@ class IntercomWatcher(PersistentWatcherBase):
         try:
             while self.state == "waiting_delay" and time.time() < self.delay_until:
                 await asyncio.sleep(1.0)
-            if time.time() >= self.expires_at:
+            if not self.continuous and time.time() >= self.expires_at:
                 self.state = "idle"
                 return
 
@@ -950,7 +1092,7 @@ class IntercomWatcher(PersistentWatcherBase):
                     raw_f = await stdout.readexactly(nbytes)
                 return raw_f
 
-            while time.time() < self.expires_at:
+            while self.continuous or time.time() < self.expires_at:
                 stream_url = None
                 is_direct = False
                 if direct_failures < 2 and hasattr(ha_api, "get_direct_camera_stream_url"):
@@ -981,10 +1123,15 @@ class IntercomWatcher(PersistentWatcherBase):
                         stderr=asyncio.subprocess.PIPE,
                     )
                     got_frame_in_stream = False
-                    while time.time() < self.expires_at:
+                    while self.continuous or time.time() < self.expires_at:
                         if self._gemini_opened:
                             if self._gemini_task and not self._gemini_task.done():
                                 self._gemini_task.cancel()
+                            if self.continuous:
+                                self._gemini_opened = False
+                                self._post_open_cooldown_until = time.time() + 30.0
+                                logger.info("[INTERCOM] Continuous mode: door opened, cooldown 30s")
+                                continue
                             logger.info("[INTERCOM] Watcher stopped (opened)")
                             self.state = "idle"
                             self._clear_persisted_state()
@@ -998,6 +1145,9 @@ class IntercomWatcher(PersistentWatcherBase):
                                 hls_failures = 0
                         except Exception:
                             break
+
+                        if time.time() < self._post_open_cooldown_until:
+                            continue
 
                         bgr = np.frombuffer(raw, dtype=np.uint8).reshape((in_h, in_w, 3))
                         last_gemini_ts_ref = [last_gemini_ts]
@@ -1014,6 +1164,11 @@ class IntercomWatcher(PersistentWatcherBase):
                         if opened or self._gemini_opened:
                             if self._gemini_task and not self._gemini_task.done():
                                 self._gemini_task.cancel()
+                            if self.continuous:
+                                self._gemini_opened = False
+                                self._post_open_cooldown_until = time.time() + 30.0
+                                logger.info("[INTERCOM] Continuous mode: door opened, cooldown 30s")
+                                continue
                             logger.info("[INTERCOM] Watcher stopped (opened)")
                             self.state = "idle"
                             self._clear_persisted_state()
@@ -1056,6 +1211,9 @@ class IntercomWatcher(PersistentWatcherBase):
                         )
                         raw, _ = await asyncio.wait_for(proc.communicate(input=snap), timeout=8.0)
                         if raw and len(raw) == frame_bytes_len:
+                            if time.time() < self._post_open_cooldown_until:
+                                await asyncio.sleep(2.0)
+                                continue
                             bgr = np.frombuffer(raw, dtype=np.uint8).reshape((in_h, in_w, 3))
                             last_gemini_ts_ref = [last_gemini_ts]
                             last_nm_ref = [last_nearmiss_ts]
@@ -1068,7 +1226,13 @@ class IntercomWatcher(PersistentWatcherBase):
                             last_gemini_ts = last_gemini_ts_ref[0]
                             last_nearmiss_ts = last_nm_ref[0]
                             prev_gray = prev_gray_ref[0]
-                            if opened:
+                            if opened or self._gemini_opened:
+                                if self.continuous:
+                                    self._gemini_opened = False
+                                    self._post_open_cooldown_until = time.time() + 30.0
+                                    logger.info("[INTERCOM] Continuous mode: door opened, cooldown 30s")
+                                    await asyncio.sleep(2.0)
+                                    continue
                                 logger.info("[INTERCOM] Watcher stopped (opened)")
                                 self.state = "idle"
                                 self._clear_persisted_state()
@@ -1085,7 +1249,7 @@ class IntercomWatcher(PersistentWatcherBase):
                     f"макс.лицо={self.stats['max_face_pct']:.1f}% (YuNet {self.stats['max_yunet_score']:.2f}), "
                     f"near-miss={self.stats['near_misses']}, SFace={self.stats.get('sface_checks', 0)} (max={self.stats.get('max_sface_cos', 0.0):.2f}), проверок Gemini={self.stats['gemini_checks']}",
                 )
-            else:
+            elif not self.auto_started and not self.continuous:
                 await self._send_tg_notice(ha_api, "⏱ Ожидание у домофона завершено (таймер истёк).")
         except asyncio.CancelledError:
             raise

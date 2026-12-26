@@ -87,6 +87,7 @@ class SystemClusterSchedulesRoutesMixin:
             "intercom_dry_run",
             "intercom_ring_sensor",
             "intercom_open_on_ring",
+            "intercom_auto_watch_mode",
             "intercom_require_gemini",
             "intercom_sface_threshold",
         ):
@@ -99,6 +100,8 @@ class SystemClusterSchedulesRoutesMixin:
                 await _save_res
 
         act = str(data.get("action") or "").strip().lower()
+        if "intercom_auto_watch_mode" in changed and not act:
+            await intercom_watcher_singleton.reconcile_auto_watch(get_presence_proxy(), self.ha_api, opts)
         if act == "start":
             st = await intercom_watcher_singleton.start(
                 self.ha_api,
@@ -299,6 +302,11 @@ class SystemClusterSchedulesRoutesMixin:
                 except Exception as e_ww_sync:
                     logger.warning(f"[WW] Engine sync error: {e_ww_sync}")
             asyncio.create_task(get_quiet_mode().on_config_changed())
+            if "intercom_auto_watch_mode" in data:
+                from intercom_watcher import intercom_watcher_singleton
+                asyncio.create_task(
+                    intercom_watcher_singleton.reconcile_auto_watch(get_presence_proxy(), self.ha_api, updated_opts)
+                )
             
             # 2. Синхронизируем с Home Assistant Supervisor API только те поля, что объявлены в schema config.yaml
             supervisor_token = os.environ.get("SUPERVISOR_TOKEN")

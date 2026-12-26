@@ -42,7 +42,12 @@ class PresenceProxyManager:
         self._source_states: Dict[str, str] = {}
         self._user_states: Dict[str, str] = {}
         self._discovered_slugs: Set[str] = set()
+        self._on_change_callbacks: List[Any] = []
         self._lock = asyncio.Lock()
+
+    def add_on_change_callback(self, cb: Any) -> None:
+        if cb not in self._on_change_callbacks:
+            self._on_change_callbacks.append(cb)
 
     def configure(self, db: Any, ha_api: Any, mqtt_manager: Any) -> None:
         self.db = db
@@ -201,6 +206,7 @@ class PresenceProxyManager:
             logger.debug(f"[PRESENCE] Ignoring transient state '{new_state}' for {entity_id}")
             return
 
+        transitions: List[tuple] = []
         async with self._lock:
             self._source_states[entity_id] = norm
             users = self.db.list_users(active_only=True)
@@ -208,7 +214,19 @@ class PresenceProxyManager:
             for uid in list(affected_uids):
                 u = users_by_id.get(uid)
                 if u:
-                    self.compute_and_publish_user(u, force_publish=False)
+                    prev_st = self._user_states.get(uid)
+                    new_st = self.compute_and_publish_user(u, force_publish=False)
+                    if prev_st is not None and prev_st != new_st:
+                        transitions.append((u, new_st, prev_st))
+
+        for u, new_st, prev_st in transitions:
+            for cb in list(self._on_change_callbacks):
+                try:
+                    res = cb(u, new_st, prev_st)
+                    if asyncio.iscoroutine(res):
+                        await res
+                except Exception as e:
+                    logger.warning(f"[PRESENCE] Change callback error: {e}")
 
     def get_user_presence(self, user: Dict[str, Any]) -> Dict[str, Any]:
         uid = str(user.get("id") or "").strip()
@@ -235,6 +253,22 @@ class PresenceProxyManager:
         if not configured:
             return True
         return any(self._user_states.get(str(u.get("id") or "").strip()) == "home" for u in configured)
+
+    def is_anyone_away(self) -> bool:
+        """Возвращает True, если хотя бы один активный пользователь с настроенными трекерами сейчас 'not_home'."""
+        if not self.db:
+            return False
+        try:
+            users = self.db.list_users(active_only=True)
+        except Exception:
+            return False
+        configured = [
+            u for u in (users or [])
+            if any(str(s).strip() for s in (u.get("ha_trackers") or []))
+        ]
+        if not configured:
+            return False
+        return any(self._user_states.get(str(u.get("id") or "").strip()) == "not_home" for u in configured)
 
 
 presence_proxy_singleton = PresenceProxyManager()

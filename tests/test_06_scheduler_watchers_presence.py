@@ -185,6 +185,99 @@ class Test06SchedulerWatchersPresence(unittest.IsolatedAsyncioTestCase):
         eff_thr = qm.get_effective_ww_threshold({"ww_threshold": 0.88}, q_opts)
         self.assertGreaterEqual(eff_thr, 0.91)
 
+    async def test_intercom_auto_watch_modes(self):
+        import time as _t
+        self.db.upsert_user(user_id="denis", name="Денис", ha_trackers=["device_tracker.pixel_9_3"])
+        self.db.upsert_user(user_id="sveta", name="Света", ha_trackers=["device_tracker.iphone"])
+        self.ha.states["device_tracker.pixel_9_3"] = {"entity_id": "device_tracker.pixel_9_3", "state": "home", "attributes": {}}
+        self.ha.states["device_tracker.iphone"] = {"entity_id": "device_tracker.iphone", "state": "home", "attributes": {}}
+
+        mqtt_pub = FakeMqttPublisher()
+        pp = PresenceProxyManager()
+        pp.configure(self.db, self.ha, mqtt_pub)
+
+        opts = {"intercom_auto_watch_mode": "off"}
+        watcher = IntercomWatcher()
+
+        async def _fake_start(ha, o, duration_minutes=15.0, continuous=False, auto_started=False, **kw):
+            watcher.state = "watching"
+            watcher.continuous = bool(continuous)
+            watcher.auto_started = bool(auto_started)
+            watcher.expires_at = _t.time() + duration_minutes * 60.0
+            return watcher.get_status(o)
+
+        async def _fake_stop(reason="stopped"):
+            watcher.state = "idle"
+            watcher.continuous = False
+            watcher.auto_started = False
+            return watcher.get_status()
+
+        start_mock = AsyncMock(side_effect=_fake_start)
+        stop_mock = AsyncMock(side_effect=_fake_stop)
+
+        async def _cb(user, new_st, old_st):
+            await watcher.on_user_presence_changed(user, new_st, old_st, pp, self.ha, opts)
+
+        pp.add_on_change_callback(_cb)
+        with patch.object(watcher, "start", start_mock), patch.object(watcher, "stop", stop_mock), patch("db.db_singleton", self.db):
+            # Initial sync must NOT trigger callback
+            await pp.sync_all(force_publish=True)
+            start_mock.assert_not_awaited()
+            self.assertFalse(pp.is_anyone_away())
+
+            # 1. Mode 'off' -> leaving home does not start watcher
+            await pp.on_ha_state_changed("device_tracker.pixel_9_3", "not_home", "home")
+            start_mock.assert_not_awaited()
+            self.assertTrue(pp.is_anyone_away())
+
+            # Return home, switch to 'on_leave_30m'
+            await pp.on_ha_state_changed("device_tracker.pixel_9_3", "home", "not_home")
+            opts["intercom_auto_watch_mode"] = "on_leave_30m"
+
+            # Transient unavailable must NOT start watcher
+            await pp.on_ha_state_changed("device_tracker.pixel_9_3", "unavailable", "home")
+            start_mock.assert_not_awaited()
+
+            # Departure starts 30m non-continuous watcher
+            await pp.on_ha_state_changed("device_tracker.pixel_9_3", "not_home", "unavailable")
+            self.assertEqual(start_mock.await_count, 1)
+            self.assertEqual(start_mock.call_args.kwargs.get("duration_minutes"), 30.0)
+            self.assertFalse(start_mock.call_args.kwargs.get("continuous"))
+            self.assertTrue(start_mock.call_args.kwargs.get("auto_started"))
+
+            # Second departure extends expires_at without restarting
+            watcher.expires_at = _t.time() + 60.0
+            old_exp = watcher.expires_at
+            await pp.on_ha_state_changed("device_tracker.iphone", "not_home", "home")
+            self.assertEqual(start_mock.await_count, 1)
+            self.assertGreater(watcher.expires_at, old_exp + 1500.0)
+
+            # One returns -> still away -> keeps watching
+            await pp.on_ha_state_changed("device_tracker.pixel_9_3", "home", "not_home")
+            stop_mock.assert_not_awaited()
+            # All return home -> stops auto-watch
+            await pp.on_ha_state_changed("device_tracker.iphone", "home", "not_home")
+            stop_mock.assert_awaited_once_with("all_home")
+
+            # 2. Mode 'while_away' -> starts continuous when someone leaves, stops when all home
+            opts["intercom_auto_watch_mode"] = "while_away"
+            await pp.on_ha_state_changed("device_tracker.pixel_9_3", "not_home", "home")
+            self.assertEqual(start_mock.await_count, 2)
+            self.assertTrue(start_mock.call_args.kwargs.get("continuous"))
+            self.assertTrue(watcher.continuous)
+            await pp.on_ha_state_changed("device_tracker.pixel_9_3", "home", "not_home")
+            self.assertEqual(stop_mock.await_count, 2)
+            self.assertEqual(stop_mock.call_args.args[0], "all_home")
+
+            # 3. Mode 'always' -> starts continuous even when all home, stays on after presence changes
+            opts["intercom_auto_watch_mode"] = "always"
+            await watcher.reconcile_auto_watch(pp, self.ha, opts)
+            self.assertEqual(start_mock.await_count, 3)
+            self.assertTrue(watcher.continuous)
+            await pp.on_ha_state_changed("device_tracker.iphone", "not_home", "home")
+            await pp.on_ha_state_changed("device_tracker.iphone", "home", "not_home")
+            self.assertEqual(stop_mock.await_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

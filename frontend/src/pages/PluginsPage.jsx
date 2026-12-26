@@ -49,6 +49,7 @@ export function PluginsPage({ providers, options, initialProviderId, initialTab,
       intercom_debug_tg: Boolean(options?.intercom_debug_tg),
       intercom_dry_run: Boolean(options?.intercom_dry_run),
       intercom_open_on_ring: Boolean(options?.intercom_open_on_ring),
+      intercom_auto_watch_mode: options?.intercom_auto_watch_mode || (options?.intercom_auto_watch_on_leave ? 'on_leave_30m' : 'off'),
       intercom_ring_sensor: options?.intercom_ring_sensor || 'sensor.pixel_9_last_notification',
     });
   }, [options]);
@@ -331,7 +332,10 @@ export function PluginsPage({ providers, options, initialProviderId, initialTab,
           <div class="card-head">
             <div>
               <div class="card-title">🚪 Настройки домофона</div>
-              <div class="muted">Статус: <strong>{intercomStatus?.state || 'idle'}</strong></div>
+              <div class="muted">
+                Статус: <strong>{intercomStatus?.state || 'idle'}</strong>
+                {intercomStatus?.continuous ? ' (24/7)' : ''}
+              </div>
             </div>
             <button
               type="button"

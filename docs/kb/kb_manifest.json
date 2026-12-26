@@ -286,7 +286,7 @@
   },
   {
    "path": "backend/api/system_cluster_schedules_routes.py",
-   "lines": 1021,
+   "lines": 1029,
    "doc": "Global Options, Phrases, Memory, Persistent Schedules, Intercom Watch, Quiet Mode, Logs, Camera, Backup & Multi-Home Cluster P2P Routes.",
    "classes": [
     {
@@ -1109,7 +1109,7 @@
   },
   {
    "path": "backend/intercom_watcher.py",
-   "lines": 1316,
+   "lines": 1480,
    "doc": "",
    "classes": [
     {
@@ -1137,7 +1137,7 @@
     },
     {
      "name": "IntercomWatcher",
-     "line": 513,
+     "line": 526,
      "methods": [
       "__init__",
       "get_config",
@@ -1147,6 +1147,8 @@
       "_clear_persisted_state",
       "restore_if_active",
       "start",
+      "reconcile_auto_watch",
+      "on_user_presence_changed",
       "on_ha_event",
       "_send_tg_notice",
       "_verify_with_gemini",
@@ -1183,6 +1185,10 @@
     {
      "name": "jpeg_to_bgr",
      "line": 350
+    },
+    {
+     "name": "normalize_auto_watch_mode",
+     "line": 516
     }
    ]
   },
@@ -1227,7 +1233,7 @@
   },
   {
    "path": "backend/main.py",
-   "lines": 288,
+   "lines": 310,
    "doc": "Porfiriy Voice Assistant — Application Bootstrap & AppContext Wiring.",
    "classes": [],
    "functions": [
@@ -1878,7 +1884,7 @@
   },
   {
    "path": "backend/presence_proxy.py",
-   "lines": 240,
+   "lines": 274,
    "doc": "",
    "classes": [
     {
@@ -1886,6 +1892,7 @@
      "line": 28,
      "methods": [
       "__init__",
+      "add_on_change_callback",
       "configure",
       "_on_mqtt_connect",
       "_now_iso",
@@ -1898,7 +1905,8 @@
       "sync_all",
       "on_ha_state_changed",
       "get_user_presence",
-      "is_anyone_home"
+      "is_anyone_home",
+      "is_anyone_away"
      ]
     }
    ],
@@ -3717,6 +3725,6 @@
  "stats": {
   "modules": 91,
   "routes": 140,
-  "lines": 42683
+  "lines": 42911
  }
 }
