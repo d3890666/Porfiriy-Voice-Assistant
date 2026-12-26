@@ -1,5 +1,11 @@
 # Журнал изменений (Changelog)
 
+## 1.0.0.83
+- **Hot-reload настроек домофона и защита от ложных срабатываний Gemini**:
+  - `backend/intercom_watcher.py`: добавлен `apply_config_update(options)` — изменения порогов SFace/YuNet, размера лица, `require_gemini`, `dry_run` и `debug_tg` мгновенно применяются к уже работающему вотчеру (при смене `camera`/`fps` поток переподключается).
+  - `backend/intercom_watcher.py`: сужена серая зона допуска в Gemini (`max(0.32, sf_thr - 0.08)` вместо `max(0.20, sf_thr - 0.12)`), увеличено число эталонов в `_verify_with_gemini` до 2 на жильца, усилен строгий промпт против угадывания и добавлен вывод `SFace cos=...` в TG-уведомления Gemini.
+  - `backend/api/system_cluster_schedules_routes.py`: вызов `apply_config_update(...)` при сохранении `intercom_*` в `POST /api/intercom_watch` и `POST /api/global`.
+
 ## 1.0.0.82
 - **Двухуровневый аудит логов и кнопка «🔧 Исправить и обновить HA» в Telegram**:
   - `backend/plugins/homelab.py`: повторяющиеся `WARNING` (`3–9` раз за 6 ч) тихо накапливаются в локальном `homelab_log_backlog` (SQLite) без запуска `agy` и без спама в Telegram; `ERROR`/`CRITICAL`/`Traceback` или шторм `WARNING` (`≥ 10` раз) запускают `agy` с безопасным `git pull --ff-only` (при чистом дереве) и шлют аларм в Telegram (`job_kind="log_audit"`, `workdir=repo_dir`).

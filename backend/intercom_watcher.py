@@ -561,11 +561,40 @@ class IntercomWatcher(PersistentWatcherBase):
             "last_event": "",
         }
         self._ffmpeg_proc: Optional[asyncio.subprocess.Process] = None
+        self._stream_reload_requested: bool = False
         self._ha_api = None
         self._active_cfg: Dict[str, Any] = {}
         self.ring_sensor_entity: str = "sensor.pixel_9_last_notification"
         self._last_ring_ts: float = 0.0
         self._last_ring_updated: str = ""
+
+    def apply_config_update(self, options: Dict[str, Any]) -> None:
+        """Hot-reloads intercom settings into a running watcher without stopping it."""
+        new_cfg = self.get_config(options)
+        old_cfg = dict(self._active_cfg or {})
+        self._active_cfg = dict(new_cfg)
+        self.ring_sensor_entity = new_cfg["intercom_ring_sensor"]
+        if self.state != "idle":
+            self.dry_run = new_cfg["intercom_dry_run"]
+            self.debug_tg = new_cfg["intercom_debug_tg"]
+            if (
+                old_cfg
+                and (
+                    old_cfg.get("intercom_camera_entity") != new_cfg.get("intercom_camera_entity")
+                    or old_cfg.get("intercom_fps") != new_cfg.get("intercom_fps")
+                )
+            ):
+                self._stream_reload_requested = True
+                if self._ffmpeg_proc and self._ffmpeg_proc.returncode is None:
+                    try:
+                        self._ffmpeg_proc.kill()
+                    except Exception:
+                        pass
+            logger.info(
+                f"[INTERCOM] Live config updated: sface_thr={new_cfg['intercom_sface_threshold']}, "
+                f"min_face={new_cfg['intercom_min_face_pct']}%, yunet={new_cfg['intercom_yunet_score']}, "
+                f"gemini={new_cfg['intercom_require_gemini']}, dry_run={self.dry_run}"
+            )
 
     def get_config(self, options: Dict[str, Any]) -> Dict[str, Any]:
         return {
@@ -720,6 +749,7 @@ class IntercomWatcher(PersistentWatcherBase):
         self.continuous = bool(continuous)
         self.auto_started = bool(auto_started)
         self._post_open_cooldown_until = 0.0
+        self._stream_reload_requested = False
         self.notify_target = (notify_target or "denis").strip() or "denis"
         self._ha_api = ha_api
         self._active_cfg = dict(cfg)
@@ -959,7 +989,7 @@ class IntercomWatcher(PersistentWatcherBase):
             bgr_to_jpeg(crop_bgr, quality=3),
         )
 
-        refs = load_all_user_reference_photos(db_singleton, max_per_user=1)
+        refs = load_all_user_reference_photos(db_singleton, max_per_user=2)
         if self.target_person:
             tp = self.target_person.lower()
             filtered = [r for r in refs if tp in r[0].lower() or tp in r[1].lower()]
@@ -998,9 +1028,10 @@ class IntercomWatcher(PersistentWatcherBase):
             f"БЕЗОПАСНОСТЬ: это замок входной двери! По умолчанию считай, что перед дверью ЧУЖОЙ человек.\n"
             f"Эталонные жильцы: {', '.join(names)}.\n"
             f"Учти: камера уличная, с розовым ИК-оттенком и ярким фоном; человек может быть в шапке или капюшоне.\n"
-            f"Отвечай ОЧЕНЬ КОРОТКО. Если на крупном кадре ты на 90%+ уверен, что это именно один из жильцов "
-            f"(сравни глаза, нос, брови, овал лица), скажи строго: «СВОЙ <Имя> <процент>» (например: «СВОЙ Денис 95»).\n"
-            f"Если лицо мелкое, размытое, в тени, вполоборота или есть хоть малейшее сомнение — скажи строго: «ЧУЖОЙ <краткая причина>»."
+            f"При малейших сомнениях — темнота, размытие, шапка/капюшон, неудачный ракурс, просто похожий типаж/борода/очки — отвечай СТРОГО «ЧУЖОЙ»!\n"
+            f"Отвечай ОЧЕНЬ КОРОТКО. Только если на крупном кадре чётко видны глаза, нос, брови и овал лица и ты на 95%+ уверен, "
+            f"что это именно один из жильцов, скажи строго: «СВОЙ <Имя> <процент>» (например: «СВОЙ Денис 95»).\n"
+            f"Иначе — скажи строго: «ЧУЖОЙ <краткая причина>»."
         )
         content_parts.append(types.Part.from_text(text=prompt))
 
@@ -1093,6 +1124,14 @@ class IntercomWatcher(PersistentWatcherBase):
                 return raw_f
 
             while self.continuous or time.time() < self.expires_at:
+                cur_cfg = self._active_cfg or cfg
+                cam_eid = cur_cfg["intercom_camera_entity"]
+                sw_eid = cur_cfg["intercom_switch_entity"]
+                min_face_pct = cur_cfg["intercom_min_face_pct"]
+                yunet_thr = cur_cfg["intercom_yunet_score"]
+                min_conf = cur_cfg["intercom_gemini_confidence"]
+                fps = max(0.5, min(4.0, cur_cfg["intercom_fps"]))
+                self._stream_reload_requested = False
                 stream_url = None
                 is_direct = False
                 if direct_failures < 2 and hasattr(ha_api, "get_direct_camera_stream_url"):
@@ -1124,6 +1163,9 @@ class IntercomWatcher(PersistentWatcherBase):
                     )
                     got_frame_in_stream = False
                     while self.continuous or time.time() < self.expires_at:
+                        if self._stream_reload_requested:
+                            self._stream_reload_requested = False
+                            break
                         if self._gemini_opened:
                             if self._gemini_task and not self._gemini_task.done():
                                 self._gemini_task.cancel()
@@ -1149,6 +1191,11 @@ class IntercomWatcher(PersistentWatcherBase):
                         if time.time() < self._post_open_cooldown_until:
                             continue
 
+                        cur_cfg = self._active_cfg or cfg
+                        sw_eid = cur_cfg["intercom_switch_entity"]
+                        min_face_pct = cur_cfg["intercom_min_face_pct"]
+                        yunet_thr = cur_cfg["intercom_yunet_score"]
+                        min_conf = cur_cfg["intercom_gemini_confidence"]
                         bgr = np.frombuffer(raw, dtype=np.uint8).reshape((in_h, in_w, 3))
                         last_gemini_ts_ref = [last_gemini_ts]
                         last_nm_ref = [last_nearmiss_ts]
@@ -1214,6 +1261,11 @@ class IntercomWatcher(PersistentWatcherBase):
                             if time.time() < self._post_open_cooldown_until:
                                 await asyncio.sleep(2.0)
                                 continue
+                            cur_cfg = self._active_cfg or cfg
+                            sw_eid = cur_cfg["intercom_switch_entity"]
+                            min_face_pct = cur_cfg["intercom_min_face_pct"]
+                            yunet_thr = cur_cfg["intercom_yunet_score"]
+                            min_conf = cur_cfg["intercom_gemini_confidence"]
                             bgr = np.frombuffer(raw, dtype=np.uint8).reshape((in_h, in_w, 3))
                             last_gemini_ts_ref = [last_gemini_ts]
                             last_nm_ref = [last_nearmiss_ts]
@@ -1384,7 +1436,7 @@ class IntercomWatcher(PersistentWatcherBase):
                     last_nm_ref[0] = now
                     logger.info(f"[INTERCOM] SFace reject: best={sf_person} cos={sf_score:.3f} < {sf_thr:.2f}")
                 return False
-            if sf_score < max(0.20, sf_thr - 0.12):
+            if sf_score < max(0.32, sf_thr - 0.08):
                 self.stats["last_event"] = f"SFace pre-reject {sf_person} cos={sf_score:.2f}"
                 if (now - last_nm_ref[0]) >= 3.0:
                     last_nm_ref[0] = now
@@ -1416,9 +1468,10 @@ class IntercomWatcher(PersistentWatcherBase):
             cand_box = best_cand["box"]
             cand_face_h = best_cand["face_h"]
             cand_face_sc = best_cand["face_sc"]
+            cand_sf_score = float(best_cand["score"])
             best_cand.update({"ts": 0.0, "score": -1.0, "bgr": None, "box": None, "face_h": 0.0, "face_sc": 0.0})
         else:
-            cand_bgr, cand_box, cand_face_h, cand_face_sc = bgr.copy(), qualifying_box, face_h_pct, face_sc
+            cand_bgr, cand_box, cand_face_h, cand_face_sc, cand_sf_score = bgr.copy(), qualifying_box, face_h_pct, face_sc, float(sf_score)
 
         gemini_window[:] = [t for t in gemini_window if now - t < 60.0]
         if len(gemini_window) >= 10:
@@ -1428,7 +1481,7 @@ class IntercomWatcher(PersistentWatcherBase):
         gemini_window.append(now)
         self.stats["gemini_checks"] += 1
 
-        async def _bg_gemini_verify(c_bgr, c_box, c_h, c_sc):
+        async def _bg_gemini_verify(c_bgr, c_box, c_h, c_sc, c_sf):
             try:
                 parsed, crop_jpg = await self._verify_with_gemini(c_bgr, c_box, options)
                 matched = bool(parsed.get("matched", False))
@@ -1438,23 +1491,23 @@ class IntercomWatcher(PersistentWatcherBase):
                 except Exception:
                     conf = 0.0
                 reason = str(parsed.get("reason") or "").strip()
-                self.stats["last_event"] = f"face={c_h:.1f}% matched={matched} person={person} conf={conf:.2f}"
+                self.stats["last_event"] = f"face={c_h:.1f}% sf={c_sf:.2f} matched={matched} person={person} conf={conf:.2f}"
                 logger.info(f"[INTERCOM] Gemini verify: {self.stats['last_event']} reason={reason}")
                 if matched and conf >= min_conf:
                     backoff_state["consec_rejects"] = 0
                     if self.dry_run:
                         await self._send_tg_notice(
                             ha_api,
-                            f"🧪 [DRY RUN] Узнал {person or 'жильца'} у домофона ({int(conf * 100)}%, лицо {c_h:.1f}%), дверь НЕ открывал.\n{reason}",
+                            f"🧪 [DRY RUN] Узнал {person or 'жильца'} у домофона (Gemini {int(conf * 100)}%, SFace cos={c_sf:.2f}, лицо {c_h:.1f}%), дверь НЕ открывал.\n{reason}",
                             photo_bytes=crop_jpg,
                         )
                         return
                     await ha_api.call_service("switch", "turn_on", {"entity_id": sw_eid})
                     self._gemini_opened = True
-                    logger.info(f"[INTERCOM] OPENED {sw_eid} for {person or 'жильца'} (conf={conf:.2f}, face={c_h:.1f}%)")
+                    logger.info(f"[INTERCOM] OPENED {sw_eid} for {person or 'жильца'} (Gemini conf={conf:.2f}, SFace cos={c_sf:.2f}, face={c_h:.1f}%)")
                     await self._send_tg_notice(
                         ha_api,
-                        f"🔓 Узнал {person or 'жильца'} у домофона ({int(conf * 100)}%), открыл дверь!\n{reason}",
+                        f"🔓 Узнал {person or 'жильца'} у домофона (Gemini {int(conf * 100)}%, SFace cos={c_sf:.2f}, лицо {c_h:.1f}%), открыл дверь!\n{reason}",
                         photo_bytes=crop_jpg,
                     )
                     return
@@ -1465,7 +1518,7 @@ class IntercomWatcher(PersistentWatcherBase):
                     _save_debug_jpeg(crop_jpg, f"gemini_m{int(matched)}_c{int(conf * 100)}")
                     await self._send_tg_notice(
                         ha_api,
-                        f"🐛 [DEBUG] Лицо {c_h:.1f}% (YuNet {c_box[4]:.2f})\nmatched={matched}, person={person or '-'}, conf={conf:.2f}\n{reason}",
+                        f"🐛 [DEBUG] Лицо {c_h:.1f}% (YuNet {c_box[4]:.2f}, SFace {c_sf:.2f})\nmatched={matched}, person={person or '-'}, conf={conf:.2f}\n{reason}",
                         photo_bytes=crop_jpg,
                     )
             except asyncio.CancelledError:
@@ -1473,7 +1526,7 @@ class IntercomWatcher(PersistentWatcherBase):
             except Exception as e_bg:
                 logger.warning(f"[INTERCOM] Background Gemini verify error: {e_bg}")
 
-        self._gemini_task = asyncio.create_task(_bg_gemini_verify(cand_bgr, cand_box, cand_face_h, cand_face_sc))
+        self._gemini_task = asyncio.create_task(_bg_gemini_verify(cand_bgr, cand_box, cand_face_h, cand_face_sc, cand_sf_score))
         return False
 
 

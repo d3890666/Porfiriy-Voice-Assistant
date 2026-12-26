@@ -98,6 +98,7 @@ class SystemClusterSchedulesRoutesMixin:
             _save_res = self.options_save_callback(changed)
             if asyncio.iscoroutine(_save_res):
                 await _save_res
+            intercom_watcher_singleton.apply_config_update(opts)
 
         act = str(data.get("action") or "").strip().lower()
         if "intercom_auto_watch_mode" in changed and not act:
@@ -306,6 +307,9 @@ class SystemClusterSchedulesRoutesMixin:
                 except Exception as e_ww_sync:
                     logger.warning(f"[WW] Engine sync error: {e_ww_sync}")
             asyncio.create_task(get_quiet_mode().on_config_changed())
+            if any(k.startswith("intercom_") for k in data):
+                from intercom_watcher import intercom_watcher_singleton
+                intercom_watcher_singleton.apply_config_update(updated_opts)
             if "intercom_auto_watch_mode" in data:
                 from intercom_watcher import intercom_watcher_singleton
                 asyncio.create_task(

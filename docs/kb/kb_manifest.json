@@ -286,7 +286,7 @@
   },
   {
    "path": "backend/api/system_cluster_schedules_routes.py",
-   "lines": 1033,
+   "lines": 1037,
    "doc": "Global Options, Phrases, Memory, Persistent Schedules, Intercom Watch, Quiet Mode, Logs, Camera, Backup & Multi-Home Cluster P2P Routes.",
    "classes": [
     {
@@ -1109,7 +1109,7 @@
   },
   {
    "path": "backend/intercom_watcher.py",
-   "lines": 1480,
+   "lines": 1533,
    "doc": "",
    "classes": [
     {
@@ -1140,6 +1140,7 @@
      "line": 526,
      "methods": [
       "__init__",
+      "apply_config_update",
       "get_config",
       "get_status",
       "stop",
@@ -3726,6 +3727,6 @@
  "stats": {
   "modules": 91,
   "routes": 140,
-  "lines": 43079
+  "lines": 43136
  }
 }
