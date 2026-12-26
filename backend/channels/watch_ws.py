@@ -199,8 +199,6 @@ async def handle_watch_client(websocket, client_mac: str, reg_data: dict):
     gemini_task: Optional[asyncio.Task] = None
     thinking_watchdog_task: Optional[asyncio.Task] = None
     utterance_chunks: list[bytes] = []
-    active_session_ref: list = [None]
-    active_send_lock_ref: list = [None]
     _WATCH_CTRL_TAG_RE = re.compile(r"(?:<[^>]{1,40}>|\{[^}]{1,40}\})")
     watch_turn_meta = {
         "responding": False,
@@ -208,6 +206,7 @@ async def handle_watch_client(websocket, client_mac: str, reg_data: dict):
         "last_chunk_ts": 0.0,
         "chunks": 0,
         "had_raw_output": False,
+        "eos_sent": False,
     }
 
     def _reset_watch_turn_meta():
@@ -216,6 +215,7 @@ async def handle_watch_client(websocket, client_mac: str, reg_data: dict):
         watch_turn_meta["last_chunk_ts"] = 0.0
         watch_turn_meta["chunks"] = 0
         watch_turn_meta["had_raw_output"] = False
+        watch_turn_meta["eos_sent"] = False
 
     def _cancel_thinking_watchdog():
         nonlocal thinking_watchdog_task
@@ -223,34 +223,18 @@ async def handle_watch_client(websocket, client_mac: str, reg_data: dict):
             thinking_watchdog_task.cancel()
         thinking_watchdog_task = None
 
-    def _start_thinking_watchdog(timeout_s: float = 15.0, eos_pcm: bytes = b""):
+    def _start_thinking_watchdog(timeout_s: float = 15.0):
         nonlocal thinking_watchdog_task
         _cancel_thinking_watchdog()
 
         async def _watchdog():
             nonlocal turn_active
             try:
-                stage1_s = min(4.0, timeout_s)
-                await asyncio.sleep(stage1_s)
-                if turn_active and not is_tool_pending and not watch_turn_meta["responding"] and eos_pcm:
-                    sess = active_session_ref[0]
-                    slock = active_send_lock_ref[0]
-                    if sess is not None and slock is not None:
-                        try:
-                            wav_bytes = pcm16_to_wav(eos_pcm, sample_rate=16000)
-                            async with slock:
-                                await sess.send_client_content(
-                                    turns=[types.Content(role="user", parts=[types.Part.from_bytes(data=wav_bytes, mime_type="audio/wav")])],
-                                    turn_complete=True,
-                                )
-                            logger.info(f"[WATCH-WS] No reply in {stage1_s:.1f}s after EOS for {client_mac} — sent atomic WAV fallback ({len(wav_bytes)} bytes)")
-                        except Exception as e_wav:
-                            logger.warning(f"[WATCH-WS] Atomic WAV fallback failed for {client_mac}: {e_wav}")
-                rem_s = max(4.0, timeout_s - stage1_s)
-                await asyncio.sleep(rem_s)
+                await asyncio.sleep(timeout_s)
                 if turn_active and not is_tool_pending and not watch_turn_meta["responding"]:
                     logger.warning(f"[WATCH-WS] Thinking watchdog ({timeout_s}s) triggered for {client_mac} — no response from Gemini.")
                     turn_active = False
+                    _reset_watch_turn_meta()
                     device_manager.set_device_state(client_mac, "idle")
                     await _send_json({"type": "error", "message": "Не расслышал, попробуй ещё раз"})
                     await _send_json({"type": "state", "state": "idle"})
@@ -340,8 +324,6 @@ async def handle_watch_client(websocket, client_mac: str, reg_data: dict):
             gemini_client = _make_watch_gemini(model_id)
             async with gemini_client.connect() as session:
                 gemini_send_lock = asyncio.Lock()
-                active_session_ref[0] = session
-                active_send_lock_ref[0] = gemini_send_lock
 
                 async def _mic_sender():
                     try:
@@ -478,14 +460,18 @@ async def handle_watch_client(websocket, client_mac: str, reg_data: dict):
                                 full_reply = _WATCH_CTRL_TAG_RE.sub("", "".join(output_parts)).strip()
                                 full_input = _WATCH_CTRL_TAG_RE.sub("", "".join(input_parts)).strip()
                                 if not full_reply and not full_input and not turn_state.get("tool_executed"):
-                                    if watch_turn_meta.get("had_raw_output"):
+                                    if watch_turn_meta.get("had_raw_output") or watch_turn_meta.get("eos_sent"):
                                         _cancel_thinking_watchdog()
-                                        logger.info(f"[WATCH-WS] Suppressed control-only reply for {client_mac}")
+                                        if watch_turn_meta.get("had_raw_output"):
+                                            logger.info(f"[WATCH-WS] Suppressed control-only reply for {client_mac}")
+                                        else:
+                                            logger.info(f"[WATCH-WS] Empty turn_complete from Gemini for {client_mac} — resetting to idle")
                                         turn_active = False
                                         responding_sent = False
                                         _reset_watch_turn_meta()
                                         input_parts.clear()
                                         output_parts.clear()
+                                        utterance_chunks.clear()
                                         device_manager.set_device_state(client_mac, "idle")
                                         await _send_json({"type": "error", "message": "Не расслышал, попробуй ещё раз"})
                                         await _send_json({"type": "state", "state": "idle"})
@@ -554,8 +540,6 @@ async def handle_watch_client(websocket, client_mac: str, reg_data: dict):
                 try:
                     await asyncio.gather(sender_t, recv_t)
                 finally:
-                    active_session_ref[0] = None
-                    active_send_lock_ref[0] = None
                     for t in (sender_t, recv_t):
                         if not t.done():
                             t.cancel()
@@ -595,7 +579,6 @@ async def handle_watch_client(websocket, client_mac: str, reg_data: dict):
                     watch_turn_meta["chunks"] += 1
                     if len(utterance_chunks) < 300:
                         utterance_chunks.append(message)
-                    audio_queue.put_nowait(message)
                     raw_rms = calculate_pcm_rms(message)
                     device_manager.update_ww_score(client_mac, 0.0, peak_score=0.0, rms_dbfs=rms_to_dbfs(raw_rms))
             elif isinstance(message, str):
@@ -616,17 +599,27 @@ async def handle_watch_client(websocket, client_mac: str, reg_data: dict):
                             f"[WATCH-WS] Manual end_of_speech from {client_mac} "
                             f"(chunks={watch_turn_meta['chunks']}, bytes={len(eos_pcm)}, span={span_s:.2f}s, tail={tail_s:.2f}s)"
                         )
-                        if eos_pcm:
-                            device_manager.save_last_utterance(client_mac, eos_pcm)
+                        if not eos_pcm:
+                            logger.info(f"[WATCH-WS] Empty end_of_speech (0 bytes) from {client_mac} — resetting to idle")
+                            _cancel_thinking_watchdog()
+                            turn_active = False
+                            is_tool_pending = False
+                            _reset_watch_turn_meta()
+                            utterance_chunks.clear()
+                            device_manager.set_device_state(client_mac, "idle")
+                            await _send_json({"type": "error", "message": "Не расслышал, попробуй ещё раз"})
+                            await _send_json({"type": "state", "state": "idle"})
+                            continue
+                        device_manager.save_last_utterance(client_mac, eos_pcm)
                         watch_turn_meta["responding"] = False
                         watch_turn_meta["had_raw_output"] = False
+                        watch_turn_meta["eos_sent"] = True
                         device_manager.set_device_state(client_mac, "thinking")
                         await _send_json({"type": "state", "state": "thinking"})
-                        if eos_pcm:
-                            audio_queue.put_nowait(("__WAV__", eos_pcm))
-                        else:
-                            audio_queue.put_nowait("__EOS__")
-                        _start_thinking_watchdog(15.0, eos_pcm=b"")
+                        if not session_active or not gemini_task or gemini_task.done():
+                            gemini_task = asyncio.create_task(_run_watch_gemini_session())
+                        audio_queue.put_nowait(("__WAV__", eos_pcm))
+                        _start_thinking_watchdog(15.0)
                 elif mtype == "cancel":
                     logger.info(f"[WATCH-WS] Turn cancelled by {client_mac}")
                     _cancel_thinking_watchdog()

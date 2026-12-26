@@ -663,7 +663,7 @@
   },
   {
    "path": "backend/channels/station_ws.py",
-   "lines": 1613,
+   "lines": 1618,
    "doc": "Native Yandex Station 2 (`porfiriy_stationd`) WebSocket audio channel adapter.",
    "classes": [],
    "functions": [
@@ -834,7 +834,7 @@
   },
   {
    "path": "backend/channels/watch_ws.py",
-   "lines": 686,
+   "lines": 679,
    "doc": "Pixel Watch 2 / Wear OS (`ru.porfiriy.watch`) WebSocket channel adapter.",
    "classes": [],
    "functions": [
@@ -3717,6 +3717,6 @@
  "stats": {
   "modules": 91,
   "routes": 140,
-  "lines": 42685
+  "lines": 42683
  }
 }

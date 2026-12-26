@@ -1,5 +1,14 @@
 # Журнал изменений (Changelog)
 
+## 1.0.0.77
+- **Устранение ложных 15-секундных таймаутов Thinking watchdog на часах (Wear OS)**:
+  - `backend/channels/watch_ws.py`: при пустом `end_of_speech` (0 байт) ход сразу сбрасывается в `idle` с сообщением «Не расслышал, попробуй ещё раз» без отправки бесполезного `__EOS__` и ожидания watchdog.
+  - `backend/channels/watch_ws.py`: при пустом `turn_complete` после `end_of_speech` (без транскрипций и `tool_call`) watchdog отменяется и часы сразу возвращаются в `idle`.
+  - `backend/channels/watch_ws.py`: перед отправкой атомарного WAV в `end_of_speech` проверяется и при необходимости перезапускается `_run_watch_gemini_session()`, удалена лишняя постановка сырых PCM-чанков в `audio_queue` и мёртвый stage1 WAV-fallback в `_start_thinking_watchdog`.
+- **Компактное однострочное логирование `tool_call` на Яндекс Станции**:
+  - `backend/channels/station_ws.py`: многострочный `repr` `LiveServerToolCall` заменён на компактный однострочный формат `name(args_json)`.
+- **Тесты**: добавлены `test_watch_ws_empty_end_of_speech_resets_immediately` и `test_watch_ws_empty_turn_complete_resets_immediately` в `tests/test_04_wear_os_watch.py`.
+
 ## 1.0.0.76
 - **Web UI — вкладки промптов и кнопка сброса к каноническим**:
   - `frontend/src/schemas/settingsSchemas.js`: исправлен `PROMPT_TABS` на реальные 4 ключа бэкенда (`prompt_persona`, `prompt_users`, `prompt_smart_home`, `prompt_general`).

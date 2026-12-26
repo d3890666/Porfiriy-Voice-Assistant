@@ -895,7 +895,12 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                                     _cancel_eos_watchdog()
                                     _cancel_no_eos_watchdog()
                                     _flush_utterance()
-                                    logger.info(f"[YANDEX-WS] Tool Call from Gemini: {response.tool_call}")
+                                    _fc_list = list(getattr(response.tool_call, "function_calls", None) or [])
+                                    _fc_summary = ", ".join(
+                                        f"{getattr(fc, 'name', '?')}({json.dumps(dict(getattr(fc, 'args', None) or {}), ensure_ascii=False, default=str)})"
+                                        for fc in _fc_list
+                                    )
+                                    logger.info(f"[YANDEX-WS] Tool Call from Gemini: [{_fc_summary}]")
                                     device_manager.set_device_state(client_mac, "working")
                                     await _send_json({"type": "state", "state": "working"})
 

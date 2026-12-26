@@ -125,6 +125,93 @@ class Test04WearOsWatch(unittest.IsolatedAsyncioTestCase):
             await fake_ws.close_from_client()
             await asyncio.wait_for(watch_task, timeout=3.0)
 
+    async def test_watch_ws_empty_end_of_speech_resets_immediately(self):
+        import main as main_mod
+
+        fake_ws = FakeWebSocketConnection()
+        fake_ha = FakeHomeAssistantAPI()
+        fake_db = PorfiriyDB(os.path.join(self._tmp.name, "watch_empty_eos.db"))
+        fake_dm = DeviceManager(storage_path=os.path.join(self._tmp.name, "devices_empty_eos.json"))
+
+        mac = "watch_empty_eos"
+        reg_data = {"type": "register", "mac": mac, "name": "Pixel Watch 2", "device_type": "wear_os", "firmware": "1.0.5"}
+        fake_dm.register_device(mac, reg_data, ws=fake_ws)
+
+        fake_gemini = FakeGeminiClientFactory()
+        fake_gemini.enqueue_session([])
+        opts = {"gemini_api_key": "test-key", "gemini_model": "models/gemini-3.1-flash-live-preview"}
+
+        with (
+            patch.object(main_mod, "device_manager", fake_dm),
+            patch.object(main_mod, "ha_api_singleton", fake_ha),
+            patch.object(main_mod, "db_singleton", fake_db),
+            patch.object(main_mod, "get_options", return_value=opts),
+            patch.object(main_mod, "GeminiProxyClient", fake_gemini.make_client_class()),
+        ):
+            watch_task = asyncio.create_task(main_mod.handle_watch_client(fake_ws, mac, reg_data))
+            await asyncio.sleep(0.08)
+
+            await fake_ws.push_client_json({"type": "end_of_speech"})
+            for _ in range(20):
+                if any(m.get("type") == "state" and m.get("state") == "idle" for m in fake_ws.sent_json):
+                    break
+                await asyncio.sleep(0.05)
+
+            self.assertTrue(
+                any(m.get("type") == "error" and "Не расслышал" in str(m.get("message", "")) for m in fake_ws.sent_json)
+            )
+            self.assertTrue(
+                any(m.get("type") == "state" and m.get("state") == "idle" for m in fake_ws.sent_json)
+            )
+            self.assertEqual(fake_dm.get_device(mac).get("state"), "idle")
+
+            await fake_ws.close_from_client()
+            await asyncio.wait_for(watch_task, timeout=3.0)
+
+    async def test_watch_ws_empty_turn_complete_resets_immediately(self):
+        import main as main_mod
+
+        fake_ws = FakeWebSocketConnection()
+        fake_ha = FakeHomeAssistantAPI()
+        fake_db = PorfiriyDB(os.path.join(self._tmp.name, "watch_empty_tc.db"))
+        fake_dm = DeviceManager(storage_path=os.path.join(self._tmp.name, "devices_empty_tc.json"))
+
+        mac = "watch_empty_tc"
+        reg_data = {"type": "register", "mac": mac, "name": "Pixel Watch 2", "device_type": "wear_os", "firmware": "1.0.5"}
+        fake_dm.register_device(mac, reg_data, ws=fake_ws)
+
+        fake_gemini = FakeGeminiClientFactory()
+        fake_gemini.enqueue_session([{"turn_complete": True}])
+        opts = {"gemini_api_key": "test-key", "gemini_model": "models/gemini-3.1-flash-live-preview"}
+
+        with (
+            patch.object(main_mod, "device_manager", fake_dm),
+            patch.object(main_mod, "ha_api_singleton", fake_ha),
+            patch.object(main_mod, "db_singleton", fake_db),
+            patch.object(main_mod, "get_options", return_value=opts),
+            patch.object(main_mod, "GeminiProxyClient", fake_gemini.make_client_class()),
+        ):
+            watch_task = asyncio.create_task(main_mod.handle_watch_client(fake_ws, mac, reg_data))
+            await asyncio.sleep(0.08)
+
+            await fake_ws.push_client_pcm(make_sine_pcm16(duration_s=0.2, sr=16000, amp=0.35))
+            await fake_ws.push_client_json({"type": "end_of_speech"})
+            for _ in range(20):
+                if any(m.get("type") == "state" and m.get("state") == "idle" for m in fake_ws.sent_json):
+                    break
+                await asyncio.sleep(0.05)
+
+            self.assertTrue(
+                any(m.get("type") == "error" and "Не расслышал" in str(m.get("message", "")) for m in fake_ws.sent_json)
+            )
+            self.assertTrue(
+                any(m.get("type") == "state" and m.get("state") == "idle" for m in fake_ws.sent_json)
+            )
+            self.assertEqual(fake_dm.get_device(mac).get("state"), "idle")
+
+            await fake_ws.close_from_client()
+            await asyncio.wait_for(watch_task, timeout=3.0)
+
 
 if __name__ == "__main__":
     unittest.main()
