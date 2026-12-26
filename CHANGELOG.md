@@ -1,5 +1,9 @@
 # Журнал изменений (Changelog)
 
+## 1.0.0.80
+- **Web UI — убрана кнопка «Запустить 15 мин» с главного экрана**:
+  - `frontend/src/pages/DashboardPage.jsx`: в блоке «Слежка за домофоном» оставлена кнопка «Настроить →» и добавлен индикатор `(24/7)` для непрерывного режима; пересобран `backend/static/`.
+
 ## 1.0.0.79
 - **Фикс сохранения `intercom_auto_watch_mode` в Web UI**:
   - `backend/api/system_cluster_schedules_routes.py`: добавлено поле `intercom_auto_watch_mode` в `allowed_fields` и валидация значений (`off`, `on_leave_30m`, `while_away`, `always`) в `POST /api/global` (раньше отбрасывалось при сохранении из вкладки «Плагины → Домофон»).

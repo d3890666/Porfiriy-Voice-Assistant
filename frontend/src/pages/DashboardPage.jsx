@@ -36,17 +36,6 @@ export function DashboardPage({ cluster, quietStatus, intercomStatus, onNavigate
     loadFeed();
   }, []);
 
-  const toggleIntercom = async () => {
-    const active = intercomStatus?.state && intercomStatus.state !== 'idle';
-    try {
-      await api.post('api/intercom_watch', { action: active ? 'stop' : 'start', duration_minutes: 15 });
-      onNotify(active ? 'Слежка за домофоном остановлена' : 'Слежка за домофоном запущена на 15 мин', 'ok');
-      onRefreshCore();
-    } catch (e) {
-      onNotify(e.message, 'err');
-    }
-  };
-
   const runDebugTurn = async (e) => {
     e.preventDefault();
     const txt = debugInput.trim();
@@ -134,16 +123,14 @@ export function DashboardPage({ cluster, quietStatus, intercomStatus, onNavigate
           <div class="field-row">
             <div>
               <div class="field-label">🚪 Слежка за домофоном</div>
-              <div class="field-hint">Статус: {intercomStatus?.state || 'idle'}</div>
+              <div class="field-hint">
+                Статус: {intercomStatus?.state || 'idle'}
+                {intercomStatus?.continuous ? ' (24/7)' : ''}
+              </div>
             </div>
-            <div class="row">
-              <button type="button" class="btn sm" onClick={toggleIntercom}>
-                {intercomStatus?.state && intercomStatus.state !== 'idle' ? 'Остановить' : 'Запустить 15 мин'}
-              </button>
-              <button type="button" class="btn sm" onClick={() => onNavigate('plugins', { tab: 'intercom' })}>
-                Настроить →
-              </button>
-            </div>
+            <button type="button" class="btn sm" onClick={() => onNavigate('plugins', { tab: 'intercom' })}>
+              Настроить →
+            </button>
           </div>
           <div class="field-row">
             <div>
