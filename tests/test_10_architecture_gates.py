@@ -128,7 +128,7 @@ class Test10ArchitectureGates(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(is_video_download_request(ctx))
         with (
-            patch("channels.telegram.video_downloader_hook.download_video_via_ytdlp", new=AsyncMock(return_value=("/tmp/v.mp4", ""))),
+            patch("channels.telegram.video_downloader_hook.download_video_via_ytdlp", new=AsyncMock(return_value=("/tmp/v.mp4", {}, ""))),
             patch("channels.telegram.video_downloader_hook._send_tg_video", new=AsyncMock(return_value=77)) as mock_send,
         ):
             handled = await reg.try_handle(ctx)
