@@ -376,7 +376,8 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
         nonlocal session_active, audio_queue, gemini_is_speaking, gemini_responded
         options = get_options()
         quiet_active = quiet_mode_singleton.is_active(options)
-        turn_voice_gain = 1.0
+        dev_cfg_init = device_manager.get_device_config(client_mac)
+        turn_voice_gain = compute_ambient_gain(last_ambient_dbfs, dev_cfg_init, options, quiet_active)
         turn_discarded_silent = False
         session_active = True
         gemini_is_speaking = False
@@ -387,9 +388,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
         # Опциональный мягкий сигнал активации «слушаю» (отключается или приглушается в тихом режиме)
         wake_preset = options.get("earcon_wake_preset", "soft_chime")
         if wake_preset and wake_preset != "none" and not (quiet_active and options.get("quiet_mode_mute_wake_earcon", True)):
-            dev_cfg_init = device_manager.get_device_config(client_mac)
-            pre_gain = compute_ambient_gain(last_ambient_dbfs, dev_cfg_init, options, quiet_active)
-            wake_vol = compute_earcon_volume(pre_gain, dev_cfg_init, options, quiet_active, base_mult=0.65)
+            wake_vol = compute_earcon_volume(turn_voice_gain, dev_cfg_init, options, quiet_active, base_mult=0.65)
             if wake_vol > 0.0:
                 wake_pcm = get_earcon_pcm("wake", wake_preset, sample_rate=24000, volume=wake_vol)
                 if wake_pcm:
@@ -1201,6 +1200,8 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                     except asyncio.CancelledError:
                         if turn_discarded_silent:
                             return True
+                        if not session_active or no_eos_timed_out:
+                            raise
                         if not turn_responded and replay_chunks is None and turn_idx == 0:
                             return False
                         raise
@@ -1282,17 +1283,20 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                 pcm = phrase_manager.get_phrase(category)
                 if not pcm:
                     return
+                dev_cfg_fb = device_manager.get_device_config(client_mac)
                 vol = (
                     turn_voice_gain
-                    if turn_voice_gain > 0.0
-                    else compute_response_voice_gain(
-                        device_manager.get_device_config(client_mac),
+                    if 0.0 < turn_voice_gain < 1.0
+                    else compute_ambient_gain(
+                        last_ambient_dbfs,
+                        dev_cfg_fb,
                         options,
-                        quiet_active=quiet_mode_singleton.is_active(options),
+                        quiet_mode_singleton.is_active(options),
                     )
                 )
                 if vol <= 0.0:
                     return
+                logger.info(f"[YANDEX-WS] Playing fallback phrase '{category}' (vol={vol:.2f}) for {client_mac}")
                 await phrase_manager.play_phrase(websocket, pcm, volume=vol, send_speaking_event=True)
             except Exception as e_fb:
                 logger.debug(f"[YANDEX-WS] Fallback phrase play failed for {client_mac}: {e_fb}")
@@ -1326,7 +1330,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                     await _play_station_fallback_phrase("network_error")
                     await _send_json({"type": "turn_complete"})
             elif not ok:
-                if not no_eos_timed_out:
+                if session_active and not no_eos_timed_out:
                     await _play_station_fallback_phrase("network_error")
                 await _send_json({"type": "turn_complete"})
         except asyncio.CancelledError:
@@ -1528,6 +1532,7 @@ async def handle_yandex_station_streamer(websocket, client_mac: str, reg_data: d
                         except Exception:
                             pass
                         session_active = False
+                        no_eos_timed_out = True
                         _cancel_eos_watchdog()
                         _cancel_no_eos_watchdog()
                         _flush_utterance()

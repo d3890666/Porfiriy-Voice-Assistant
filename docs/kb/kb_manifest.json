@@ -663,7 +663,7 @@
   },
   {
    "path": "backend/channels/station_ws.py",
-   "lines": 1618,
+   "lines": 1623,
    "doc": "Native Yandex Station 2 (`porfiriy_stationd`) WebSocket audio channel adapter.",
    "classes": [],
    "functions": [
@@ -3727,6 +3727,6 @@
  "stats": {
   "modules": 91,
   "routes": 140,
-  "lines": 43136
+  "lines": 43141
  }
 }

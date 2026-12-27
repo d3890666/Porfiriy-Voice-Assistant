@@ -1,5 +1,12 @@
 # Журнал изменений (Changelog)
 
+## 1.0.0.84
+- **Фикс громкого ложного `network_error` при `listen_timeout` на Яндекс Станции**:
+  - `backend/channels/station_ws.py`: `turn_voice_gain` теперь инициализируется через `compute_ambient_gain(...)` с первой миллисекунды сессии (вместо хардкода `1.0` до `end_of_speech`).
+  - `backend/channels/station_ws.py`: `listen_timeout` выставляет `no_eos_timed_out = True`, `_run_single_attempt` не глотает отмену при `not session_active or no_eos_timed_out`, а `elif not ok:` проверяет `session_active and not no_eos_timed_out` перед проигрыванием `network_error`.
+  - `backend/channels/station_ws.py`: в `_play_station_fallback_phrase` убран сломанный вызов `compute_response_voice_gain(...)` без `speech_dbfs`, добавлено логирование `vol=...`.
+  - **Тесты**: добавлен `test_station_listen_timeout_no_network_error_and_fallback_gain_scaled` в `tests/test_03_station_native_and_ssh.py`.
+
 ## 1.0.0.83
 - **Hot-reload настроек домофона и защита от ложных срабатываний Gemini**:
   - `backend/intercom_watcher.py`: добавлен `apply_config_update(options)` — изменения порогов SFace/YuNet, размера лица, `require_gemini`, `dry_run` и `debug_tg` мгновенно применяются к уже работающему вотчеру (при смене `camera`/`fps` поток переподключается).

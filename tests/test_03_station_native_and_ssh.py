@@ -203,6 +203,104 @@ class Test03StationNativeAndSsh(unittest.IsolatedAsyncioTestCase):
         ap_res = await sdm.on_airplay_state("192.168.110.39", "playing", {})
         self.assertIsInstance(ap_res, dict)
 
+    async def test_station_listen_timeout_no_network_error_and_fallback_gain_scaled(self):
+        import channels.station_ws as station_ws
+        from db import PorfiriyDB
+
+        mac = "b8:87:6e:59:fb:38"
+        reg = {"type": "register", "mac": mac, "name": "Станция", "device_type": "yandex_station", "ip": "192.168.110.39"}
+        opts = {
+            "gemini_api_key": "test-key",
+            "gemini_model": "models/gemini-3.1-flash-live-preview",
+            "earcon_wake_preset": "none",
+            "earcon_eos_enabled": False,
+        }
+
+        class _FakePhraseMgr:
+            def __init__(self):
+                self.played = []
+
+            def get_phrase(self, category):
+                return b"\x00\x01" * 100
+
+            async def play_phrase(self, ws, pcm, volume=1.0, **kw):
+                self.played.append((category_hint := len(pcm), float(volume)))
+
+        # 1. listen_timeout must NOT play network_error fallback
+        fake_ws1 = FakeWebSocketConnection()
+        fake_ha = FakeHomeAssistantAPI()
+        fake_db1 = PorfiriyDB(os.path.join(self._tmp.name, "st1.db"))
+        fake_dm1 = DeviceManager(storage_path=os.path.join(self._tmp.name, "dev_st1.json"))
+        fake_dm1.register_device(mac, reg, ws=fake_ws1)
+        await fake_dm1.update_device_config(mac, {"speaker_volume": 0.15, "adaptive_volume_enabled": False})
+        pm1 = _FakePhraseMgr()
+
+        fg1 = FakeGeminiClientFactory()
+        fg1.enqueue_session([])
+        fake_main1 = MagicMock(
+            device_manager=fake_dm1,
+            ha_api_singleton=fake_ha,
+            db_singleton=fake_db1,
+            phrase_manager=pm1,
+            tool_executor=None,
+            get_options=lambda: opts,
+            GeminiProxyClient=fg1.make_client_class(),
+            logger=MagicMock(),
+            audio_logger=MagicMock(),
+            tool_logger=MagicMock(),
+        )
+        with patch.object(station_ws, "_main_mod", return_value=fake_main1):
+            t1 = asyncio.create_task(station_ws.handle_yandex_station_streamer(fake_ws1, mac, reg))
+            await asyncio.sleep(0.08)
+            await fake_ws1.push_client_json({"type": "wake_word_detected"})
+            await asyncio.sleep(0.12)
+            await fake_ws1.push_client_json({"type": "listen_timeout"})
+            await asyncio.sleep(0.15)
+            await fake_ws1.close_from_client()
+            await asyncio.wait_for(t1, timeout=3.0)
+        self.assertEqual(pm1.played, [])
+
+        # 2. Real Gemini error before end_of_speech must scale fallback phrase to speaker_volume (0.15), NOT 1.0
+        fake_ws2 = FakeWebSocketConnection()
+        fake_db2 = PorfiriyDB(os.path.join(self._tmp.name, "st2.db"))
+        fake_dm2 = DeviceManager(storage_path=os.path.join(self._tmp.name, "dev_st2.json"))
+        fake_dm2.register_device(mac, reg, ws=fake_ws2)
+        await fake_dm2.update_device_config(mac, {"speaker_volume": 0.15, "adaptive_volume_enabled": False})
+        pm2 = _FakePhraseMgr()
+
+        from contextlib import asynccontextmanager
+
+        class _BoomGemini:
+            def __init__(self, *a, **kw):
+                pass
+
+            @asynccontextmanager
+            async def connect(self):
+                raise RuntimeError("boom network")
+                yield  # pragma: no cover
+
+        fake_main2 = MagicMock(
+            device_manager=fake_dm2,
+            ha_api_singleton=fake_ha,
+            db_singleton=fake_db2,
+            phrase_manager=pm2,
+            tool_executor=None,
+            get_options=lambda: opts,
+            GeminiProxyClient=_BoomGemini,
+            logger=MagicMock(),
+            audio_logger=MagicMock(),
+            tool_logger=MagicMock(),
+        )
+        with patch.object(station_ws, "_main_mod", return_value=fake_main2):
+            t2 = asyncio.create_task(station_ws.handle_yandex_station_streamer(fake_ws2, mac, reg))
+            await asyncio.sleep(0.08)
+            await fake_ws2.push_client_json({"type": "wake_word_detected"})
+            await asyncio.sleep(0.25)
+            await fake_ws2.close_from_client()
+            await asyncio.wait_for(t2, timeout=3.0)
+        self.assertEqual(len(pm2.played), 1)
+        self.assertAlmostEqual(pm2.played[0][1], 0.15, places=2)
+
 
 if __name__ == "__main__":
     unittest.main()
