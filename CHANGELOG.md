@@ -1,5 +1,12 @@
 # Журнал изменений (Changelog)
 
+## 1.0.0.85
+- **Устойчивость вотчера домофона при таймауте `ffmpeg`**:
+  - `backend/intercom_watcher.py`: в `bgr_to_jpeg()` и snapshot-фолбэке `_run_loop()` перехвачен `asyncio.TimeoutError`/ошибки с убийством зависшего `ffmpeg` (`kill()` + `wait()`), защищён вызов `bgr_to_jpeg` на near-miss, а неожиданные ошибки внутри цикла `_run_loop()` логируются со стеком и перезапускаются с backoff (`3..15 с`) без смерти `continuous`-наблюдения.
+- **Проброс управления сторонними `media_player.*` (ТВ) напрямую в HA без влияния на музыку**:
+  - `backend/capabilities/ha_music_handlers.py` и `backend/playback_watcher.py`: `call_ha_service` перенаправляет `media_player.*` в `playback_watcher` только для известных колонок/MA-зон (или без `entity_id`); сторонние плееры вроде `media_player.hyundai_tv_2` идут напрямую в `ha_api.call_ha_action` (плюс fallback в `execute_media_control`).
+  - `backend/ha_api.py`: в лог ошибок `call_service` добавлены `({domain}.{service}, target=...)`.
+
 ## 1.0.0.84
 - **Фикс громкого ложного `network_error` при `listen_timeout` на Яндекс Станции**:
   - `backend/channels/station_ws.py`: `turn_voice_gain` теперь инициализируется через `compute_ambient_gain(...)` с первой миллисекунды сессии (вместо хардкода `1.0` до `end_of_speech`).

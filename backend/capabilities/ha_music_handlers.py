@@ -133,19 +133,26 @@ async def handle_ha_audio_music(call: ToolExecutionCall) -> Dict[str, Any]:
             "volume_up", "volume_down", "volume_set",
         ):
             from playback_watcher import playback_watcher_singleton
-            return await playback_watcher_singleton.execute_media_control(
-                action=str(service),
-                target=service_data.get("entity_id") or args.get("entity_id"),
-                level=service_data.get("volume_level"),
-                ha_api=self.ha_api,
-                device_manager=self.device_manager,
-                quasar_manager=self.quasar_manager,
-                ducking_manager=self.ducking_manager,
-                options=options,
-                dev=dev,
-                turn_state=turn_state,
-                on_feedback=on_feedback,
-            )
+            raw_target = service_data.get("entity_id") or args.get("entity_id")
+            should_route_to_watcher = True
+            if isinstance(raw_target, str) and raw_target.strip().lower().startswith("media_player."):
+                await playback_watcher_singleton.refresh_zones(self.ha_api, self.device_manager, options, force=False)
+                if not playback_watcher_singleton.is_known_zone_entity(raw_target):
+                    should_route_to_watcher = False
+            if should_route_to_watcher:
+                return await playback_watcher_singleton.execute_media_control(
+                    action=str(service),
+                    target=raw_target,
+                    level=service_data.get("volume_level"),
+                    ha_api=self.ha_api,
+                    device_manager=self.device_manager,
+                    quasar_manager=self.quasar_manager,
+                    ducking_manager=self.ducking_manager,
+                    options=options,
+                    dev=dev,
+                    turn_state=turn_state,
+                    on_feedback=on_feedback,
+                )
 
         _eid_str = str(service_data.get("entity_id") or "")
         _eid_low = _eid_str.lower()

@@ -119,7 +119,7 @@ class HomeAssistantAPI:
             async with session.post(url, json=payload) as response:
                 if not response.ok:
                     text = await response.text()
-                    logger.error(f"HA service error {response.status}: {text}")
+                    logger.error(f"HA service error {response.status} ({domain}.{service}, target={payload.get('entity_id')}): {text}")
                     return {"error": f"Home Assistant API Error {response.status}: {text}"}
                 return await response.json()
         except Exception as e:

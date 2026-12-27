@@ -323,6 +323,15 @@ class PlaybackStateWatcher:
 
         return list(self.zones.values())
 
+    def is_known_zone_entity(self, entity_id: Optional[str]) -> bool:
+        eid = str(entity_id or "").strip().lower()
+        if not eid:
+            return False
+        for z in self.zones.values():
+            if (z.ha_entity_id and z.ha_entity_id.strip().lower() == eid) or (z.zone_id and z.zone_id.strip().lower() == eid):
+                return True
+        return False
+
     def resolve_target_zones(
         self,
         target: Optional[str],
@@ -425,6 +434,35 @@ class PlaybackStateWatcher:
                     for z in self.zones.values()
                 ],
             }
+        target_str = str(target or "").strip()
+        if target_str.lower().startswith("media_player.") and not self.is_known_zone_entity(target_str):
+            ha_svc_map = {
+                "play": "media_play",
+                "pause": "media_pause",
+                "stop": "media_stop",
+                "next": "media_next_track",
+                "previous": "media_previous_track",
+                "volume_up": "volume_up",
+                "volume_down": "volume_down",
+                "volume_set": "volume_set",
+            }
+            ha_svc = ha_svc_map.get(act)
+            if ha_svc and ha_api and hasattr(ha_api, "call_ha_action"):
+                svc_data: Dict[str, Any] = {"entity_id": target_str}
+                if ha_svc == "volume_set" and level is not None:
+                    svc_data["volume_level"] = max(0.0, min(1.0, float(level)))
+                if turn_state is not None:
+                    turn_state["tool_executed"] = True
+                    turn_state["playback_changed"] = True
+                res_ha = await ha_api.call_ha_action("media_player", ha_svc, svc_data)
+                if isinstance(res_ha, dict) and res_ha.get("status") == "error":
+                    if on_feedback:
+                        await on_feedback("error", False)
+                    return res_ha
+                if on_feedback:
+                    await on_feedback("ok", False)
+                return {"status": "ok", "source": "ha_direct", "entity_id": target_str, "service": ha_svc, "result": res_ha}
+
         target_zones, err_msg = self.resolve_target_zones(target, dev, act)
         if err_msg:
             if on_feedback:

@@ -188,3 +188,74 @@ def test_declarations_hide_redundant_ma_mcp_transport_tools():
     assert "set_volume" not in names
     assert "search_music_assistant" not in names
     assert "play_music_assistant" not in names
+
+
+@pytest.mark.asyncio
+async def test_external_tv_media_player_bypasses_playback_watcher():
+    from capabilities.context import ToolExecutionCall
+    from capabilities.ha_music_handlers import handle_ha_audio_music
+    from playback_watcher import PlaybackStateWatcher
+
+    w = PlaybackStateWatcher()
+    ha = MagicMock()
+    ha.call_ha_action = AsyncMock(return_value={"status": "success"})
+    ha.get_states = AsyncMock(return_value=[
+        {"entity_id": "media_player.station_ma", "state": "playing", "attributes": {"friendly_name": "Станция"}},
+        {"entity_id": "media_player.hyundai_tv_2", "state": "playing", "attributes": {"friendly_name": "Телевизор"}},
+    ])
+    dm = MagicMock()
+    dm.get_all_devices.return_value = [
+        {"mac": "aa:bb:cc", "name": "Станция", "device_type": "yandex_station", "area_name": "Гостиная", "config": {"music_player": "media_player.station_ma"}}
+    ]
+    dm.get_device.return_value = {"mac": "aa:bb:cc", "name": "Станция", "device_type": "yandex_station", "area_name": "Гостиная", "config": {"music_player": "media_player.station_ma"}}
+    dm.get_device_config.return_value = {"music_player": "media_player.station_ma"}
+
+    # 1. Explicit TV entity in execute_media_control -> direct HA call, does NOT touch Station
+    res_tv = await w.execute_media_control(
+        "pause", target="media_player.hyundai_tv_2", ha_api=ha, device_manager=dm, dev=dm.get_device()
+    )
+    assert res_tv["status"] == "ok" and res_tv["source"] == "ha_direct"
+    ha.call_ha_action.assert_awaited_once_with("media_player", "media_pause", {"entity_id": "media_player.hyundai_tv_2"})
+
+    # 2. call_ha_service for TV media_play_pause -> direct HA call (preserves media_play_pause)
+    ha.call_ha_action.reset_mock()
+    executor = MagicMock(ha_api=ha, device_manager=dm, quasar_manager=None, ducking_manager=None)
+    with patch("playback_watcher.playback_watcher_singleton", w):
+        await handle_ha_audio_music(ToolExecutionCall(
+            executor=executor,
+            name="call_ha_service",
+            args={"domain": "media_player", "service": "media_play_pause", "entity_id": "media_player.hyundai_tv_2"},
+            options={},
+            dev=dm.get_device(),
+            turn_state={},
+            on_feedback=None,
+            target_default_player="",
+            default_player_fallback="",
+            user_query="",
+            on_progress=None,
+            on_media=None,
+        ))
+    ha.call_ha_action.assert_awaited_once_with(
+        domain="media_player",
+        service="media_play_pause",
+        service_data={"entity_id": "media_player.hyundai_tv_2"},
+    )
+
+    # 3. call_ha_service for known Station MA entity -> STILL goes through playback_watcher
+    w.execute_media_control = AsyncMock(return_value={"status": "success", "zone": "Станция"})
+    with patch("playback_watcher.playback_watcher_singleton", w):
+        await handle_ha_audio_music(ToolExecutionCall(
+            executor=executor,
+            name="call_ha_service",
+            args={"domain": "media_player", "service": "media_pause", "entity_id": "media_player.station_ma"},
+            options={},
+            dev=dm.get_device(),
+            turn_state={},
+            on_feedback=None,
+            target_default_player="",
+            default_player_fallback="",
+            user_query="",
+            on_progress=None,
+            on_media=None,
+        ))
+    w.execute_media_control.assert_awaited_once()

@@ -237,8 +237,21 @@ async def bgr_to_jpeg(bgr: np.ndarray, quality: int = 4) -> bytes:
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
-    out, _ = await asyncio.wait_for(proc.communicate(input=bgr.tobytes()), timeout=8.0)
-    return out or b""
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(input=bgr.tobytes()), timeout=8.0)
+        return out or b""
+    except (asyncio.TimeoutError, Exception) as exc:
+        if proc.returncode is None:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=2.0)
+            except Exception:
+                pass
+        logger.warning(f"[INTERCOM] bgr_to_jpeg failed ({type(exc).__name__}): {exc!r}")
+        return b""
 
 
 def _parse_json_safe(text: str) -> Dict[str, Any]:
@@ -1123,7 +1136,9 @@ class IntercomWatcher(PersistentWatcherBase):
                     raw_f = await stdout.readexactly(nbytes)
                 return raw_f
 
+            crash_streak = 0
             while self.continuous or time.time() < self.expires_at:
+              try:
                 cur_cfg = self._active_cfg or cfg
                 cam_eid = cur_cfg["intercom_camera_entity"]
                 sw_eid = cur_cfg["intercom_switch_entity"]
@@ -1181,6 +1196,7 @@ class IntercomWatcher(PersistentWatcherBase):
                         try:
                             raw = await _read_latest_frame(self._ffmpeg_proc.stdout, frame_bytes_len, timeout=10.0)
                             got_frame_in_stream = True
+                            crash_streak = 0
                             if is_direct:
                                 direct_failures = 0
                             else:
@@ -1256,8 +1272,22 @@ class IntercomWatcher(PersistentWatcherBase):
                             stdout=asyncio.subprocess.PIPE,
                             stderr=asyncio.subprocess.PIPE,
                         )
-                        raw, _ = await asyncio.wait_for(proc.communicate(input=snap), timeout=8.0)
+                        try:
+                            raw, _ = await asyncio.wait_for(proc.communicate(input=snap), timeout=8.0)
+                        except (asyncio.TimeoutError, Exception) as e_sn:
+                            if proc.returncode is None:
+                                try:
+                                    proc.kill()
+                                except Exception:
+                                    pass
+                                try:
+                                    await asyncio.wait_for(proc.wait(), timeout=2.0)
+                                except Exception:
+                                    pass
+                            logger.warning(f"[INTERCOM] Snapshot ffmpeg failed ({type(e_sn).__name__}): {e_sn!r}")
+                            raw = b""
                         if raw and len(raw) == frame_bytes_len:
+                            crash_streak = 0
                             if time.time() < self._post_open_cooldown_until:
                                 await asyncio.sleep(2.0)
                                 continue
@@ -1290,6 +1320,21 @@ class IntercomWatcher(PersistentWatcherBase):
                                 self._clear_persisted_state()
                                 return
                     await asyncio.sleep(2.0)
+              except asyncio.CancelledError:
+                raise
+              except Exception as e_iter:
+                crash_streak += 1
+                self.stats["stream_errors"] = int(self.stats.get("stream_errors", 0)) + 1
+                self.stats["last_event"] = f"retry ({type(e_iter).__name__})"
+                logger.exception(f"[INTERCOM] Watcher loop error ({type(e_iter).__name__}): {e_iter!r}")
+                if self._ffmpeg_proc:
+                    if self._ffmpeg_proc.returncode is None:
+                        try:
+                            self._ffmpeg_proc.kill()
+                        except Exception:
+                            pass
+                    self._ffmpeg_proc = None
+                await asyncio.sleep(min(15.0, 3.0 * crash_streak))
 
             self.state = "idle"
             self._clear_persisted_state()
@@ -1306,9 +1351,16 @@ class IntercomWatcher(PersistentWatcherBase):
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            logger.error(f"[INTERCOM] Watcher crashed: {e}")
+            if self._ffmpeg_proc:
+                if self._ffmpeg_proc.returncode is None:
+                    try:
+                        self._ffmpeg_proc.kill()
+                    except Exception:
+                        pass
+                self._ffmpeg_proc = None
+            logger.exception(f"[INTERCOM] Watcher crashed ({type(e).__name__}): {e!r}")
             self.state = "idle"
-            self.stats["last_event"] = f"error: {e}"
+            self.stats["last_event"] = f"error ({type(e).__name__}): {e!r}"
 
     async def _process_frame(
         self,
@@ -1379,8 +1431,12 @@ class IntercomWatcher(PersistentWatcherBase):
                     f"[INTERCOM] Near-miss face: h={nm_h:.1f}% score={nm_sc:.2f} "
                     f"(need h>={min_face_pct}%, s>={yunet_thr})"
                 )
-                nm_jpg = await bgr_to_jpeg(bgr, quality=4)
-                _save_debug_jpeg(nm_jpg, f"nearmiss_h{nm_h:.1f}_s{nm_sc:.2f}")
+                try:
+                    nm_jpg = await bgr_to_jpeg(bgr, quality=4)
+                    if nm_jpg:
+                        _save_debug_jpeg(nm_jpg, f"nearmiss_h{nm_h:.1f}_s{nm_sc:.2f}")
+                except Exception as e_nm:
+                    logger.debug(f"[INTERCOM] Near-miss JPEG failed: {e_nm}")
             return False
 
         self.stats["faces_detected"] += 1

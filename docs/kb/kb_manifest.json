@@ -577,7 +577,7 @@
   },
   {
    "path": "backend/capabilities/ha_music_handlers.py",
-   "lines": 349,
+   "lines": 356,
    "doc": "",
    "classes": [],
    "functions": [
@@ -1109,7 +1109,7 @@
   },
   {
    "path": "backend/intercom_watcher.py",
-   "lines": 1533,
+   "lines": 1589,
    "doc": "",
    "classes": [
     {
@@ -1124,7 +1124,7 @@
     },
     {
      "name": "SFaceRecognizer",
-     "line": 374,
+     "line": 387,
      "methods": [
       "__init__",
       "ref_count",
@@ -1137,7 +1137,7 @@
     },
     {
      "name": "IntercomWatcher",
-     "line": 526,
+     "line": 539,
      "methods": [
       "__init__",
       "apply_config_update",
@@ -1177,19 +1177,19 @@
     },
     {
      "name": "_parse_json_safe",
-     "line": 244
+     "line": 257
     },
     {
      "name": "align_face_112_bgr",
-     "line": 268
+     "line": 281
     },
     {
      "name": "jpeg_to_bgr",
-     "line": 350
+     "line": 363
     },
     {
      "name": "normalize_auto_watch_mode",
-     "line": 516
+     "line": 529
     }
    ]
   },
@@ -1422,7 +1422,7 @@
   },
   {
    "path": "backend/playback_watcher.py",
-   "lines": 659,
+   "lines": 697,
    "doc": "Multi-zone PlaybackStateWatcher & unified media_control router.",
    "classes": [
     {
@@ -1443,6 +1443,7 @@
       "_recompute_zone_source",
       "mark_source_started",
       "refresh_zones",
+      "is_known_zone_entity",
       "resolve_target_zones",
       "execute_media_control",
       "_execute_on_zone",
@@ -3727,6 +3728,6 @@
  "stats": {
   "modules": 91,
   "routes": 140,
-  "lines": 43141
+  "lines": 43242
  }
 }
