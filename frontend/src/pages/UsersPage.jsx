@@ -235,7 +235,10 @@ export function UsersPage({ cluster, devices, onNotify, onRefreshCore }) {
               <select
                 class="select"
                 value={editing.ha_tracker_entity || (Array.isArray(editing.ha_trackers) && editing.ha_trackers[0]) || ''}
-                onChange={(e) => setEditing({ ...editing, ha_tracker_entity: e.currentTarget.value })}
+                onChange={(e) => {
+                  const val = e.currentTarget.value;
+                  setEditing({ ...editing, ha_tracker_entity: val, ha_trackers: val ? [val] : [] });
+                }}
               >
                 <option value="">— Не выбран —</option>
                 {trackers.map((t) => {

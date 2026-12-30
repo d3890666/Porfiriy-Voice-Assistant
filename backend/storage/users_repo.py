@@ -136,17 +136,27 @@ class UsersRepoMixin:
 
                 if telegram_chat_id is not None:
                     tg_val = str(telegram_chat_id).strip()
-                    conn.execute(
-                        "UPDATE user_channels SET deleted_at = ?, updated_at = ? WHERE user_id = ? AND channel_type = 'telegram_chat' AND deleted_at IS NULL",
-                        (now, now, uid),
-                    )
                     if tg_val:
                         conn.execute(
+                            "UPDATE user_channels SET deleted_at = ?, updated_at = ? WHERE user_id = ? AND channel_type = 'telegram_chat' AND channel_value != ? AND deleted_at IS NULL",
+                            (now, now, uid, tg_val),
+                        )
+                        conn.execute(
                             """
-                            INSERT INTO user_channels(user_id, channel_type, channel_value, label, is_primary, sync_uuid, sync_scope, origin_site, updated_at)
-                            VALUES (?, 'telegram_chat', ?, 'Личный Telegram', 1, ?, 'shared', ?, ?)
+                            INSERT INTO user_channels(user_id, channel_type, channel_value, label, is_primary, sync_uuid, sync_scope, origin_site, updated_at, deleted_at)
+                            VALUES (?, 'telegram_chat', ?, 'Личный Telegram', 1, ?, 'shared', ?, ?, NULL)
+                            ON CONFLICT(user_id, channel_type, channel_value) DO UPDATE SET
+                                deleted_at = NULL,
+                                is_primary = 1,
+                                origin_site = excluded.origin_site,
+                                updated_at = excluded.updated_at
                             """,
                             (uid, tg_val, uuid.uuid4().hex, self.site_id, now),
+                        )
+                    else:
+                        conn.execute(
+                            "UPDATE user_channels SET deleted_at = ?, updated_at = ? WHERE user_id = ? AND channel_type = 'telegram_chat' AND deleted_at IS NULL",
+                            (now, now, uid),
                         )
 
                 if ha_trackers is not None:
