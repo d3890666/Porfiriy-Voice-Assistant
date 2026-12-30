@@ -286,7 +286,7 @@
   },
   {
    "path": "backend/api/system_cluster_schedules_routes.py",
-   "lines": 1037,
+   "lines": 1042,
    "doc": "Global Options, Phrases, Memory, Persistent Schedules, Intercom Watch, Quiet Mode, Logs, Camera, Backup & Multi-Home Cluster P2P Routes.",
    "classes": [
     {
@@ -345,7 +345,7 @@
   },
   {
    "path": "backend/api/users_biometrics_routes.py",
-   "lines": 244,
+   "lines": 378,
    "doc": "Residents CRUD, HA Presence Trackers, Reference Face Photos, Voiceprint Biometrics & Family Channels Routes.",
    "classes": [
     {
@@ -360,6 +360,9 @@
       "handle_upload_user_photo",
       "handle_get_user_photo_file",
       "handle_delete_user_photo",
+      "handle_get_user_face_profile",
+      "handle_scan_user_face",
+      "handle_delete_user_face_templates",
       "handle_get_user_voice",
       "handle_upload_user_voice",
       "handle_delete_user_voice",
@@ -1109,12 +1112,12 @@
   },
   {
    "path": "backend/intercom_watcher.py",
-   "lines": 1589,
+   "lines": 2401,
    "doc": "",
    "classes": [
     {
      "name": "YuNetFaceDetector",
-     "line": 66,
+     "line": 111,
      "methods": [
       "__init__",
       "_load",
@@ -1123,21 +1126,35 @@
      ]
     },
     {
-     "name": "SFaceRecognizer",
-     "line": 387,
+     "name": "MiniFASNetLiveness",
+     "line": 581,
      "methods": [
       "__init__",
+      "_load_sync",
+      "ensure_model",
+      "predict_live_score"
+     ]
+    },
+    {
+     "name": "FaceEmbeddingRecognizer",
+     "line": 704,
+     "methods": [
+      "__init__",
+      "spec",
+      "default_threshold",
       "ref_count",
+      "switch_model",
       "_load_sync",
       "ensure_model",
       "get_embedding",
       "sync_reference_embeddings",
+      "match_with_margin",
       "match"
      ]
     },
     {
      "name": "IntercomWatcher",
-     "line": 539,
+     "line": 981,
      "methods": [
       "__init__",
       "apply_config_update",
@@ -1154,42 +1171,64 @@
       "_send_tg_notice",
       "_verify_with_gemini",
       "_run_loop",
-      "_process_frame"
+      "_process_frame",
+      "enroll_face_frames",
+      "enroll_face_video"
      ]
     }
    ],
    "functions": [
     {
      "name": "_save_debug_jpeg",
-     "line": 32
+     "line": 77
     },
     {
      "name": "_default_yunet_path",
-     "line": 58
+     "line": 103
     },
     {
      "name": "enhance_face_crop_bgr",
-     "line": 193
+     "line": 288
     },
     {
      "name": "bgr_to_jpeg",
-     "line": 221
+     "line": 316
     },
     {
      "name": "_parse_json_safe",
-     "line": 257
+     "line": 352
     },
     {
      "name": "align_face_112_bgr",
-     "line": 281
+     "line": 376
     },
     {
      "name": "jpeg_to_bgr",
-     "line": 363
+     "line": 458
+    },
+    {
+     "name": "compute_laplacian_sharpness",
+     "line": 482
+    },
+    {
+     "name": "estimate_face_pose",
+     "line": 503
+    },
+    {
+     "name": "estimate_face_quality",
+     "line": 528
+    },
+    {
+     "name": "_bilinear_resize_bgr",
+     "line": 561
+    },
+    {
+     "name": "_normalize_face_model_name",
+     "line": 697
     },
     {
      "name": "normalize_auto_watch_mode",
-     "line": 529
+     "line": 971
     }
    ]
   },
@@ -1278,45 +1317,73 @@
   },
   {
    "path": "backend/media_utils.py",
-   "lines": 203,
+   "lines": 385,
    "doc": "",
    "classes": [],
    "functions": [
     {
      "name": "_safe_user_id",
-     "line": 24
+     "line": 31
     },
     {
      "name": "_run_ffmpeg_cmd",
-     "line": 29
+     "line": 36
     },
     {
      "name": "resize_image_jpeg",
-     "line": 51
+     "line": 58
     },
     {
      "name": "extract_video_frames_and_audio",
-     "line": 66
+     "line": 73
     },
     {
      "name": "list_user_photos",
-     "line": 112
+     "line": 119
     },
     {
      "name": "save_user_photo",
-     "line": 134
+     "line": 141
     },
     {
      "name": "get_user_photo_path",
-     "line": 159
+     "line": 166
     },
     {
      "name": "delete_user_photo",
-     "line": 168
+     "line": 175
     },
     {
      "name": "load_all_user_reference_photos",
-     "line": 179
+     "line": 186
+    },
+    {
+     "name": "encode_template_embedding",
+     "line": 215
+    },
+    {
+     "name": "decode_template_embedding",
+     "line": 223
+    },
+    {
+     "name": "summarize_face_poses",
+     "line": 239
+    },
+    {
+     "name": "get_all_face_templates",
+     "line": 247
+    },
+    {
+     "name": "get_user_face_templates",
+     "line": 259
+    },
+    {
+     "name": "save_user_face_templates",
+     "line": 275
+    },
+    {
+     "name": "delete_user_face_templates",
+     "line": 366
     }
    ]
   },
@@ -2468,49 +2535,49 @@
   },
   {
    "path": "backend/storage/scopes.py",
-   "lines": 202,
+   "lines": 203,
    "doc": "",
    "classes": [],
    "functions": [
     {
      "name": "resolve_kv_scope",
-     "line": 75
+     "line": 76
     },
     {
      "name": "resolve_provider_sync_scope",
-     "line": 93
+     "line": 94
     },
     {
      "name": "resolve_memory_sync_scope",
-     "line": 107
+     "line": 108
     },
     {
      "name": "resolve_job_sync_scope",
-     "line": 115
+     "line": 116
     },
     {
      "name": "_now_iso",
-     "line": 155
+     "line": 156
     },
     {
      "name": "_default_db_path",
-     "line": 159
+     "line": 160
     },
     {
      "name": "_is_secret_key",
-     "line": 165
+     "line": 166
     },
     {
      "name": "_mask_dict",
-     "line": 170
+     "line": 171
     },
     {
      "name": "_merge_preserving_secrets",
-     "line": 184
+     "line": 185
     },
     {
      "name": "_slugify",
-     "line": 196
+     "line": 197
     }
    ]
   },
@@ -2836,7 +2903,7 @@
   },
   {
    "path": "backend/web_server.py",
-   "lines": 358,
+   "lines": 361,
    "doc": "HTTP API & Ingress Web Server (`WebServer`).",
    "classes": [
     {
@@ -3396,6 +3463,24 @@
   },
   {
    "method": "GET",
+   "path": "/api/users/{user_id}/face",
+   "handler": "handle_get_user_face_profile",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "POST",
+   "path": "/api/users/{user_id}/face/scan",
+   "handler": "handle_scan_user_face",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/users/{user_id}/face",
+   "handler": "handle_delete_user_face_templates",
+   "file": "backend/web_server.py"
+  },
+  {
+   "method": "GET",
    "path": "/api/users/{user_id}/voice",
    "handler": "handle_get_user_voice",
    "file": "backend/web_server.py"
@@ -3727,7 +3812,7 @@
  ],
  "stats": {
   "modules": 91,
-  "routes": 140,
-  "lines": 43242
+  "routes": 143,
+  "lines": 44379
  }
 }

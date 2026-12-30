@@ -34,6 +34,7 @@ KV_SCOPE_REGISTRY: Dict[str, str] = {
     "search_wizards_v1": "local",
     "agy_active_jobs": "local",
     "agy_threads": "shared",
+    "face_templates_v1": "shared",
 }
 
 KV_SCOPE_PREFIXES: Tuple[tuple, ...] = (

@@ -90,6 +90,11 @@ class SystemClusterSchedulesRoutesMixin:
             "intercom_auto_watch_mode",
             "intercom_require_gemini",
             "intercom_sface_threshold",
+            "intercom_face_model",
+            "intercom_security_profile",
+            "intercom_consensus_frames",
+            "intercom_liveness_enabled",
+            "intercom_liveness_threshold",
         ):
             if k in data:
                 opts[k] = data[k]

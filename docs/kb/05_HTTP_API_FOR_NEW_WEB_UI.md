@@ -159,6 +159,9 @@
 | POST | `/api/users/{user_id}/photos` | `handle_upload_user_photo` |
 | GET | `/api/users/{user_id}/photos/{filename}` | `handle_get_user_photo_file` |
 | DELETE | `/api/users/{user_id}/photos/{filename}` | `handle_delete_user_photo` |
+| GET | `/api/users/{user_id}/face` | `handle_get_user_face_profile` |
+| POST | `/api/users/{user_id}/face/scan` | `handle_scan_user_face` |
+| DELETE | `/api/users/{user_id}/face` | `handle_delete_user_face_templates` |
 | GET | `/api/users/{user_id}/voice` | `handle_get_user_voice` |
 | POST | `/api/users/{user_id}/voice` | `handle_upload_user_voice` |
 | DELETE | `/api/users/{user_id}/voice/{filename}` | `handle_delete_user_voice` |

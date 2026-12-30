@@ -2,6 +2,17 @@ import { h } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { api, apiUrl } from '../api/client';
 import { Drawer } from '../components/Drawer';
+import { FaceScannerModal } from '../components/FaceScannerModal';
+
+const POSE_LABELS = {
+  front: 'Анфас',
+  left: 'Влево',
+  right: 'Вправо',
+  up: 'Вверх',
+  down: 'Вниз',
+  extra: 'Доп.',
+  photo: 'Фото',
+};
 
 export function UsersPage({ cluster, devices, onNotify, onRefreshCore }) {
   const [users, setUsers] = useState([]);
@@ -10,6 +21,8 @@ export function UsersPage({ cluster, devices, onNotify, onRefreshCore }) {
   const [editing, setEditing] = useState(null);
   const [photos, setPhotos] = useState([]);
   const [voices, setVoices] = useState([]);
+  const [faceProfile, setFaceProfile] = useState(null);
+  const [scannerOpen, setScannerOpen] = useState(false);
 
   const loadAll = async () => {
     try {
@@ -27,13 +40,26 @@ export function UsersPage({ cluster, devices, onNotify, onRefreshCore }) {
 
   useEffect(() => { loadAll(); }, []);
 
+  const loadFaceProfile = async (uid) => {
+    if (!uid) return;
+    try {
+      const r = await api.get(`api/users/${encodeURIComponent(uid)}/face`);
+      setFaceProfile(r);
+      if (Array.isArray(r.photos)) setPhotos(r.photos);
+    } catch {
+      setFaceProfile(null);
+    }
+  };
+
   const openUser = async (u) => {
     setEditing({ ...u });
     setPhotos([]);
     setVoices([]);
+    setFaceProfile(null);
     if (u.id) {
       api.get(`api/users/${encodeURIComponent(u.id)}/photos`).then((r) => setPhotos(r.photos || [])).catch(() => {});
       api.get(`api/users/${encodeURIComponent(u.id)}/voice`).then((r) => setVoices(r.samples || [])).catch(() => {});
+      loadFaceProfile(u.id);
     }
   };
 
@@ -104,6 +130,13 @@ export function UsersPage({ cluster, devices, onNotify, onRefreshCore }) {
                 <div>
                   <div class="card-title">👤 {u.name} <span class="mono muted">({u.id})</span></div>
                   <div class="muted">TG: {u.telegram_chat_id || 'не задан'} • Трекер: {u.ha_tracker || 'нет'}</div>
+                  <div class="row" style={{ gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
+                    {Number(u.face_templates_count || 0) > 0 ? (
+                      <span class="badge ok">🪪 {u.face_templates_count} шаблонов ({u.face_model || 'arcface'})</span>
+                    ) : (
+                      <span class="badge">🪪 Лицо не отсканировано</span>
+                    )}
+                  </div>
                 </div>
                 <span class="badge accent">{home}</span>
               </div>
@@ -210,10 +243,71 @@ export function UsersPage({ cluster, devices, onNotify, onRefreshCore }) {
 
             {editing.id && (
               <>
-                <details class="accordion">
-                  <summary><span>📸 Эталонные фото для домофона ({photos.length})</span><span>▾</span></summary>
+                <details class="accordion" open>
+                  <summary>
+                    <span>
+                      🪪 Лицо для домофона (шаблонов: {faceProfile?.templates_count ?? 0}, фото: {photos.length})
+                    </span>
+                    <span>▾</span>
+                  </summary>
                   <div class="accordion-body">
-                    <div class="row" style={{ marginBottom: 8 }}>
+                    <div
+                      style={{
+                        padding: 10,
+                        borderRadius: 10,
+                        background: 'rgba(59, 130, 246, 0.08)',
+                        border: '1px solid rgba(59, 130, 246, 0.22)',
+                        marginBottom: 10,
+                      }}
+                    >
+                      <div class="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                        <div>
+                          <div style={{ fontWeight: 600 }}>
+                            {faceProfile?.templates_count > 0
+                              ? `✅ Профиль готов (${faceProfile.templates_count} шаблонов)`
+                              : 'Сканирование лица не выполнено'}
+                          </div>
+                          <div class="muted" style={{ fontSize: 12 }}>
+                            Модель: <span class="mono">{faceProfile?.model || 'w600k_r50'}</span>
+                            {faceProfile?.active_model && faceProfile?.model && faceProfile.model !== faceProfile.active_model
+                              ? ` (активна ${faceProfile.active_model} — рекомендуется пересканировать)`
+                              : ''}
+                          </div>
+                        </div>
+                        <div class="row" style={{ gap: 6 }}>
+                          <button type="button" class="btn sm primary" onClick={() => setScannerOpen(true)}>
+                            🪪 Сканировать лицо
+                          </button>
+                          {(faceProfile?.templates_count || 0) > 0 && (
+                            <button
+                              type="button"
+                              class="btn sm danger"
+                              onClick={async () => {
+                                if (!confirm(`Удалить скан лица для ${editing.name}?`)) return;
+                                await api.del(`api/users/${encodeURIComponent(editing.id)}/face`);
+                                await loadFaceProfile(editing.id);
+                                loadAll();
+                                onNotify('Скан лица сброшен', 'ok');
+                              }}
+                            >
+                              Сбросить
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      {faceProfile?.poses && Object.keys(faceProfile.poses).length > 0 && (
+                        <div class="row" style={{ flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+                          {Object.entries(faceProfile.poses).map(([pose, cnt]) => (
+                            <span class="badge ok" key={pose}>
+                              {POSE_LABELS[pose] || pose}: {cnt}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div class="muted" style={{ fontSize: 12, marginBottom: 6 }}>Эталонные фото (резерв и проверка через Gemini):</div>
+                    <div class="row" style={{ marginBottom: 8, flexWrap: 'wrap', gap: 6 }}>
                       {photos.map((p) => {
                         const fn = typeof p === 'string' ? p : p.filename;
                         return (
@@ -284,6 +378,17 @@ export function UsersPage({ cluster, devices, onNotify, onRefreshCore }) {
           </div>
         )}
       </Drawer>
+
+      <FaceScannerModal
+        open={scannerOpen && Boolean(editing?.id)}
+        user={editing}
+        onClose={() => setScannerOpen(false)}
+        onNotify={onNotify}
+        onCompleted={() => {
+          if (editing?.id) loadFaceProfile(editing.id);
+          loadAll();
+        }}
+      />
     </div>
   );
 }

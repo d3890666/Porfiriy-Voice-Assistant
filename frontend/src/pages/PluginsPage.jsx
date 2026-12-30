@@ -41,7 +41,12 @@ export function PluginsPage({ providers, options, initialProviderId, initialTab,
     setIntercomDraft({
       intercom_camera_entity: options?.intercom_camera_entity || 'camera.251_vol_nyj_11',
       intercom_switch_entity: options?.intercom_switch_entity || 'switch.251_vol_nyj_11',
-      intercom_sface_threshold: options?.intercom_sface_threshold ?? 0.38,
+      intercom_face_model: options?.intercom_face_model || 'w600k_r50',
+      intercom_security_profile: options?.intercom_security_profile || 'normal',
+      intercom_sface_threshold: options?.intercom_sface_threshold ?? 0.48,
+      intercom_consensus_frames: options?.intercom_consensus_frames ?? 3,
+      intercom_liveness_enabled: options?.intercom_liveness_enabled !== false,
+      intercom_liveness_threshold: options?.intercom_liveness_threshold ?? 0.55,
       intercom_yunet_score: options?.intercom_yunet_score ?? 0.72,
       intercom_min_face_pct: options?.intercom_min_face_pct ?? 9.5,
       intercom_fps: options?.intercom_fps ?? 1.5,
@@ -335,6 +340,30 @@ export function PluginsPage({ providers, options, initialProviderId, initialTab,
               <div class="muted">
                 Статус: <strong>{intercomStatus?.state || 'idle'}</strong>
                 {intercomStatus?.continuous ? ' (24/7)' : ''}
+              </div>
+              <div class="row" style={{ gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
+                <span class={`badge ${intercomStatus?.face_model_ready ? 'ok' : ''}`}>
+                  🧠 {intercomStatus?.face_model || intercomDraft.intercom_face_model || 'w600k_r50'}
+                  {intercomStatus?.face_model_ready ? ' ✓' : ' (не загруж.)'}
+                </span>
+                <span class={`badge ${intercomStatus?.liveness_ready ? 'ok' : ''}`}>
+                  🛡 Liveness {intercomStatus?.liveness_ready ? '✓' : '—'}
+                </span>
+                <span class="badge">
+                  🪪 Галерея: {intercomStatus?.face_templates_count ?? intercomStatus?.sface_refs ?? 0}
+                </span>
+                {intercomStatus?.stats?.last_sface && (
+                  <span class="badge accent">Последний: {intercomStatus.stats.last_sface}</span>
+                )}
+                {intercomStatus?.stats?.last_liveness != null && (
+                  <span class="badge">Live: {intercomStatus.stats.last_liveness}</span>
+                )}
+                {Number(intercomStatus?.stats?.liveness_rejects || 0) > 0 && (
+                  <span class="badge danger">Антиспуф: {intercomStatus.stats.liveness_rejects}</span>
+                )}
+                {Number(intercomStatus?.stats?.quality_rejects || 0) > 0 && (
+                  <span class="badge">Отсеяно (качество): {intercomStatus.stats.quality_rejects}</span>
+                )}
               </div>
             </div>
             <button

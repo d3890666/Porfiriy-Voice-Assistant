@@ -50,7 +50,32 @@ export const TG_HOOKS_SCHEMA = [
 export const INTERCOM_SCHEMA = [
   { key: 'intercom_camera_entity', label: 'Камера домофона (HA entity)', type: 'text', default: 'camera.251_vol_nyj_11', placeholder: 'camera.251_vol_nyj_11' },
   { key: 'intercom_switch_entity', label: 'Замок / кнопка открытия (HA entity)', type: 'text', default: 'switch.251_vol_nyj_11', placeholder: 'switch.251_vol_nyj_11' },
-  { key: 'intercom_sface_threshold', label: 'Порог SFace (сходство лица)', type: 'slider', min: 0.2, max: 0.7, step: 0.02, default: 0.38, format: (v) => Number(v).toFixed(2) },
+  {
+    key: 'intercom_face_model',
+    label: 'Модель распознавания лиц (ONNX)',
+    type: 'select',
+    default: 'w600k_r50',
+    options: [
+      { value: 'w600k_r50', label: 'ArcFace R50 (512-d, лучшая точность)' },
+      { value: 'w600k_mbf', label: 'ArcFace MobileFaceNet (512-d, лёгкая)' },
+      { value: 'sface', label: 'SFace 2021 (128-d, базовая)' },
+    ],
+    hint: 'Запускается только при появлении лица в кадре; при смене модели отсканируйте лица повторно',
+  },
+  {
+    key: 'intercom_security_profile',
+    label: 'Профиль безопасности',
+    type: 'select',
+    default: 'normal',
+    options: [
+      { value: 'normal', label: 'Обычный (подъезд: ArcFace + консенсус + Liveness)' },
+      { value: 'strict', label: 'Строгий (Дача: + обязательный Gemini / макс. защита)' },
+    ],
+  },
+  { key: 'intercom_sface_threshold', label: 'Порог сходства лица (ArcFace / SFace)', type: 'slider', min: 0.2, max: 0.75, step: 0.02, default: 0.48, format: (v) => Number(v).toFixed(2) },
+  { key: 'intercom_consensus_frames', label: 'Подтверждение по серии кадров (K из 4 сек)', type: 'slider', min: 1, max: 5, step: 1, default: 3, format: (v) => `${Number(v)} кадр.` },
+  { key: 'intercom_liveness_enabled', label: 'Антиспуфинг MiniFASNetV2 (защита от фото/экрана)', type: 'toggle', default: true },
+  { key: 'intercom_liveness_threshold', label: 'Порог живости (Liveness)', type: 'slider', min: 0.3, max: 0.9, step: 0.05, default: 0.55, format: (v) => Number(v).toFixed(2) },
   { key: 'intercom_yunet_score', label: 'Порог детектора лиц YuNet', type: 'slider', min: 0.4, max: 0.95, step: 0.02, default: 0.72, format: (v) => Number(v).toFixed(2) },
   { key: 'intercom_min_face_pct', label: 'Мин. размер лица (% высоты кадра)', type: 'slider', min: 3, max: 25, step: 0.5, default: 9.5, format: (v) => `${Number(v).toFixed(1)}%` },
   { key: 'intercom_fps', label: 'Частота кадров (FPS)', type: 'slider', min: 0.5, max: 4.0, step: 0.5, default: 1.5, format: (v) => `${Number(v).toFixed(1)}` },
