@@ -27,6 +27,7 @@ export function FaceScannerModal({ open, user, onClose, onCompleted, onNotify })
   const [camError, setCamError] = useState('');
   const [scanning, setScanning] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [uploadHint, setUploadHint] = useState('');
   const [stepIdx, setStepIdx] = useState(0);
   const [capturedCount, setCapturedCount] = useState(0);
   const [replaceExisting, setReplaceExisting] = useState(false);
@@ -57,6 +58,7 @@ export function FaceScannerModal({ open, user, onClose, onCompleted, onNotify })
       stopCamera();
       setScanning(false);
       setUploading(false);
+      setUploadHint('');
       setStepIdx(0);
       setCapturedCount(0);
       setResult(null);
@@ -116,12 +118,8 @@ export function FaceScannerModal({ open, user, onClose, onCompleted, onNotify })
 
   if (!open || !user) return null;
 
-  const grabFrameB64 = () => {
-    const vid = videoRef.current;
-    if (!vid || !vid.videoWidth || !vid.videoHeight) return null;
-    const vw = vid.videoWidth;
-    const vh = vid.videoHeight;
-    const maxDim = 640;
+  const encodeSourceToB64 = (src, vw, vh, maxDim = 560, quality = 0.80) => {
+    if (!vw || !vh) return null;
     const scale = Math.min(1, maxDim / Math.max(vw, vh));
     const cw = Math.max(1, Math.round(vw * scale));
     const ch = Math.max(1, Math.round(vh * scale));
@@ -130,9 +128,72 @@ export function FaceScannerModal({ open, user, onClose, onCompleted, onNotify })
     canvas.height = ch;
     const ctx = canvas.getContext('2d');
     if (!ctx) return null;
-    ctx.drawImage(vid, 0, 0, cw, ch);
-    return canvas.toDataURL('image/jpeg', 0.88);
+    ctx.drawImage(src, 0, 0, cw, ch);
+    return canvas.toDataURL('image/jpeg', quality);
   };
+
+  const grabFrameB64 = () => {
+    const vid = videoRef.current;
+    if (!vid || !vid.videoWidth || !vid.videoHeight) return null;
+    return encodeSourceToB64(vid, vid.videoWidth, vid.videoHeight, 560, 0.80);
+  };
+
+  const extractFramesFromVideoFile = async (file, targetCount = 15, timeoutMs = 12000) => {
+    const url = URL.createObjectURL(file);
+    const vid = document.createElement('video');
+    vid.muted = true;
+    vid.playsInline = true;
+    vid.preload = 'auto';
+    vid.src = url;
+    try {
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('video metadata timeout')), timeoutMs);
+        vid.onloadedmetadata = () => { clearTimeout(timer); resolve(); };
+        vid.onerror = () => { clearTimeout(timer); reject(new Error('video decode error')); };
+      });
+      const dur = Number(vid.duration);
+      if (!Number.isFinite(dur) || dur <= 0.2 || !vid.videoWidth || !vid.videoHeight) {
+        throw new Error('invalid video duration');
+      }
+      const frames = [];
+      const deadline = Date.now() + timeoutMs;
+      const start = dur * 0.05;
+      const end = dur * 0.95;
+      const count = Math.max(3, Math.min(targetCount, Math.round(dur * 3)));
+      for (let i = 0; i < count; i++) {
+        if (Date.now() > deadline) break;
+        const t = count === 1 ? dur * 0.5 : start + ((end - start) * i) / (count - 1);
+        await new Promise((resolve, reject) => {
+          const left = Math.max(500, deadline - Date.now());
+          const timer = setTimeout(() => reject(new Error('seek timeout')), Math.min(3000, left));
+          vid.onseeked = () => { clearTimeout(timer); resolve(); };
+          vid.onerror = () => { clearTimeout(timer); reject(new Error('seek error')); };
+          vid.currentTime = t;
+        });
+        const f = encodeSourceToB64(vid, vid.videoWidth, vid.videoHeight, 560, 0.80);
+        if (f) frames.push(f);
+      }
+      return frames;
+    } finally {
+      try { vid.removeAttribute('src'); vid.load(); } catch {}
+      URL.revokeObjectURL(url);
+    }
+  };
+
+  const loadImageAsB64 = (file) => new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const b64 = encodeSourceToB64(img, img.naturalWidth || img.width, img.naturalHeight || img.height, 560, 0.82);
+      URL.revokeObjectURL(url);
+      resolve(b64);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve(null);
+    };
+    img.src = url;
+  });
 
   const uploadFrames = async (frames) => {
     setUploading(true);
@@ -193,13 +254,30 @@ export function FaceScannerModal({ open, user, onClose, onCompleted, onNotify })
   const handleVideoSelected = async (file) => {
     if (!file || uploading) return;
     setUploading(true);
+    setUploadHint('⏳ Нарезаю кадры из видео в браузере...');
     setCamError('');
     setResult(null);
     try {
-      const fd = new FormData();
-      fd.append('file', file);
-      fd.append('replace', replaceExisting ? '1' : '0');
-      const res = await api.upload(`api/users/${encodeURIComponent(user.id)}/face/scan`, fd);
+      let extracted = [];
+      try {
+        extracted = await extractFramesFromVideoFile(file, 15, 12000);
+      } catch {
+        extracted = [];
+      }
+      let res;
+      if (extracted.length >= 3) {
+        setUploadHint(`⏳ Анализирую ${extracted.length} кадров (ArcFace)...`);
+        res = await api.post(`api/users/${encodeURIComponent(user.id)}/face/scan`, {
+          frames_b64: extracted,
+          replace: replaceExisting,
+        });
+      } else {
+        setUploadHint('⏳ Загружаю видео на сервер (до 64 МБ)...');
+        const fd = new FormData();
+        fd.append('file', file);
+        fd.append('replace', replaceExisting ? '1' : '0');
+        res = await api.upload(`api/users/${encodeURIComponent(user.id)}/face/scan`, fd);
+      }
       setResult(res);
       onNotify?.(`Видео обработано: +${res.accepted} кадров (всего шаблонов: ${res.total_templates})`, 'ok');
       onCompleted?.(res);
@@ -208,6 +286,36 @@ export function FaceScannerModal({ open, user, onClose, onCompleted, onNotify })
       setCamError(e.message);
     } finally {
       setUploading(false);
+      setUploadHint('');
+    }
+  };
+
+  const handlePhotosSelected = async (fileList) => {
+    const files = Array.from(fileList || []).slice(0, 15);
+    if (!files.length || uploading) return;
+    setUploading(true);
+    setUploadHint(`⏳ Сжимаю ${files.length} фото...`);
+    setCamError('');
+    setResult(null);
+    try {
+      const frames = (await Promise.all(files.map(loadImageAsB64))).filter(Boolean);
+      if (!frames.length) {
+        throw new Error('Не удалось прочитать выбранные фото');
+      }
+      setUploadHint(`⏳ Анализирую ${frames.length} фото (ArcFace)...`);
+      const res = await api.post(`api/users/${encodeURIComponent(user.id)}/face/scan`, {
+        frames_b64: frames,
+        replace: replaceExisting,
+      });
+      setResult(res);
+      onNotify?.(`Фото обработаны: +${res.accepted} кадров (всего шаблонов: ${res.total_templates})`, 'ok');
+      onCompleted?.(res);
+    } catch (e) {
+      onNotify?.(`Ошибка обработки фото: ${e.message}`, 'err');
+      setCamError(e.message);
+    } finally {
+      setUploading(false);
+      setUploadHint('');
     }
   };
 
@@ -413,14 +521,34 @@ export function FaceScannerModal({ open, user, onClose, onCompleted, onNotify })
             </label>
 
             <label class="btn primary" style={{ textAlign: 'center', cursor: uploading ? 'wait' : 'pointer' }}>
-              {uploading ? '⏳ Извлекаю кадры и считаю эмбеддинги...' : '📹 Снять видео камерой телефона / выбрать файл'}
+              {uploading ? (uploadHint || '⏳ Обрабатываю...') : '📹 Снять видео камерой телефона / выбрать файл'}
               <input
                 type="file"
                 accept="video/*"
                 capture="user"
                 disabled={uploading}
                 style={{ display: 'none' }}
-                onChange={(e) => handleVideoSelected(e.currentTarget.files?.[0])}
+                onChange={(e) => {
+                  const file = e.currentTarget.files?.[0];
+                  e.currentTarget.value = '';
+                  handleVideoSelected(file);
+                }}
+              />
+            </label>
+
+            <label class="btn sm" style={{ textAlign: 'center', cursor: uploading ? 'wait' : 'pointer' }}>
+              📸 Или выбрать 3–10 фото с телефона
+              <input
+                type="file"
+                accept="image/*"
+                multiple
+                disabled={uploading}
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  const files = Array.from(e.currentTarget.files || []);
+                  e.currentTarget.value = '';
+                  handlePhotosSelected(files);
+                }}
               />
             </label>
           </div>

@@ -57,7 +57,7 @@ class WebServer(
         self.ww_engine_callback = ww_engine_callback  # () -> WakeWordEngine | None
         self.ww_engine_sync_callback = ww_engine_sync_callback  # (opts: dict) -> None
         self.port = port
-        self.app = web.Application()
+        self.app = web.Application(client_max_size=64 * 1024 * 1024)
         self.sse_queues = set()
         self.static_dir = os.path.join(os.path.dirname(__file__), "static")
         

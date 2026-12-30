@@ -116,7 +116,7 @@ export function UsersPage({ cluster, devices, onNotify, onRefreshCore }) {
     <div class="grid" style={{ gap: 14 }}>
       <div class="row" style={{ justifyContent: 'space-between' }}>
         <div class="muted">Профили жильцов: Telegram, трекеры присутствия, домофон и Voiceprint</div>
-        <button type="button" class="btn primary sm" onClick={() => openUser({ id: '', name: '', gender: 'male', telegram_chat_id: '', ha_tracker: '' })}>
+        <button type="button" class="btn primary sm" onClick={() => openUser({ id: '', name: '', gender: 'male', telegram_chat_id: '', ha_tracker_entity: '' })}>
           + Добавить жильца
         </button>
       </div>
@@ -129,7 +129,7 @@ export function UsersPage({ cluster, devices, onNotify, onRefreshCore }) {
               <div class="card-head">
                 <div>
                   <div class="card-title">👤 {u.name} <span class="mono muted">({u.id})</span></div>
-                  <div class="muted">TG: {u.telegram_chat_id || 'не задан'} • Трекер: {u.ha_tracker || 'нет'}</div>
+                  <div class="muted">TG: {u.telegram_chat_id || 'не задан'} • Трекер: {u.ha_tracker_entity || (Array.isArray(u.ha_trackers) && u.ha_trackers[0]) || 'нет'}</div>
                   <div class="row" style={{ gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
                     {Number(u.face_templates_count || 0) > 0 ? (
                       <span class="badge ok">🪪 {u.face_templates_count} шаблонов ({u.face_model || 'arcface'})</span>
@@ -232,7 +232,11 @@ export function UsersPage({ cluster, devices, onNotify, onRefreshCore }) {
             </div>
             <div class="field">
               <label class="field-label">HA Трекер присутствия</label>
-              <select class="select" value={editing.ha_tracker || ''} onChange={(e) => setEditing({ ...editing, ha_tracker: e.currentTarget.value })}>
+              <select
+                class="select"
+                value={editing.ha_tracker_entity || (Array.isArray(editing.ha_trackers) && editing.ha_trackers[0]) || ''}
+                onChange={(e) => setEditing({ ...editing, ha_tracker_entity: e.currentTarget.value })}
+              >
                 <option value="">— Не выбран —</option>
                 {trackers.map((t) => {
                   const eid = typeof t === 'string' ? t : t.entity_id;
