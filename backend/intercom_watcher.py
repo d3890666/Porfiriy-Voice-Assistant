@@ -1604,6 +1604,7 @@ class IntercomWatcher(PersistentWatcherBase):
             gemini_window: List[float] = []
             hls_failures = 0
             direct_failures = 0
+            last_stream_retry_ts = 0.0
             prev_gray: Optional[np.ndarray] = None
             backoff_state: Dict[str, float] = {
                 "consec_rejects": 0,
@@ -1636,6 +1637,15 @@ class IntercomWatcher(PersistentWatcherBase):
                 self._stream_reload_requested = False
                 stream_url = None
                 is_direct = False
+                if direct_failures >= 2 and hls_failures >= 3:
+                    now_sr = time.time()
+                    if last_stream_retry_ts == 0.0:
+                        last_stream_retry_ts = now_sr
+                    elif (now_sr - last_stream_retry_ts) >= 120.0:
+                        direct_failures = 0
+                        hls_failures = 0
+                        last_stream_retry_ts = now_sr
+                        logger.info("[INTERCOM] Periodic stream recovery: retrying direct_mp4/hls from snapshot fallback")
                 if direct_failures < 2 and hasattr(ha_api, "get_direct_camera_stream_url"):
                     stream_url = await ha_api.get_direct_camera_stream_url(cam_eid)
                     if stream_url:
@@ -1699,6 +1709,7 @@ class IntercomWatcher(PersistentWatcherBase):
                                 direct_failures = 0
                             else:
                                 hls_failures = 0
+                            last_stream_retry_ts = 0.0
                         except Exception:
                             break
 
@@ -1759,6 +1770,8 @@ class IntercomWatcher(PersistentWatcherBase):
                     await asyncio.sleep(1.0)
                 else:
                     # Fallback на snapshot
+                    if last_stream_retry_ts == 0.0:
+                        last_stream_retry_ts = time.time()
                     self.stats["stream_source"] = "snapshot"
                     snap = await ha_api.get_camera_snapshot(cam_eid, timeout_s=5.0)
                     if snap:
