@@ -73,6 +73,7 @@ class ClusterManager:
         self._peer_last_health: Dict[str, Any] = {}
         self._last_sync_at: str = ""
         self._last_sync_error: str = ""
+        self._started_mono: float = time.monotonic()
 
         self._running: bool = False
         self._hb_task: Optional[asyncio.Task] = None
@@ -172,6 +173,7 @@ class ClusterManager:
         if self._running:
             return
         self._running = True
+        self._started_mono = time.monotonic()
         self._sync_wake_event = asyncio.Event()
         self._sync_lock = asyncio.Lock()
         self.reload_config()
@@ -260,7 +262,8 @@ class ClusterManager:
                 self._active_role = "standby"
                 self._failover_active = False
             else:
-                elapsed = (now_m - self._peer_last_seen_mono) if self._peer_last_seen_mono > 0 else self._failover_timeout_s + 1.0
+                ref_mono = self._peer_last_seen_mono if self._peer_last_seen_mono > 0 else self._started_mono
+                elapsed = max(0.0, now_m - ref_mono)
                 if elapsed >= self._failover_timeout_s:
                     if self._active_role != "primary":
                         self._active_role = "primary"

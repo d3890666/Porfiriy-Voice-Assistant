@@ -248,6 +248,42 @@ class TestMultiHomeCluster(unittest.TestCase):
 
             await runner_dch.cleanup()
 
+    def test_04_standby_no_instant_failover_on_boot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_dch = PorfiriyDB(db_path=os.path.join(tmp, "dacha.db"), site_id="dacha")
+            db_dch.upsert_provider(
+                provider_id="builtin.multi_home",
+                kind="builtin",
+                title="Multi-Home",
+                enabled=True,
+                config={
+                    "site_id": "dacha",
+                    "site_title": "Дача",
+                    "peer_site_id": "moscow",
+                    "peer_site_title": "Москва",
+                    "peer_url": "http://127.0.0.1:1",
+                    "peer_token": "tok",
+                    "preferred_role": "standby",
+                    "failover_timeout_s": 35.0,
+                    "sync_interval_s": 20,
+                },
+            )
+            cm = ClusterManager(db=db_dch)
+            cm._started_mono = time.monotonic()
+            cm._peer_last_seen_mono = 0.0
+            cm._peer_online = False
+
+            cm._recompute_role()
+            self.assertFalse(cm.is_primary())
+            self.assertFalse(cm.should_poll_telegram())
+            self.assertFalse(cm._failover_active)
+
+            cm._started_mono = time.monotonic() - 36.0
+            cm._recompute_role()
+            self.assertTrue(cm.is_primary())
+            self.assertTrue(cm.should_poll_telegram())
+            self.assertTrue(cm._failover_active)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -65,7 +65,7 @@ class TelegramBotGateway(TelegramMenusAndTransportMixin):
         self._chat_locks: Dict[str, asyncio.Lock] = {}
         self._running: bool = False
         self._actively_polling: bool = False
-        self._warned_conflict: bool = False
+        self._consecutive_409: int = 0
 
     @property
     def is_actively_polling(self) -> bool:
@@ -171,6 +171,7 @@ class TelegramBotGateway(TelegramMenusAndTransportMixin):
                     self._actively_polling = False
                     logged_active = False
                     backoff_s = 2.0
+                    self._consecutive_409 = 0
                     await asyncio.sleep(5)
                     continue
 
@@ -179,6 +180,7 @@ class TelegramBotGateway(TelegramMenusAndTransportMixin):
                     if not cluster_manager_singleton.should_poll_telegram():
                         self._actively_polling = False
                         logged_active = False
+                        self._consecutive_409 = 0
                         await asyncio.sleep(2.5)
                         continue
                 except Exception:
@@ -200,14 +202,17 @@ class TelegramBotGateway(TelegramMenusAndTransportMixin):
                 async with aiohttp.ClientSession(connector=connector) as session:
                     async with session.get(url, params=params, timeout=aiohttp.ClientTimeout(total=35)) as resp:
                         if resp.status == 409:
-                            if not self._warned_conflict:
+                            self._consecutive_409 += 1
+                            if self._consecutive_409 == 1:
+                                logger.warning(
+                                    "[TG-GW] HTTP 409 Conflict (#1): этот же bot_token временно использовался другим polling-клиентом — пауза 15с."
+                                )
+                            elif self._consecutive_409 == 2:
                                 logger.error(
                                     "[TG-GW] HTTP 409 Conflict: этот же bot_token уже используется другим polling-клиентом."
                                 )
-                                self._warned_conflict = True
                             await asyncio.sleep(15)
                             continue
-                        self._warned_conflict = False
                         body: Any = None
                         raw_text = ""
                         try:
@@ -245,6 +250,11 @@ class TelegramBotGateway(TelegramMenusAndTransportMixin):
                         if consecutive_net_errors > 0:
                             logger.info(f"[TG-GW] Connection restored after {consecutive_net_errors} error(s).")
                             consecutive_net_errors = 0
+                        if self._consecutive_409 > 0:
+                            logger.info(
+                                f"[TG-GW] Polling conflict resolved after {self._consecutive_409} HTTP 409 response(s)."
+                            )
+                            self._consecutive_409 = 0
                         backoff_s = 2.0
                         for upd in body.get("result") or []:
                             uid = int(upd.get("update_id") or 0)

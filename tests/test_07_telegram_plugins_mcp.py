@@ -288,6 +288,87 @@ class Test07TelegramPluginsAndMcp(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(t502_logs[2].startswith("WARNING:"))
         self.assertTrue(any("Connection restored after 3 error(s)" in ln and ln.startswith("INFO:") for ln in logs))
 
+    async def test_telegram_gateway_getupdates_409_warning_then_error_and_recovery(self):
+        import asyncio as _asyncio
+        from channels.telegram.gateway import TelegramBotGateway as _DirectGW
+
+        self.db.upsert_user(user_id="denis", name="Denis", telegram_chat_id="100500")
+        self.db.upsert_provider(
+            provider_id="builtin.telegram_bot",
+            kind="builtin",
+            title="Telegram Bot",
+            enabled=True,
+            config={"bot_token": "999:TESTTOKEN", "polling_enabled": True},
+        )
+
+        async def _run_sequence(statuses):
+            gw = _DirectGW(ha_api=self.ha, tool_executor=self.te, options_callback=lambda: {}, device_manager=self.dm)
+            responses = []
+            for st in statuses:
+                r = AsyncMock()
+                r.status = st
+                r.json = AsyncMock(return_value={"ok": st == 200, "result": []})
+                responses.append(r)
+
+            call_idx = {"i": 0}
+
+            class _FakeGetCtx:
+                def __init__(self, resp):
+                    self._resp = resp
+
+                async def __aenter__(self):
+                    return self._resp
+
+                async def __aexit__(self, *args):
+                    return False
+
+            class _FakeSession:
+                def __init__(self, *args, **kwargs):
+                    pass
+
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *args):
+                    return False
+
+                def get(self, *args, **kwargs):
+                    idx = call_idx["i"]
+                    call_idx["i"] += 1
+                    if idx >= len(responses):
+                        gw._running = False
+                        raise _asyncio.CancelledError()
+                    return _FakeGetCtx(responses[idx])
+
+            async def _fake_sleep(_s):
+                if call_idx["i"] >= len(responses):
+                    gw._running = False
+
+            with (
+                patch("channels.telegram.gateway._resolve_db", return_value=self.db),
+                patch("channels.telegram.gateway.aiohttp.ClientSession", _FakeSession),
+                patch("channels.telegram.gateway.aiohttp.TCPConnector", lambda **kw: object()),
+                patch.object(gw, "_register_bot_commands", new=AsyncMock()),
+                patch("channels.telegram.gateway.asyncio.sleep", side_effect=_fake_sleep),
+                self.assertLogs("tg_gateway", level="INFO") as cm,
+            ):
+                await gw.start()
+            return gw, cm.output
+
+        # Case A: single transient 409 followed by 200 -> 1 WARNING, 0 ERROR, 1 recovery INFO
+        gw_a, logs_a = await _run_sequence([409, 200])
+        self.assertEqual(gw_a._consecutive_409, 0)
+        self.assertEqual(len([ln for ln in logs_a if ln.startswith("WARNING:") and "HTTP 409 Conflict" in ln]), 1)
+        self.assertEqual(len([ln for ln in logs_a if ln.startswith("ERROR:") and "HTTP 409 Conflict" in ln]), 0)
+        self.assertEqual(len([ln for ln in logs_a if ln.startswith("INFO:") and "Polling conflict resolved" in ln]), 1)
+
+        # Case B: repeated 409s followed by 200 -> 1 WARNING (#1), 1 ERROR (#2, not repeated on #3), 1 recovery INFO
+        gw_b, logs_b = await _run_sequence([409, 409, 409, 200])
+        self.assertEqual(gw_b._consecutive_409, 0)
+        self.assertEqual(len([ln for ln in logs_b if ln.startswith("WARNING:") and "HTTP 409 Conflict" in ln]), 1)
+        self.assertEqual(len([ln for ln in logs_b if ln.startswith("ERROR:") and "HTTP 409 Conflict" in ln]), 1)
+        self.assertEqual(len([ln for ln in logs_b if ln.startswith("INFO:") and "Polling conflict resolved" in ln]), 1)
+
     async def test_telegram_bot_direct_send_timeout_retries_and_returns_error(self):
         import asyncio as _asyncio
         from contextlib import asynccontextmanager as _acm
